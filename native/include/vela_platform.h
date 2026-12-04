@@ -50,7 +50,8 @@ enum VelaCapabilityFlags {
 enum VelaWindowFlags {
     VELA_WIN_RESIZABLE = 1u << 0,
     VELA_WIN_CUSTOM_CHROME = 1u << 1,
-    VELA_WIN_HIDDEN = 1u << 2
+    VELA_WIN_HIDDEN = 1u << 2,
+    VELA_WIN_EPHEMERAL_PROFILE = 1u << 3
 };
 
 /* Event kinds delivered via vela_platform_poll_event(). */
@@ -85,6 +86,7 @@ int32_t vela_webview_load_url(uint64_t host_handle, uint64_t window_id, const ch
 int32_t vela_webview_eval_bridge_event(uint64_t host_handle, uint64_t window_id, uint64_t expected_nav_gen, const char *json_payload);
 int32_t vela_webview_message_reply(uint64_t host_handle, uint64_t request_id, uint64_t expected_nav_gen, const char *json_reply);
 int32_t vela_webview_resource_reply(uint64_t host_handle, uint64_t request_id, int32_t status_code, const char *mime_type, const char *csp_header, const uint8_t *body, uint64_t body_len);
+int32_t vela_webview_resource_reply_file(uint64_t host_handle, uint64_t request_id, int32_t status_code, const char *mime_type, const char *csp_header, const char *canonical_file_path);
 
 /* Event loop & main-thread event queue draining (caller thread: OS main thread). */
 int32_t vela_platform_pump_once(uint64_t host_handle, int32_t timeout_ms);

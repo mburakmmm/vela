@@ -150,3 +150,15 @@
 - Observed output:
   `{"prod_nox_loc":4233,"prod_native_loc":916,"prod_js_loc":144,"prod_total_loc":5293,"prod_nox_pct":"79.97%","all_nox_loc":5901,"all_exec_loc":7136,"all_nox_pct":"82.69%","test_nox_loc":1391,"test_native_loc":30,"example_nox_loc":267,"example_web_loc":145,"script_nox_loc":10,"docs_and_config_lines":305}`
 - Open P5 gates (`NOT VERIFIED`): external independent security audit, equal-workload Electron/Tauri/Wails/Vela benchmark runs (with real WebView UI + memory footprints), and closing the `79.97%` -> `>=95%` production Nox ratio target (or ADR exception).
+
+
+## P5 Optimization, Live WKWebView WASM & Apple M4 Benchmark Evidence (2026-12-04)
+
+- **macOS Shim Reduction (`ADR-0006`)**: `native/` executable LOC cut from `916` to `550` (`40.0%` reduction), raising Production Nox ratio to **`86.00%`** (`4265 / 4959` LOC; all hand-written exec **`87.36%`**).
+- **CSP Fix & Live WKWebView Ephemeral WASM Test**: Fixed `connect-src 'self' <origin>` in `vela/security/csp.nox` so `fetch('/wasm_frontend.wasm')` succeeds inside `WKWebView` while blocking external hosts; `tests/contract/macos_live_wasm_and_profile_test.nox` (`WKWebsiteDataStore.nonPersistentDataStore` + `34 KiB` Nox WASM binary) passed (`22 passed, 0 failed (22 total)`).
+- **Watch Mode (`./build/vela dev --entry examples/hello/main.nox --watch --max-cycles 1`)**: verified (`no type errors`, `built: build/vela-dev`, `watching examples/hello/main.nox`).
+- **Live Apple M4 Benchmarks (`docs/performance/macos-arm64-baseline.md`)**:
+  - `WKWebView` E2E 1 KiB IPC roundtrip (199 samples): improved from `p50 = 11,096 us` to **`p50 = 89 us`**, **`p95 = 106 us`**, **`p99 = 340 us`** via `NSEventTypeApplicationDefined` runloop wakeup.
+  - Cold launch to interactive (`build/vela-cold-probe`, 10 fresh processes): **`min = 188 ms`, `p50 = 194 ms`, `p95 = 274 ms`**.
+  - Live host RSS (`ps -axo rss` with active hidden `WKWebView`): **`67,632 KiB`** (`~66.0 MiB`).
+- **Measured `build/` Artifacts**: `libvela_macos.dylib` (`93K`), `vela` (`813K`), `vela-hello` (`581K`), `vela-counter` (`581K`), `vela-cold-probe` (`581K`), `vela-dashboard` (`597K`), `vela-multiwindow` (`616K`), `wasm_frontend.wasm` (`34K`).

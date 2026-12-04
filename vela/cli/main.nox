@@ -6,6 +6,7 @@ import nox.os
 import nox.path
 import nox.process
 import nox.strings
+import nox.time
 from nox.process import Command, Output, ProcessError
 from vela.bench.runner import run_wire1_ipc_benchmark
 from vela.cli.scaffold import init_existing_project, scaffold_new_project
@@ -69,7 +70,7 @@ def _print_help() -> None:
     print("  vela bindings <schema.json> [--out-dir <dir>] [--check]")
     print("  vela check [vela.json] [--bindings <schema.json> <out_dir>]")
     print("  vela build [--release] [--entry <file.nox>] [-o <output>]")
-    print("  vela dev [--entry <file.nox>]")
+    print("  vela dev [--entry <file.nox>] [--watch] [--max-cycles <n>]")
     print("  vela package --format macos-app|windows-nsis|linux-deb --name <name> [--out-dir <dir>] [--bin <path>]")
     print("  vela inspect [binary_path]")
     print("  vela bench [--iterations N] [--json]")
@@ -258,11 +259,23 @@ def _cmd_build(argc: int) -> int:
 
 def _cmd_dev(argc: int) -> int:
     entry: str = "main.nox"
+    watch_mode: bool = False
+    max_cycles: int = 0
     i: int = 2
     while i < argc:
         a: str = nox.os.arg(i)
         if a == "--entry" and i + 1 < argc:
             entry = nox.os.arg(i + 1)
+            i = i + 2
+        elif a == "--watch":
+            watch_mode = True
+            i = i + 1
+        elif a == "--max-cycles" and i + 1 < argc:
+            try:
+                max_cycles = int(nox.os.arg(i + 1))
+            except ValueError:
+                print("vela dev: invalid max-cycles")
+                return 1
             i = i + 2
         else:
             print("vela dev: unknown argument: " + a)
@@ -271,12 +284,29 @@ def _cmd_dev(argc: int) -> int:
     if not nox.fs.is_file(entry):
         print("vela dev: entry file not found: " + entry)
         return 1
+    if not nox.fs.is_dir("build"):
+        nox.fs.create_dir("build")
+
     rc_chk: int = _run_noxc(["check", entry])
     if rc_chk != 0:
         return rc_chk
-    if not nox.fs.is_dir("build"):
-        nox.fs.create_dir("build")
-    return _run_noxc(["build", "-o", "build/vela-dev", entry])
+    rc_bld: int = _run_noxc(["build", "-o", "build/vela-dev", entry])
+    if not watch_mode:
+        return rc_bld
+
+    last_mtime: int = nox.fs.metadata(entry).modified_ms
+    cycles: int = 0
+    print("vela dev: watching " + entry + " (mtime=" + str(last_mtime) + ")")
+    while max_cycles <= 0 or cycles < max_cycles:
+        nox.time.sleep_ms(250)
+        cycles = cycles + 1
+        cur_mtime: int = nox.fs.metadata(entry).modified_ms
+        if cur_mtime != last_mtime:
+            last_mtime = cur_mtime
+            print("vela dev: change detected, rebuilding " + entry + "...")
+            if _run_noxc(["check", entry]) == 0:
+                _run_noxc(["build", "-o", "build/vela-dev", entry])
+    return rc_bld
 
 def _cmd_package(argc: int) -> int:
     fmt: str = "macos-app"

@@ -1,0 +1,43 @@
+# Launches build/vela-cold-probe 10 times as fresh processes and reports real cold launch to interactive latency.
+
+import nox.process
+import nox.time
+from nox.process import Command, Output
+
+def _sort_ints(xs: list[int]) -> list[int]:
+    arr: list[int] = xs
+    n: int = len(arr)
+    i: int = 1
+    while i < n:
+        key: int = arr[i]
+        j: int = i - 1
+        while j >= 0 and arr[j] > key:
+            arr[j + 1] = arr[j]
+            j = j - 1
+        arr[j + 1] = key
+        i = i + 1
+    return arr
+
+runs: int = 10
+latencies_ms: list[int] = []
+i: int = 0
+while i < runs:
+    t0: int = nox.time.monotonic_ns()
+    out: Output = Command("build/vela-cold-probe").run()
+    t1: int = nox.time.monotonic_ns()
+    if out.success():
+        latencies_ms.append((t1 - t0) // 1000000)
+    i = i + 1
+
+sorted_ms: list[int] = _sort_ints(latencies_ms)
+n: int = len(sorted_ms)
+p50: int = sorted_ms[n * 50 // 100] if n > 0 else 0
+p95: int = sorted_ms[n * 95 // 100] if n > 0 else 0
+min_v: int = sorted_ms[0] if n > 0 else 0
+max_v: int = sorted_ms[n - 1] if n > 0 else 0
+
+print("Live macOS WKWebView Cold Launch to Interactive (runs=" + str(n) + ")")
+print("  min: " + str(min_v) + " ms")
+print("  p50: " + str(p50) + " ms")
+print("  p95: " + str(p95) + " ms")
+print("  max: " + str(max_v) + " ms")

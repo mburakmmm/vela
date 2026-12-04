@@ -1,0 +1,101 @@
+# Live end-to-end macOS WKWebView 1 KiB IPC roundtrip & RSS memory benchmark.
+
+import nox.fs
+import nox.os
+import nox.process
+import nox.strings
+import nox.time
+from nox.process import Command, Output
+from vela.core.app import App
+from vela.core.config import AppConfig, WindowSpec
+from vela.ipc.dispatcher import CMD_READ, CommandContext, CommandSpec
+from vela.platform.adapter import WIN_FLAG_EPHEMERAL_PROFILE, WIN_FLAG_HIDDEN
+from vela.platform.macos.adapter import MacOSPlatformAdapter
+from vela.window.registry import WindowRecord
+
+class E2EEchoHandler:
+    count: int
+    last_ts_ns: int
+    latencies_ns: list[int]
+
+    def __init__(self) -> None:
+        self.count = 0
+        self.last_ts_ns = 0
+        self.latencies_ns = []
+
+    def handle(self, ctx: CommandContext) -> str:
+        now: int = nox.time.monotonic_ns()
+        if self.count > 10 and self.last_ts_ns > 0:
+            xs: list[int] = self.latencies_ns
+            xs.append(now - self.last_ts_ns)
+            self.latencies_ns = xs
+        self.last_ts_ns = now
+        self.count = self.count + 1
+        return "{\"ok\":true,\"n\":" + str(self.count) + "}"
+
+class DoneBenchHandler:
+    done: bool
+    ok_count: int
+
+    def __init__(self) -> None:
+        self.done = False
+        self.ok_count = 0
+
+    def handle(self, ctx: CommandContext) -> str:
+        self.done = True
+        return "{\"ack\":true}"
+
+def _sort_ints(xs: list[int]) -> list[int]:
+    arr: list[int] = xs
+    n: int = len(arr)
+    i: int = 1
+    while i < n:
+        key: int = arr[i]
+        j: int = i - 1
+        while j >= 0 and arr[j] > key:
+            arr[j + 1] = arr[j]
+            j = j - 1
+        arr[j + 1] = key
+        i = i + 1
+    return arr
+
+html: str = "<!DOCTYPE html><html><head><meta charset='utf-8'></head><body><script src='/vela_bridge.js'></script><script src='/app.js'></script></body></html>"
+app_js: str = "(async () => {" + "  const payload = 'x'.repeat(920);" + "  for (let i = 0; i < 210; i++) {" + "    await window.vela.invoke('bench.echo', { d: payload });" + "  }" + "  await window.vela.invoke('bench.done', {});" + "})();"
+
+win: WindowSpec = WindowSpec("main", "WKWebView Bench", 400, 300)
+cfg: AppConfig = AppConfig("dev.vela.wkbench", "0.9.0", win, False, "vela", "app", False, 1048576, 1048576, 128, 1000, 200)
+mac: MacOSPlatformAdapter = MacOSPlatformAdapter()
+app: App = App(cfg, mac)
+
+echo_h: E2EEchoHandler = E2EEchoHandler()
+done_h: DoneBenchHandler = DoneBenchHandler()
+app.register_command(CommandSpec("bench.echo", CMD_READ), echo_h)
+app.register_command(CommandSpec("bench.done", CMD_READ), done_h)
+app.grant_command("bench.echo", "main")
+app.grant_command("bench.done", "main")
+
+app.register_asset("/index.html", html)
+app.register_asset("/vela_bridge.js", nox.fs.read_to_string("bridge/vela_bridge.js"))
+app.register_asset("/app.js", app_js)
+
+app.start()
+rec: WindowRecord = app.create_window(win, WIN_FLAG_HIDDEN + WIN_FLAG_EPHEMERAL_PROFILE)
+
+step: int = 0
+while step < 500 and not done_h.done:
+    app.platform.pump_once(10)
+    app.process_pending_events(64)
+    step = step + 1
+
+sorted_ns: list[int] = _sort_ints(echo_h.latencies_ns)
+n: int = len(sorted_ns)
+p50_us: int = sorted_ns[n * 50 // 100] // 1000 if n > 0 else 0
+p95_us: int = sorted_ns[n * 95 // 100] // 1000 if n > 0 else 0
+p99_us: int = sorted_ns[n * 99 // 100] // 1000 if n > 0 else 0
+
+print("Live WKWebView E2E 1 KiB IPC Roundtrip (samples=" + str(n) + ", total_calls=" + str(echo_h.count) + ")")
+print("  p50 roundtrip: " + str(p50_us) + " us")
+print("  p95 roundtrip: " + str(p95_us) + " us")
+print("  p99 roundtrip: " + str(p99_us) + " us")
+
+app.shutdown()

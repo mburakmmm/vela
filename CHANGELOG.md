@@ -1,10 +1,11 @@
 # Changelog
 
-## 0.9.0-dev (Unreleased — P5 Hardened Platform, Fuzzing & Benchmark Harness)
+## 0.9.0-dev (Unreleased — P5 Hardened Platform, Fuzzing & Optimization)
 
 - Signed updater verifier (`vela/updater/verifier.nox`) backed by `nox.ed25519` and `nox.crypto.sha256` with key rotation/revocation, expiration, and rollback protection.
 - Optional NNI v1 plugin ABI & consent manager (`vela/plugin/manager.nox`).
-- Deterministic Wire 1 host IPC benchmark harness (`vela/bench/runner.nox` and `vela bench`) and 320+ case seeded fuzz harness (`tests/fuzz/wire_and_path_fuzz_test.nox`).
+- Minimized `native/macos/vela_macos.m` (`916 -> 550` native executable LOC, `ADR-0006`) with `VELA_WIN_EPHEMERAL_PROFILE` (`nonPersistentDataStore`), `vela_webview_resource_reply_file`, and instant runloop wakeup (`89 us` E2E WKWebView p50 IPC).
+- Live `WKWebView` WASM + ephemeral profile integration test (`tests/contract/macos_live_wasm_and_profile_test.nox`), `vela dev --watch`, deterministic Wire 1 & Apple M4 benchmark suite (`benchmarks/`, `docs/performance/macos-arm64-baseline.md`), and 320+ case fuzz suite (`tests/fuzz/`).
 
 ## 0.6.0-dev (P4 Nox-First Frontend & Packaging)
 

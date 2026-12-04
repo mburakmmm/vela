@@ -107,6 +107,7 @@ jobs:
             noxc check "$f"
           done
           noxc check --profile freestanding examples/wasm_app/frontend.nox
+          noxc check benchmarks/run_macos_cold_bench.nox
 
       - name: Run platform-neutral Nox unit & fuzz tests
         run: |
@@ -174,9 +175,13 @@ jobs:
           noxc check examples/counter/main.nox
           noxc check examples/multiwindow/main.nox
           noxc check examples/dashboard/main.nox
+          noxc check benchmarks/macos_wkwebview_bench.nox
+          noxc check benchmarks/macos_cold_probe.nox
 
-      - name: Run full Nox unit & contract test suite
-        run: noxc test tests/
+      - name: Build WASM frontend & run full Nox unit, fuzz & contract test suite
+        run: |
+          noxc build --target wasm32-freestanding -o build/wasm_frontend.wasm examples/wasm_app/frontend.nox
+          noxc test tests/
 
       - name: Build native binaries and verify CLI diagnostics
         run: |

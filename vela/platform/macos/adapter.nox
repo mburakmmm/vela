@@ -22,6 +22,7 @@ extern def vela_webview_load_url(host_handle: int, window_id: int, url: str) -> 
 extern def vela_webview_eval_bridge_event(host_handle: int, window_id: int, expected_nav_gen: int, json_payload: str) -> i32 from "build/libvela_macos.dylib"
 extern def vela_webview_message_reply(host_handle: int, request_id: int, expected_nav_gen: int, json_reply: str) -> i32 from "build/libvela_macos.dylib"
 extern def vela_webview_resource_reply(host_handle: int, request_id: int, status_code: i32, mime_type: str, csp_header: str, body: str, body_len: int) -> i32 from "build/libvela_macos.dylib"
+extern def vela_webview_resource_reply_file(host_handle: int, request_id: int, status_code: i32, mime_type: str, csp_header: str, file_path: str) -> i32 from "build/libvela_macos.dylib"
 
 extern def vela_platform_pump_once(host_handle: int, timeout_ms: i32) -> i32 from "build/libvela_macos.dylib"
 extern def vela_platform_poll_event(host_handle: int) -> i32 from "build/libvela_macos.dylib"
@@ -101,6 +102,11 @@ class MacOSPlatformAdapter:
         rc: int = int(vela_webview_resource_reply(self.host_handle, request_id, i32(status_code), mime_type, csp, body, nbytes))
         if rc != 0:
             _raise_platform_err("vela_webview_resource_reply", rc)
+
+    def reply_resource_file(self, request_id: int, status_code: int, mime_type: str, csp: str, file_path: str) -> None:
+        rc: int = int(vela_webview_resource_reply_file(self.host_handle, request_id, i32(status_code), mime_type, csp, file_path))
+        if rc != 0:
+            _raise_platform_err("vela_webview_resource_reply_file", rc)
 
     def emit_event(self, native_handle: int, expected_nav_gen: int, json_payload: str) -> None:
         rc: int = int(vela_webview_eval_bridge_event(self.host_handle, native_handle, expected_nav_gen, json_payload))

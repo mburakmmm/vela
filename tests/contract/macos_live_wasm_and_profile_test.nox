@@ -1,0 +1,92 @@
+# Live macOS arm64 WKWebView test for:
+# 1. Ephemeral isolated WebView profile (WKWebsiteDataStore.nonPersistentDataStore)
+# 2. Serving a real compiled Nox wasm32-freestanding binary (build/wasm_frontend.wasm)
+#    with application/wasm MIME + 'wasm-unsafe-eval' CSP and instantiating it in WKWebView!
+
+import nox.fs
+import nox.process
+import nox.strings
+import nox.test
+from nox.process import Command
+from vela.adapters.wasm.bridge import render_wasm_loader_js
+from vela.assets.provider import AssetResponse
+from vela.core.app import App
+from vela.core.config import AppConfig, WindowSpec
+from vela.ipc.dispatcher import CMD_READ, CommandContext, CommandSpec
+from vela.platform.adapter import EVENT_IPC_MESSAGE, EVENT_NAV_COMMITTED, EVENT_RESOURCE_REQUEST, PlatformEvent, WIN_FLAG_EPHEMERAL_PROFILE, WIN_FLAG_HIDDEN
+from vela.platform.macos.adapter import MacOSPlatformAdapter
+from vela.window.registry import WindowRecord
+
+class WasmReportHandler:
+    done: bool
+    wasm_ok: bool
+    has_exports: bool
+    detail: str
+
+    def __init__(self) -> None:
+        self.done = False
+        self.wasm_ok = False
+        self.has_exports = False
+        self.detail = ""
+
+    def handle(self, ctx: CommandContext) -> str:
+        self.done = True
+        self.detail = ctx.args_json
+        if nox.strings.contains(ctx.args_json, "\"ok\":true"):
+            self.wasm_ok = True
+        if nox.strings.contains(ctx.args_json, "\"exports\":true"):
+            self.has_exports = True
+        return "{\"ack\":true}"
+
+# Ensure build/wasm_frontend.wasm exists
+if not nox.fs.is_file("build/wasm_frontend.wasm"):
+    Command("noxc").arg("build").arg("--target").arg("wasm32-freestanding").arg("-o").arg("build/wasm_frontend.wasm").arg("examples/wasm_app/frontend.nox").run()
+
+html: str = "<!DOCTYPE html><html><head><meta charset='utf-8'></head><body>" + "<script src='/vela_bridge.js'></script>" + "<script src='/wasm_loader.js'></script>" + "<script src='/app.js'></script>" + "</body></html>"
+app_js: str = "(async () => {" + "  try {" + "    const res = await window.velaWasm.instantiate();" + "    const hasExp = Boolean(res && res.instance && res.instance.exports);" + "    await window.vela.invoke('wasm.report', { ok: true, exports: hasExp });" + "  } catch (e) {" + "    await window.vela.invoke('wasm.report', { ok: false, err: String(e) });" + "  }" + "})();"
+
+win: WindowSpec = WindowSpec("main", "Live WASM Probe", 400, 300, 320, 240, True, True, "/index.html", "ephemeral-1", "isolated-wasm")
+cfg: AppConfig = AppConfig("dev.vela.wasmprobe", "0.9.0", win, False, "vela", "app", True)
+mac: MacOSPlatformAdapter = MacOSPlatformAdapter()
+app: App = App(cfg, mac)
+
+rep: WasmReportHandler = WasmReportHandler()
+app.register_command(CommandSpec("wasm.report", CMD_READ), rep)
+app.grant_command("wasm.report", "main")
+app.register_asset("/index.html", html)
+app.register_asset("/vela_bridge.js", nox.fs.read_to_string("bridge/vela_bridge.js"))
+app.register_asset("/wasm_loader.js", render_wasm_loader_js("/wasm_frontend.wasm", False))
+app.register_asset("/app.js", app_js)
+
+app.start()
+rec: WindowRecord = app.create_window(win, WIN_FLAG_HIDDEN + WIN_FLAG_EPHEMERAL_PROFILE)
+
+step: int = 0
+while step < 250 and not rep.done:
+    mac.pump_once(15)
+    while True:
+        ev_opt: PlatformEvent | None = mac.poll_event()
+        if ev_opt is None:
+            break
+        else:
+            ev: PlatformEvent = ev_opt
+            if ev.kind == EVENT_RESOURCE_REQUEST:
+                if ev.payload == "/wasm_frontend.wasm":
+                    mac.reply_resource_file(ev.request_id, 200, "application/wasm", app.csp_header, "build/wasm_frontend.wasm")
+                else:
+                    r: AssetResponse = app.handle_resource_request(ev.payload)
+                    mac.reply_resource(ev.request_id, r.status_code, r.mime_type, r.csp, r.body)
+            elif ev.kind == EVENT_IPC_MESSAGE:
+                reply: str = app.handle_ipc_message("main", ev.payload, ev.origin, ev.is_main_frame, ev.nav_generation)
+                mac.reply_message(ev.request_id, rec.nav_generation, reply)
+            elif ev.kind == EVENT_NAV_COMMITTED:
+                app.handle_navigation("main")
+    step = step + 1
+
+print("live_wasm_probe detail:", rep.done, rep.detail)
+nox.test.assert_true(rep.done, "WKWebView live WASM probe finished: " + rep.detail)
+nox.test.assert_true(rep.wasm_ok, "WKWebView instantiated Nox wasm32-freestanding binary: " + rep.detail)
+nox.test.assert_true(rep.has_exports, "WASM module exports present")
+
+app.shutdown()
+print("macos_live_wasm_and_profile_test: PASS (" + rep.detail + ")")

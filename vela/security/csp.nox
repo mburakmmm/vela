@@ -5,8 +5,6 @@ def build_default_csp(scheme: str, host: str, allow_wasm: bool, dev_mode: bool) 
     script_src: str = "script-src 'self' " + origin
     if allow_wasm:
         script_src = script_src + " 'wasm-unsafe-eval'"
-    # Note: never emit unsafe-inline or unsafe-eval, even in dev_mode.
-    connect_src: str = "connect-src 'none'"
-    if dev_mode:
-        connect_src = "connect-src 'self' " + origin
+    # Allow same-origin fetch() for local assets/WASM while blocking external network connect.
+    connect_src: str = "connect-src 'self' " + origin
     return "default-src 'none'; " + script_src + "; style-src 'self' " + origin + "; img-src 'self' " + origin + " data:; font-src 'self' " + origin + "; " + connect_src + "; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"

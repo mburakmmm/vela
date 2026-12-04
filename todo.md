@@ -108,10 +108,10 @@ Hedef: Platformdan bağımsız çekirdeği %100 `.nox` olarak kurmak, origin/fra
 - [x] Wire 1 chunked streaming, credit-based flow control ve backpressure (`vela/ipc/stream.nox`, 1 KiB–256 KiB chunk, 16 MiB kota, navigasyon/kapanış iptali).
 - [x] Tek doğruluk kaynağından (IDL/schema: `vela/codegen/schema.nox`, `generator.nox`) tipli Nox doğrulama stub'ları (`vela_bindings_gen.nox`), TypeScript tanımları (`vela_client.gen.d.ts`) ve JS istemci (`vela_client.gen.js`) üretimi + drift kontrolü (`vela bindings --check`). (`Nox WASM` istemci üretimi P4'e bırakıldı.)
 - [x] Görev zaman aşımı (deadline), işbirlikçi iptal belirteci (`CancellationToken`) ve sınırlı yürütücü kuyruğu (`vela/tasks/executor.nox`, max 512 kuyruk).
-- [x] Çoklu pencere ve trust-domain tabanlı izole profil kaydı (`vela/window/profile.nox`, `examples/multiwindow/`). (Native `WKWebsiteDataStore` disk profil bağlaması `NOT VERIFIED` — P3/P4'te OS shim'e eklenecek.)
-- [x] CLI genişlemesi: `vela new --template vanilla|nox|nyx|react|vue|svelte`, `vela init`, `vela bindings`, `vela check --bindings`, `vela build [--release]`, `vela dev` (check + debug derleme; canlı dosya izleyici/hot-reload döngüsü henüz eklenmedi).
-- [x] Kabul kapısı (Nox çekirdek + macOS arm64): 1000-istek sürekli IPC yük testi, flood/malformed/cancel/nav/crash dayanıklılık testi (`tests/contract/p2_load_and_resilience_test.nox`), `vela new`/`init`/`bindings --check` duman testi ve 12/12 `noxc test` geçişi.
-- [ ] `NOT VERIFIED` Bare engine / Tauri başlangıç ve IPC benchmark kıyası (P5 benchmark paketi ile ölçümlenecek) ve canlı dosya izleyici (`watch`) modu.
+- [x] Çoklu pencere ve trust-domain tabanlı izole profil kaydı (`vela/window/profile.nox`, `examples/multiwindow/`) + macOS native `WKWebsiteDataStore.nonPersistentDataStore` (`VELA_WIN_EPHEMERAL_PROFILE`) canlı testi (`tests/contract/macos_live_wasm_and_profile_test.nox`).
+- [x] CLI genişlemesi: `vela new --template vanilla|nox|nyx|react|vue|svelte`, `vela init`, `vela bindings`, `vela check --bindings`, `vela build [--release]`, `vela dev [--watch]` (mtime dosya izleyici ile yeniden derleme doğrulandı).
+- [x] Kabul kapısı (Nox çekirdek + macOS arm64): 1000-istek sürekli IPC yük testi, flood/malformed/cancel/nav/crash dayanıklılık testi (`tests/contract/p2_load_and_resilience_test.nox`), `vela new`/`init`/`bindings --check` duman testi ve `22/22` `noxc test` geçişi.
+- [ ] `NOT VERIFIED` Bare engine / Tauri başlangıç ve IPC benchmark kıyası (P5/P6 çoklu framework benchmark paketi ile ölçümlenecek).
 
 ---
 
@@ -131,8 +131,8 @@ Hedef: Platformdan bağımsız çekirdeği %100 `.nox` olarak kurmak, origin/fra
 - [x] P4 servisleri (tipli, capability manifestli, pure Nox): `keychain` (`vela/services/keychain.nox`: metadata-first), `deep-link` / `single-instance` (`vela/services/deeplink.nox`), `drag/drop` (`vela/services/drag_drop.nox`: dar süreli grant + 64 dosya sınırı), `autostart` / `power` (`vela/services/autostart_power.nox`), `http` / `sidecar` (`vela/services/http_sidecar.nox`: loopback/RFC1918/link-local/IPv6 SSRF engelli + allowlist sidecar).
 - [x] Paketleyiciler (`vela/packager/`): macOS `.app` paketleyici (`vela/packager/macos.nox`: `Info.plist`, least-privilege `entitlements.plist`, `@executable_path/../Frameworks/libvela_macos.dylib` bağlama, `+x` izinli), Windows NSIS/manifest üreticisi (`vela/packager/windows.nox`), Linux `.desktop`/`deb control` üreticisi (`vela/packager/linux.nox`).
 - [x] CLI paketleme/denetim komutları (`vela/cli/main.nox` `0.6.0-dev`): `vela package`, `vela inspect`, `vela clean`.
-- [x] P4 birim testleri (`tests/unit/adapters_nyx_wasm_test.nox`, `tests/unit/services_p4_test.nox`, `tests/unit/packager_test.nox`) ve `18/18` `noxc test` geçişi.
-- [ ] `NOT VERIFIED` Yetkili imza/notarization (`vela sign`/`verify` üretim anahtarları), temiz makine/VM kurulum-kaldırma testleri, gerçek Windows NSIS/WiX & Linux `.deb`/AppImage çalıştırması ve tarayıcı içi canlı WASMWorker/Nyx UI etkileşimi.
+- [x] P4 birim testleri (`tests/unit/adapters_nyx_wasm_test.nox`, `tests/unit/services_p4_test.nox`, `tests/unit/packager_test.nox`) + canlı `WKWebView` içi Nox WASM yükleme/çalıştırma sözleşme testi (`tests/contract/macos_live_wasm_and_profile_test.nox`: `{"ok":true,"exports":true}`) ve `22/22` `noxc test` geçişi.
+- [ ] `NOT VERIFIED` Yetkili imza/notarization (`vela sign`/`verify` üretim anahtarları), temiz makine/VM kurulum-kaldırma testleri ve gerçek Windows NSIS/WiX & Linux `.deb`/AppImage çalıştırması.
 
 ---
 
@@ -140,9 +140,10 @@ Hedef: Platformdan bağımsız çekirdeği %100 `.nox` olarak kurmak, origin/fra
 
 - [x] Opsiyonel imzalı güncelleyici doğrulayıcısı (`vela/updater/verifier.nox`): gerçek `nox.ed25519` imza doğrulama, anahtar döndürme/iptal, süre dolumu (replay koruması), downgrade/rollback reddi, HTTPS ve SHA-256 artifact kontrolü (`tests/unit/updater_ed25519_test.nox`). (OS installer uygulama/geri alma akışı `NOT VERIFIED`.)
 - [x] Opsiyonel NNI v1 Plugin ABI ve izin yöneticisi (`vela/plugin/manager.nox`): Ed25519 imzalı eklenti manifesti, ABI/hedef kontrolü, açık kullanıcı onayı ve `PolicyEngine` olmadan IPC kaydının engellenmesi (`tests/unit/plugin_manager_test.nox`).
-- [x] Fuzz ve sanitizer kapıları: ASan/UBSan C ABI (`tests/abi/vela_abi_test.c`) + 320+ deterministik tohumlu adversarial test (`tests/fuzz/wire_and_path_fuzz_test.nox`) + `21/21` `noxc test` geçişi.
-- [x] Yerel Wire 1 IPC benchmark koşucusu (`vela/bench/runner.nox` + `vela bench [--iterations N] [--json]`): 1 KiB (985B) gerçek host Wire 1 echo ölçümü (`p50=8 us`, `p95=8 us`, `p99=13 us`, `127,129 req/s` JSON çalıştırmasında).
-- [ ] `NOT VERIFIED` Bağımsız dış güvenlik incelemesi, `native/macos/vela_macos.m` shim küçültme + Electron/Tauri/Wails eşit iş yükü benchmark kıyası ve production Nox oranının `%79.97`'den `>= %95`'e çıkarılması (veya ADR istisnası).
+- [x] Fuzz ve sanitizer kapıları: ASan/UBSan C ABI (`tests/abi/vela_abi_test.c`) + 320+ deterministik tohumlu adversarial test (`tests/fuzz/wire_and_path_fuzz_test.nox`) + `22/22` `noxc test` geçişi.
+- [x] Native shim küçültme (`ADR-0006` + `native/macos/vela_macos.m` `916 -> 550` executable LOC, `%40.0` azalma -> üretim Nox oranı `%86.00`) ve anlık runloop uyandırma optimizasyonu (`NSEventTypeApplicationDefined`: canlı `WKWebView` 1 KiB E2E IPC `11,096 us -> 89 us` p50, **124x** hızlanma).
+- [x] Gerçek macOS arm64 (Apple M4) benchmark ölçümleri (`docs/performance/macos-arm64-baseline.md`): `vela bench` host Wire 1 (`p50=9 us`, `98k–127k req/s`), canlı `WKWebView` E2E 1 KiB IPC (`p50=89 us`, `p95=106 us`, `p99=340 us`), canlı soğuk başlatma 10 koşu (`min=188 ms`, `p50=194 ms`, `p95=274 ms`), canlı host RSS (`67,632 KiB`).
+- [ ] `NOT VERIFIED` Bağımsız dış güvenlik incelemesi, Electron/Tauri/Wails eşit iş yükü benchmark kıyası (macOS dışı & rakip kurulumları) ve production Nox oranının `%86.00`'dan `>= %95`'e çıkarılması (veya ADR istisnası).
 
 ---
 

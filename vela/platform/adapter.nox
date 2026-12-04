@@ -19,6 +19,7 @@ CAP_HI_DPI: int = 128
 WIN_FLAG_RESIZABLE: int = 1
 WIN_FLAG_CUSTOM_CHROME: int = 2
 WIN_FLAG_HIDDEN: int = 4
+WIN_FLAG_EPHEMERAL_PROFILE: int = 8
 
 class PlatformEvent:
     kind: int
