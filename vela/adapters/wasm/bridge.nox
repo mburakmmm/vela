@@ -1,0 +1,25 @@
+# Vela Nox wasm32-freestanding frontend bridge generator and feature probe.
+
+import nox.strings
+from vela.core.errors import ERR_INVALID_CONFIG, VelaError
+
+class WasmFeatureProbe:
+    has_wasm: bool
+    has_worker: bool
+    has_shared_array_buffer: bool
+    csp_requires_wasm_unsafe_eval: bool
+
+    def __init__(self, has_wasm: bool, has_worker: bool, has_shared_array_buffer: bool, csp_requires_wasm_unsafe_eval: bool = True) -> None:
+        self.has_wasm = has_wasm
+        self.has_worker = has_worker
+        self.has_shared_array_buffer = has_shared_array_buffer
+        self.csp_requires_wasm_unsafe_eval = csp_requires_wasm_unsafe_eval
+
+    def can_offload_worker(self) -> bool:
+        return self.has_wasm and self.has_worker
+
+def render_wasm_loader_js(wasm_path: str, use_worker: bool) -> str:
+    if not nox.strings.starts_with(wasm_path, "/") or nox.strings.contains(wasm_path, ".."):
+        raise VelaError(ERR_INVALID_CONFIG, "wasm_path must be a safe canonical local path")
+    worker_flag: str = "true" if use_worker else "false"
+    return "// Generated minimal Nox WASM loader (zero app business logic in JS).\n" + "(() => {\n" + "  \"use strict\";\n" + "  const WASM_PATH = " + "\"" + wasm_path + "\";\n" + "  const PREFER_WORKER = " + worker_flag + ";\n" + "  window.velaWasm = Object.freeze({\n" + "    probe() {\n" + "      return {\n" + "        hasWasm: typeof WebAssembly === \"object\",\n" + "        hasWorker: typeof Worker === \"function\",\n" + "        hasSharedArrayBuffer: typeof SharedArrayBuffer === \"function\",\n" + "        preferWorker: PREFER_WORKER\n" + "      };\n" + "    },\n" + "    async instantiate(imports) {\n" + "      const resp = await fetch(WASM_PATH, { credentials: \"same-origin\" });\n" + "      if (!resp.ok) throw new Error(\"ERR_NOT_FOUND: wasm module \" + WASM_PATH);\n" + "      const bytes = await resp.arrayBuffer();\n" + "      return WebAssembly.instantiate(bytes, imports || {});\n" + "    }\n" + "  });\n" + "})();\n"

@@ -127,11 +127,12 @@ Hedef: Platformdan bağımsız çekirdeği %100 `.nox` olarak kurmak, origin/fra
 
 ## P4 — Nox-First Frontend ve Üretim Paketleme (0.6.x–0.8.x)
 
-- [ ] Nyx UI transport adaptörü (`vela/adapters/nyx/`) ve `nox wasm32-freestanding` frontend şablonu (`vela/adapters/wasm/`), paylaşılan tipli modeller ve Worker fallback.
-- [ ] P4 native servisleri: `keychain` (OS kasa), `deep-link` / `single-instance`, `drag/drop` (scoped), `autostart` / `power`, opsiyonel `http` / `sidecar` (SSRF korumalı).
-- [ ] Paketleyiciler (`vela/packager/`): macOS (`.app`/`.dmg` + entitlements/codesign/notarization akışı), Windows (`.exe`/NSIS veya WiX + WebView2 bootstrapper), Linux (`.deb`/AppImage + `.desktop`/portal).
-- [ ] `vela package`, `vela sign`, `vela verify`, `vela inspect`, `vela clean` komutları; tekrarlanabilir unsigned build girdileri.
-- [ ] Kabul kapısı: JS iş mantığı içermeyen tam yığın Nox+WASM örneği, temiz makinede kurulum/kaldırma testi, kurulu boyut ve bağımlılık raporu.
+- [x] Nyx UI in-process transport adaptörü (`vela/adapters/nyx/transport.nox`: wildcard yasaklı RPC allowlist, idempotency anahtarı, sunucusuz Wire 1 çevirisi) ve `nox wasm32-freestanding` frontend köprüsü (`vela/adapters/wasm/bridge.nox` + `examples/wasm_app/frontend.nox` -> `build/wasm_frontend.wasm` 34 KiB).
+- [x] P4 servisleri (tipli, capability manifestli, pure Nox): `keychain` (`vela/services/keychain.nox`: metadata-first), `deep-link` / `single-instance` (`vela/services/deeplink.nox`), `drag/drop` (`vela/services/drag_drop.nox`: dar süreli grant + 64 dosya sınırı), `autostart` / `power` (`vela/services/autostart_power.nox`), `http` / `sidecar` (`vela/services/http_sidecar.nox`: loopback/RFC1918/link-local/IPv6 SSRF engelli + allowlist sidecar).
+- [x] Paketleyiciler (`vela/packager/`): macOS `.app` paketleyici (`vela/packager/macos.nox`: `Info.plist`, least-privilege `entitlements.plist`, `@executable_path/../Frameworks/libvela_macos.dylib` bağlama, `+x` izinli), Windows NSIS/manifest üreticisi (`vela/packager/windows.nox`), Linux `.desktop`/`deb control` üreticisi (`vela/packager/linux.nox`).
+- [x] CLI paketleme/denetim komutları (`vela/cli/main.nox` `0.6.0-dev`): `vela package`, `vela inspect`, `vela clean`.
+- [x] P4 birim testleri (`tests/unit/adapters_nyx_wasm_test.nox`, `tests/unit/services_p4_test.nox`, `tests/unit/packager_test.nox`) ve `18/18` `noxc test` geçişi.
+- [ ] `NOT VERIFIED` Yetkili imza/notarization (`vela sign`/`verify` üretim anahtarları), temiz makine/VM kurulum-kaldırma testleri, gerçek Windows NSIS/WiX & Linux `.deb`/AppImage çalıştırması ve tarayıcı içi canlı WASMWorker/Nyx UI etkileşimi.
 
 ---
 

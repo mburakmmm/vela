@@ -1,0 +1,45 @@
+# Vela scoped drag-and-drop service issuing narrow read-only file grants.
+
+import nox.strings
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_PATH_INVALID, ERR_PAYLOAD_TOO_LARGE, VelaError
+from vela.security.policy import PolicyEngine, Provenance
+
+MAX_DROP_FILES: int = 64
+
+class DropGrant:
+    path: str
+    allow_read: bool
+    expires_at_ms: int
+
+    def __init__(self, path: str, allow_read: bool, expires_at_ms: int) -> None:
+        self.path = path
+        self.allow_read = allow_read
+        self.expires_at_ms = expires_at_ms
+
+    def is_valid(self, now_ms: int) -> bool:
+        return len(self.path) > 0 and self.allow_read and now_ms < self.expires_at_ms
+
+class DragDropService:
+    default_ttl_ms: int
+
+    def __init__(self, default_ttl_ms: int = 60000) -> None:
+        if default_ttl_ms <= 0:
+            raise VelaError(ERR_INVALID_CONFIG, "drop grant ttl must be positive")
+        self.default_ttl_ms = default_ttl_ms
+
+    def accept_dropped_paths(self, paths: list[str], now_ms: int, prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> list[DropGrant]:
+        policy.authorize("drag_drop.accept", prov, expected_origin, expected_nav_gen)
+        if len(paths) > MAX_DROP_FILES:
+            raise VelaError(ERR_PAYLOAD_TOO_LARGE, "dropped file count exceeds 64")
+
+        grants: list[DropGrant] = []
+        i: int = 0
+        while i < len(paths):
+            p: str = paths[i]
+            i = i + 1
+            if len(nox.strings.trim(p)) == 0:
+                raise VelaError(ERR_PATH_INVALID, "empty dropped path")
+            if nox.strings.contains(p, "..") or nox.strings.contains(nox.strings.lower(p), "%2e"):
+                raise VelaError(ERR_PATH_INVALID, "traversal segment rejected in dropped path")
+            grants.append(DropGrant(p, True, now_ms + self.default_ttl_ms))
+        return grants

@@ -1,0 +1,62 @@
+# Vela OS credential keychain service (metadata-first; never leaks raw secrets by default).
+
+import nox.strings
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_UNSUPPORTED, VelaError
+from vela.security.policy import PolicyEngine, Provenance
+
+class SecretMetadata:
+    service: str
+    account: str
+    exists: bool
+
+    def __init__(self, service: str, account: str, exists: bool) -> None:
+        self.service = service
+        self.account = account
+        self.exists = exists
+
+protocol KeychainBackend:
+    def is_supported(self) -> bool:
+        pass
+
+    def has_secret_raw(self, service: str, account: str) -> bool:
+        pass
+
+    def set_secret_raw(self, service: str, account: str, secret: str) -> None:
+        pass
+
+    def delete_secret_raw(self, service: str, account: str) -> bool:
+        pass
+
+class KeychainService:
+    backend: KeychainBackend
+
+    def __init__(self, backend: KeychainBackend) -> None:
+        self.backend = backend
+
+    def _validate_target(self, service: str, account: str) -> None:
+        if len(nox.strings.trim(service)) == 0 or len(nox.strings.trim(account)) == 0:
+            raise VelaError(ERR_INVALID_CONFIG, "keychain service and account must not be empty")
+
+    def read_metadata(self, service: str, account: str, prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> SecretMetadata:
+        self._validate_target(service, account)
+        policy.authorize("keychain.read_meta", prov, expected_origin, expected_nav_gen)
+        if not self.backend.is_supported():
+            raise VelaError(ERR_UNSUPPORTED, "OS keychain unavailable on this host")
+        exists: bool = self.backend.has_secret_raw(service, account)
+        return SecretMetadata(service, account, exists)
+
+    def write_secret(self, service: str, account: str, secret: str, prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> None:
+        self._validate_target(service, account)
+        if len(secret) == 0:
+            raise VelaError(ERR_INVALID_CONFIG, "secret must not be empty")
+        policy.authorize("keychain.write", prov, expected_origin, expected_nav_gen)
+        if not self.backend.is_supported():
+            raise VelaError(ERR_UNSUPPORTED, "OS keychain unavailable on this host")
+        self.backend.set_secret_raw(service, account, secret)
+
+    def delete_secret(self, service: str, account: str, prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> bool:
+        self._validate_target(service, account)
+        policy.authorize("keychain.delete", prov, expected_origin, expected_nav_gen)
+        if not self.backend.is_supported():
+            raise VelaError(ERR_UNSUPPORTED, "OS keychain unavailable on this host")
+        return self.backend.delete_secret_raw(service, account)

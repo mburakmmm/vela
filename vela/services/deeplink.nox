@@ -1,0 +1,101 @@
+# Vela deep-link schema validator and single-instance forwarding guard.
+
+import nox.strings
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_PATH_INVALID, ERR_PAYLOAD_TOO_LARGE, VelaError
+
+MAX_DEEP_LINK_BYTES: int = 2048
+MAX_FORWARD_QUEUE: int = 64
+
+class DeepLinkEvent:
+    scheme: str
+    host: str
+    path: str
+    query: str
+
+    def __init__(self, scheme: str, host: str, path: str, query: str) -> None:
+        self.scheme = scheme
+        self.host = host
+        self.path = path
+        self.query = query
+
+def _has_ctrl(s: str) -> bool:
+    n: int = nox.strings.byte_len(s)
+    i: int = 0
+    while i < n:
+        b: int = nox.strings.byte_at(s, i)
+        if b < 32 or b == 127:
+            return True
+        i = i + 1
+    return False
+
+def validate_deep_link(raw_url: str, allowed_scheme: str) -> DeepLinkEvent:
+    if nox.strings.byte_len(raw_url) == 0:
+        raise VelaError(ERR_INVALID_CONFIG, "empty deep-link URL")
+    if nox.strings.byte_len(raw_url) > MAX_DEEP_LINK_BYTES:
+        raise VelaError(ERR_PAYLOAD_TOO_LARGE, "deep-link URL exceeds 2048 bytes")
+    if _has_ctrl(raw_url):
+        raise VelaError(ERR_INVALID_CONFIG, "control character rejected in deep-link")
+
+    low: str = nox.strings.lower(raw_url)
+    prefix: str = nox.strings.lower(allowed_scheme) + "://"
+    if not nox.strings.starts_with(low, prefix):
+        raise VelaError(ERR_INVALID_CONFIG, "deep-link scheme mismatch")
+
+    rest: str = raw_url[len(prefix):len(raw_url)]
+    query: str = ""
+    if nox.strings.contains(rest, "?"):
+        q_parts: list[str] = nox.strings.splitn(rest, "?", 2)
+        rest = q_parts[0]
+        query = q_parts[1]
+
+    host: str = rest
+    path: str = "/"
+    if nox.strings.contains(rest, "/"):
+        h_parts: list[str] = nox.strings.splitn(rest, "/", 2)
+        host = h_parts[0]
+        path = "/" + h_parts[1]
+
+    if len(nox.strings.trim(host)) == 0:
+        raise VelaError(ERR_INVALID_CONFIG, "deep-link missing host/action")
+
+    low_path: str = nox.strings.lower(path)
+    if nox.strings.contains(path, "..") or nox.strings.contains(path, "\\") or nox.strings.contains(low_path, "%2e") or nox.strings.contains(low_path, "%5c"):
+        raise VelaError(ERR_PATH_INVALID, "traversal rejected in deep-link path")
+
+    return DeepLinkEvent(allowed_scheme, host, path, query)
+
+class SingleInstanceGuard:
+    lock_id: str
+    is_primary: bool
+    forwarded: list[DeepLinkEvent]
+
+    def __init__(self, lock_id: str) -> None:
+        if len(nox.strings.trim(lock_id)) == 0:
+            raise VelaError(ERR_INVALID_CONFIG, "lock_id must not be empty")
+        self.lock_id = lock_id
+        self.is_primary = False
+        self.forwarded = []
+
+    def acquire_primary(self) -> bool:
+        if self.is_primary:
+            return False
+        self.is_primary = True
+        return True
+
+    def forward_deep_link(self, raw_url: str, allowed_scheme: str) -> DeepLinkEvent:
+        ev: DeepLinkEvent = validate_deep_link(raw_url, allowed_scheme)
+        if len(self.forwarded) >= MAX_FORWARD_QUEUE:
+            raise VelaError(ERR_PAYLOAD_TOO_LARGE, "single-instance forward queue full")
+        xs: list[DeepLinkEvent] = self.forwarded
+        xs.append(ev)
+        self.forwarded = xs
+        return ev
+
+    def drain_forwarded(self) -> list[DeepLinkEvent]:
+        out: list[DeepLinkEvent] = self.forwarded
+        self.forwarded = []
+        return out
+
+    def release_lock(self) -> None:
+        self.is_primary = False
+        self.forwarded = []

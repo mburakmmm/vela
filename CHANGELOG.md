@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.4.0-dev (Unreleased — P3 Desktop Services & Vela UI)
+## 0.6.0-dev (Unreleased — P4 Nox-First Frontend & Packaging)
+
+- In-process Nyx UI transport adapter (`vela/adapters/nyx/transport.nox`) and Nox `wasm32-freestanding` loader bridge (`vela/adapters/wasm/bridge.nox`) + `examples/wasm_app/frontend.nox`.
+- Capability-gated P4 services (`vela/services/`): `keychain`, `deeplink` (`SingleInstanceGuard`), `drag_drop`, `autostart_power`, and SSRF-hardened `http_sidecar`.
+- Production packagers (`vela/packager/`): macOS `.app` bundle builder (`Info.plist`, least-privilege `entitlements.plist`, `@executable_path/../Frameworks` dylib linking), Windows manifest/NSIS generator, Linux `.desktop`/`deb` generator, and CLI `package`/`inspect`/`clean`.
+
+## 0.4.0-dev (P3 Desktop Services & Vela UI)
 
 - Capability-gated P3 services in pure Nox (`vela/services/`): `fs`, `storage` (atomic JSON + versioned migrations), `shell` (URL & process allowlist), `dialog` (expiring grants), `clipboard`, `menu_tray`, `notifications`, and `shortcuts`.
 - Optional `vela/ui/` design tokens (`tokens.nox`) and semantic component builders (`components.nox`), kept isolated from minimal `hello` binaries.

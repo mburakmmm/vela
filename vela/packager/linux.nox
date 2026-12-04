@@ -1,0 +1,14 @@
+# Vela Linux .desktop and Debian package control generator (Linux host execution NOT VERIFIED).
+
+import nox.strings
+from vela.core.errors import ERR_INVALID_CONFIG, VelaError
+
+def render_desktop_entry(app_name: str, app_id: str, exec_name: str) -> str:
+    if len(nox.strings.trim(app_name)) == 0 or len(nox.strings.trim(app_id)) == 0 or len(nox.strings.trim(exec_name)) == 0:
+        raise VelaError(ERR_INVALID_CONFIG, "app_name, app_id, and exec_name required")
+    return "[Desktop Entry]\n" + "Type=Application\n" + "Name=" + app_name + "\n" + "Exec=" + exec_name + " %U\n" + "Icon=" + app_id + "\n" + "Terminal=false\n" + "Categories=Utility;\n"
+
+def render_deb_control(pkg_name: str, version: str, arch: str = "amd64") -> str:
+    if len(nox.strings.trim(pkg_name)) == 0 or len(nox.strings.trim(version)) == 0:
+        raise VelaError(ERR_INVALID_CONFIG, "pkg_name and version required")
+    return "Package: " + nox.strings.lower(pkg_name) + "\n" + "Version: " + version + "\n" + "Section: utils\n" + "Priority: optional\n" + "Architecture: " + arch + "\n" + "Depends: libwebkit2gtk-4.1-0, libgtk-3-0, xdg-desktop-portal\n" + "Maintainer: Vela Contributors\n" + "Description: " + pkg_name + " desktop application built with Vela and Nox\n"

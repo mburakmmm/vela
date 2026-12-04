@@ -12,8 +12,11 @@ from vela.cli.source_stats import measure_repo_sources
 from vela.codegen.generator import write_or_check_bindings
 from vela.core.config import AppConfig, parse_app_config_json
 from vela.core.errors import VelaError
+from vela.packager.linux import render_deb_control, render_desktop_entry
+from vela.packager.macos import MacOSBundleSpec, package_macos_app
+from vela.packager.windows import render_nsis_script, render_windows_manifest
 
-VELA_CLI_VERSION: str = "0.2.0-dev"
+VELA_CLI_VERSION: str = "0.6.0-dev"
 
 def _resolve_exe(prog: str) -> str:
     if nox.strings.contains(prog, "/") or nox.strings.contains(prog, "\\"):
@@ -66,6 +69,9 @@ def _print_help() -> None:
     print("  vela check [vela.json] [--bindings <schema.json> <out_dir>]")
     print("  vela build [--release] [--entry <file.nox>] [-o <output>]")
     print("  vela dev [--entry <file.nox>]")
+    print("  vela package --format macos-app|windows-nsis|linux-deb --name <name> [--out-dir <dir>] [--bin <path>]")
+    print("  vela inspect [binary_path]")
+    print("  vela clean")
     print("  vela measure-source [--json]")
 
 def _cmd_doctor(as_json: bool) -> int:
@@ -270,6 +276,93 @@ def _cmd_dev(argc: int) -> int:
         nox.fs.create_dir("build")
     return _run_noxc(["build", "-o", "build/vela-dev", entry])
 
+def _cmd_package(argc: int) -> int:
+    fmt: str = "macos-app"
+    name: str = "VelaApp"
+    version: str = "0.1.0"
+    bundle_id: str = "dev.vela.app"
+    bin_path: str = "build/vela-hello"
+    out_dir: str = "dist"
+    i: int = 2
+    while i < argc:
+        a: str = nox.os.arg(i)
+        if a == "--format" and i + 1 < argc:
+            fmt = nox.os.arg(i + 1)
+            i = i + 2
+        elif a == "--name" and i + 1 < argc:
+            name = nox.os.arg(i + 1)
+            i = i + 2
+        elif a == "--version" and i + 1 < argc:
+            version = nox.os.arg(i + 1)
+            i = i + 2
+        elif a == "--id" and i + 1 < argc:
+            bundle_id = nox.os.arg(i + 1)
+            i = i + 2
+        elif a == "--bin" and i + 1 < argc:
+            bin_path = nox.os.arg(i + 1)
+            i = i + 2
+        elif a == "--out-dir" and i + 1 < argc:
+            out_dir = nox.os.arg(i + 1)
+            i = i + 2
+        else:
+            print("vela package: unknown argument: " + a)
+            return 1
+
+    try:
+        if fmt == "macos-app":
+            app_dir: str = package_macos_app(MacOSBundleSpec(name, bundle_id, version, bin_path, "build/libvela_macos.dylib", out_dir))
+            print("vela package: created " + app_dir)
+            return 0
+        if fmt == "windows-nsis":
+            if not nox.fs.is_dir(out_dir):
+                nox.fs.create_dir(out_dir)
+            nox.fs.write_string_atomic(nox.path.join(out_dir, name + ".manifest"), render_windows_manifest(name, version))
+            nox.fs.write_string_atomic(nox.path.join(out_dir, name + ".nsi"), render_nsis_script(name, version, name + ".exe"))
+            print("vela package: generated Windows manifest + NSIS script in " + out_dir + " (Windows installer execution NOT VERIFIED)")
+            return 0
+        if fmt == "linux-deb":
+            if not nox.fs.is_dir(out_dir):
+                nox.fs.create_dir(out_dir)
+            nox.fs.write_string_atomic(nox.path.join(out_dir, name + ".desktop"), render_desktop_entry(name, bundle_id, nox.strings.lower(name)))
+            nox.fs.write_string_atomic(nox.path.join(out_dir, "control"), render_deb_control(name, version, "amd64"))
+            print("vela package: generated Linux .desktop + control in " + out_dir + " (Linux package install NOT VERIFIED)")
+            return 0
+        print("vela package: unsupported format: " + fmt)
+        return 1
+    except VelaError as ve:
+        print("vela package: FAIL [" + ve.code + "] " + ve.detail)
+        return 1
+
+def _cmd_inspect(argc: int) -> int:
+    target: str = "build/vela-hello"
+    if argc >= 3:
+        target = nox.os.arg(2)
+    print("Vela Inspect (" + VELA_CLI_VERSION + ")")
+    if nox.fs.is_file(target):
+        meta: nox.fs.FileMetadata = nox.fs.metadata(target)
+        print("  Target binary: " + target + " (" + str(meta.size) + " bytes)")
+    else:
+        print("  Target binary: MISSING (" + target + ")")
+    if nox.fs.is_file("build/libvela_macos.dylib"):
+        dmeta: nox.fs.FileMetadata = nox.fs.metadata("build/libvela_macos.dylib")
+        print("  macOS ABI shim: build/libvela_macos.dylib (" + str(dmeta.size) + " bytes)")
+    measure_repo_sources(nox.os.current_dir(), False)
+    return 0
+
+def _cmd_clean() -> int:
+    removed: int = 0
+    if nox.fs.is_dir("dist"):
+        entries: list[str] = nox.fs.read_dir("dist")
+        i: int = 0
+        while i < len(entries):
+            p: str = nox.path.join("dist", entries[i])
+            if nox.fs.is_file(p):
+                nox.fs.remove_file(p)
+                removed = removed + 1
+            i = i + 1
+    print("vela clean: removed " + str(removed) + " file(s) under dist/")
+    return 0
+
 def _main_cli() -> int:
     argc: int = nox.os.arg_count()
     if argc < 2:
@@ -324,6 +417,15 @@ def _main_cli() -> int:
 
     if sub == "dev":
         return _cmd_dev(argc)
+
+    if sub == "package":
+        return _cmd_package(argc)
+
+    if sub == "inspect":
+        return _cmd_inspect(argc)
+
+    if sub == "clean":
+        return _cmd_clean()
 
     if sub == "measure-source":
         as_json: bool = False

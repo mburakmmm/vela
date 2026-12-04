@@ -1,0 +1,56 @@
+import nox.fs
+import nox.strings
+import nox.test
+from vela.packager.linux import render_deb_control, render_desktop_entry
+from vela.packager.macos import MacOSBundleSpec, package_macos_app, render_entitlements_plist, render_info_plist
+from vela.packager.windows import render_nsis_script, render_windows_manifest
+
+# 1. Windows & Linux packaging metadata outputs
+w_man: str = render_windows_manifest("VelaDemo", "0.6.0")
+nox.test.assert_true(nox.strings.contains(w_man, "PerMonitorV2"), "Windows DPI PerMonitorV2")
+w_nsis: str = render_nsis_script("VelaDemo", "0.6.0", "VelaDemo.exe")
+nox.test.assert_true(nox.strings.contains(w_nsis, "EdgeUpdate"), "NSIS checks WebView2 Evergreen")
+
+l_desk: str = render_desktop_entry("VelaDemo", "dev.vela.demo", "vela-demo")
+nox.test.assert_true(nox.strings.contains(l_desk, "Type=Application"), "Linux desktop entry")
+l_deb: str = render_deb_control("VelaDemo", "0.6.0", "amd64")
+nox.test.assert_true(nox.strings.contains(l_deb, "libwebkit2gtk-4.1-0"), "Debian depends on WebKitGTK 4.1")
+
+# 2. Deterministic macOS .app bundle creation
+tmp_dist: str = "build/tmp_pkg_test"
+if not nox.fs.is_dir("build"):
+    nox.fs.create_dir("build")
+if not nox.fs.is_dir(tmp_dist):
+    nox.fs.create_dir(tmp_dist)
+
+# Create dummy binary & dylib files for platform-neutral unit verification
+dummy_bin: str = tmp_dist + "/dummy_bin"
+dummy_dylib: str = tmp_dist + "/dummy.dylib"
+nox.fs.write_string_atomic(dummy_bin, "bin")
+nox.fs.write_string_atomic(dummy_dylib, "dylib")
+
+spec: MacOSBundleSpec = MacOSBundleSpec("TestVela", "dev.vela.test", "0.6.0", dummy_bin, dummy_dylib, tmp_dist)
+nox.test.assert_true(nox.strings.contains(render_info_plist(spec), "dev.vela.test"), "Info.plist bundle id")
+nox.test.assert_true(nox.strings.contains(render_entitlements_plist(False), "app-sandbox"), "entitlements sandbox")
+
+app_dir: str = package_macos_app(spec)
+nox.test.assert_true(nox.fs.is_file(app_dir + "/Contents/Info.plist"), "Info.plist written")
+nox.test.assert_true(nox.fs.is_file(app_dir + "/Contents/entitlements.plist"), "entitlements.plist written")
+nox.test.assert_true(nox.fs.is_file(app_dir + "/Contents/MacOS/TestVela"), "executable copied")
+nox.test.assert_true(nox.fs.is_file(app_dir + "/Contents/Frameworks/libvela_macos.dylib"), "dylib copied")
+
+# Cleanup temp packaging tree
+nox.fs.remove_file(app_dir + "/Contents/Info.plist")
+nox.fs.remove_file(app_dir + "/Contents/entitlements.plist")
+nox.fs.remove_file(app_dir + "/Contents/MacOS/TestVela")
+nox.fs.remove_file(app_dir + "/Contents/Frameworks/libvela_macos.dylib")
+nox.fs.remove_dir(app_dir + "/Contents/MacOS")
+nox.fs.remove_dir(app_dir + "/Contents/Frameworks")
+nox.fs.remove_dir(app_dir + "/Contents/Resources")
+nox.fs.remove_dir(app_dir + "/Contents")
+nox.fs.remove_dir(app_dir)
+nox.fs.remove_file(dummy_bin)
+nox.fs.remove_file(dummy_dylib)
+nox.fs.remove_dir(tmp_dist)
+
+print("packager_test: PASS")

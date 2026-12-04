@@ -1,0 +1,39 @@
+# Vela explicit-consent autostart and battery-aware power state service.
+
+from vela.core.errors import ERR_PERMISSION_DENIED, VelaError
+from vela.security.policy import PolicyEngine, Provenance
+
+POWER_AC: int = 0
+POWER_BATTERY: int = 1
+POWER_SUSPENDED: int = 2
+
+class AutostartService:
+    enabled: bool
+    user_consented: bool
+
+    def __init__(self) -> None:
+        self.enabled = False
+        self.user_consented = False
+
+    def set_enabled(self, enable: bool, user_consented: bool, prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> bool:
+        policy.authorize("autostart.manage", prov, expected_origin, expected_nav_gen)
+        if enable and not user_consented:
+            raise VelaError(ERR_PERMISSION_DENIED, "autostart requires explicit user consent")
+        self.enabled = enable
+        self.user_consented = user_consented
+        return self.enabled
+
+class PowerStateMonitor:
+    state: int
+    low_power_mode: bool
+
+    def __init__(self) -> None:
+        self.state = POWER_AC
+        self.low_power_mode = False
+
+    def update(self, state: int, low_power_mode: bool) -> None:
+        self.state = state
+        self.low_power_mode = low_power_mode
+
+    def should_throttle_animations(self) -> bool:
+        return self.low_power_mode or self.state == POWER_SUSPENDED or self.state == POWER_BATTERY

@@ -82,6 +82,16 @@ jobs:
             vela/services/menu_tray.nox \
             vela/services/notifications.nox \
             vela/services/shortcuts.nox \
+            vela/services/keychain.nox \
+            vela/services/deeplink.nox \
+            vela/services/drag_drop.nox \
+            vela/services/autostart_power.nox \
+            vela/services/http_sidecar.nox \
+            vela/adapters/nyx/transport.nox \
+            vela/adapters/wasm/bridge.nox \
+            vela/packager/macos.nox \
+            vela/packager/windows.nox \
+            vela/packager/linux.nox \
             vela/ui/tokens.nox \
             vela/ui/components.nox \
             vela/codegen/schema.nox \
@@ -93,6 +103,7 @@ jobs:
             scripts/measure_source.nox; do
             noxc check "$f"
           done
+          noxc check --profile freestanding examples/wasm_app/frontend.nox
 
       - name: Run platform-neutral Nox unit tests
         run: noxc test tests/unit/

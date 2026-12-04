@@ -1,0 +1,72 @@
+import nox.strings
+import nox.test
+from vela.adapters.nyx.transport import NyxTransportAdapter
+from vela.adapters.wasm.bridge import WasmFeatureProbe, render_wasm_loader_js
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_PERMISSION_DENIED, ERR_WIRE_INVALID, VelaError
+from vela.ipc.dispatcher import CMD_READ, CommandContext, CommandDispatcher, CommandSpec
+from vela.security.policy import PolicyEngine, Provenance
+
+class CounterEcho:
+    calls: int
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def handle(self, ctx: CommandContext) -> str:
+        self.calls = self.calls + 1
+        return "{\"calls\":" + str(self.calls) + "}"
+
+origin: str = "vela://app"
+prov: Provenance = Provenance("main", 1, 1, origin, True)
+policy: PolicyEngine = PolicyEngine()
+policy.add_allow("counter.inc", "main", origin)
+policy.freeze()
+
+disp: CommandDispatcher = CommandDispatcher()
+h: CounterEcho = CounterEcho()
+disp.register(CommandSpec("counter.inc", CMD_READ), h)
+disp.freeze()
+
+nyx: NyxTransportAdapter = NyxTransportAdapter()
+
+# 1. Wildcard RPC mapping forbidden
+wild_err: bool = False
+try:
+    nyx.allow_rpc("*", "counter.inc")
+except VelaError as e:
+    wild_err = e.code == ERR_INVALID_CONFIG
+nox.test.assert_true(wild_err, "wildcard Nyx RPC rejected")
+
+nyx.allow_rpc("ui.counter.inc", "counter.inc")
+
+# 2. Unlisted RPC rejected
+unlisted_err: bool = False
+try:
+    nyx.translate_and_dispatch("{\"nyx_v\":1,\"rpc_id\":\"n1\",\"method\":\"ui.evil\",\"params\":{}}", prov, origin, 1, policy, disp, 1000, False)
+except VelaError as e:
+    unlisted_err = e.code == ERR_PERMISSION_DENIED
+nox.test.assert_true(unlisted_err, "unlisted Nyx RPC method rejected")
+
+# 3. Allowlisted RPC + idempotency key executes once
+r1: str = nyx.translate_and_dispatch("{\"nyx_v\":1,\"rpc_id\":\"n2\",\"method\":\"ui.counter.inc\",\"params\":{\"x\":1},\"idempotency_key\":\"k-1\"}", prov, origin, 1, policy, disp, 1000, False)
+nox.test.assert_true(nox.strings.contains(r1, "\"calls\":1"), "first call executed")
+
+r2: str = nyx.translate_and_dispatch("{\"nyx_v\":1,\"rpc_id\":\"n2\",\"method\":\"ui.counter.inc\",\"params\":{\"x\":1},\"idempotency_key\":\"k-1\"}", prov, origin, 1, policy, disp, 1001, False)
+nox.test.assert_true(nox.strings.contains(r2, "\"calls\":1"), "idempotent replay returned cached result")
+nox.test.assert_eq_int(h.calls, 1, "handler invoked only once for same idempotency key")
+
+# 4. Wrong Nyx wire version rejected
+bad_v: bool = False
+try:
+    nyx.translate_and_dispatch("{\"nyx_v\":9,\"rpc_id\":\"n3\",\"method\":\"ui.counter.inc\"}", prov, origin, 1, policy, disp, 1002, False)
+except VelaError as e:
+    bad_v = e.code == ERR_WIRE_INVALID
+nox.test.assert_true(bad_v, "wrong Nyx wire version rejected")
+
+# 5. WASM feature probe & minimal loader glue
+probe: WasmFeatureProbe = WasmFeatureProbe(True, False, False, True)
+nox.test.assert_false(probe.can_offload_worker(), "fallback without Worker")
+loader_js: str = render_wasm_loader_js("/wasm_frontend.wasm", False)
+nox.test.assert_true(nox.strings.contains(loader_js, "WebAssembly.instantiate"), "WASM loader instantiates binary")
+
+print("adapters_nyx_wasm_test: PASS")

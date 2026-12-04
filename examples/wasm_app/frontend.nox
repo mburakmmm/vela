@@ -1,0 +1,52 @@
+# Pure Nox freestanding frontend model & validation logic (zero JS business logic).
+# Checked with `noxc check --profile freestanding examples/wasm_app/frontend.nox`.
+
+class TodoItem:
+    id: int
+    title: str
+    done: bool
+
+    def __init__(self, id: int, title: str, done: bool) -> None:
+        self.id = id
+        self.title = title
+        self.done = done
+
+class TodoModel:
+    items: list[TodoItem]
+    next_id: int
+
+    def __init__(self) -> None:
+        self.items = []
+        self.next_id = 1
+
+    def add(self, title: str) -> int:
+        if len(title) == 0 or len(title) > 120:
+            return -1
+        tid: int = self.next_id
+        self.next_id = self.next_id + 1
+        xs: list[TodoItem] = self.items
+        xs.append(TodoItem(tid, title, False))
+        self.items = xs
+        return tid
+
+    def toggle(self, id: int) -> bool:
+        i: int = 0
+        while i < len(self.items):
+            if self.items[i].id == id:
+                self.items[i].done = not self.items[i].done
+                return True
+            i = i + 1
+        return False
+
+    def completed_count(self) -> int:
+        c: int = 0
+        i: int = 0
+        while i < len(self.items):
+            if self.items[i].done:
+                c = c + 1
+            i = i + 1
+        return c
+
+m: TodoModel = TodoModel()
+id1: int = m.add("Nox WASM logic")
+m.toggle(id1)

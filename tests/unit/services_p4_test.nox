@@ -1,0 +1,137 @@
+import nox.test
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_PATH_INVALID, ERR_PAYLOAD_TOO_LARGE, ERR_PERMISSION_DENIED, ERR_UNSUPPORTED, VelaError
+from vela.security.policy import PolicyEngine, Provenance
+from vela.services.autostart_power import AutostartService, POWER_BATTERY, PowerStateMonitor
+from vela.services.deeplink import DeepLinkEvent, SingleInstanceGuard, validate_deep_link
+from vela.services.drag_drop import DragDropService, DropGrant
+from vela.services.http_sidecar import OutboundHttpPolicy, SIDECAR_RUNNING, SIDECAR_STOPPED, SidecarManager, SidecarSpec, validate_outbound_url
+from vela.services.keychain import KeychainService, SecretMetadata
+
+class FakeKeychainBackend:
+    supported: bool
+    store: dict[str, str]
+
+    def __init__(self, supported: bool) -> None:
+        self.supported = supported
+        self.store = {}
+
+    def is_supported(self) -> bool:
+        return self.supported
+
+    def has_secret_raw(self, service: str, account: str) -> bool:
+        return service + ":" + account in self.store
+
+    def set_secret_raw(self, service: str, account: str, secret: str) -> None:
+        self.store[service + ":" + account] = secret
+
+    def delete_secret_raw(self, service: str, account: str) -> bool:
+        k: str = service + ":" + account
+        if k in self.store:
+            del self.store[k]
+            return True
+        return False
+
+origin: str = "vela://app"
+prov: Provenance = Provenance("main", 1, 1, origin, True)
+policy: PolicyEngine = PolicyEngine()
+policy.add_allow("keychain.write", "main", origin)
+policy.add_allow("keychain.read_meta", "main", origin)
+policy.add_allow("keychain.delete", "main", origin)
+policy.add_allow("drag_drop.accept", "main", origin)
+policy.add_allow("autostart.manage", "main", origin)
+policy.add_allow("sidecar.run:sqlite_worker", "main", origin)
+policy.freeze()
+
+# 1. Keychain metadata-first & unsupported check
+kc: KeychainService = KeychainService(FakeKeychainBackend(True))
+kc.write_secret("dev.vela", "api_user", "super-secret-value", prov, policy, origin, 1)
+meta: SecretMetadata = kc.read_metadata("dev.vela", "api_user", prov, policy, origin, 1)
+nox.test.assert_true(meta.exists, "keychain metadata shows exists=True without exposing secret")
+nox.test.assert_true(kc.delete_secret("dev.vela", "api_user", prov, policy, origin, 1), "secret deleted")
+
+kc_unsup: KeychainService = KeychainService(FakeKeychainBackend(False))
+kc_err: bool = False
+try:
+    kc_unsup.read_metadata("dev.vela", "api_user", prov, policy, origin, 1)
+except VelaError as e:
+    kc_err = e.code == ERR_UNSUPPORTED
+nox.test.assert_true(kc_err, "unsupported keychain fails explicitly")
+
+# 2. DeepLink validation & SingleInstanceGuard
+dl: DeepLinkEvent = validate_deep_link("vela://open/notes/42?tab=edit", "vela")
+nox.test.assert_eq_str(dl.host, "open", "deeplink host")
+nox.test.assert_eq_str(dl.path, "/notes/42", "deeplink path")
+
+bad_dl: bool = False
+try:
+    validate_deep_link("vela://open/../etc/passwd", "vela")
+except VelaError as e:
+    bad_dl = e.code == ERR_PATH_INVALID
+nox.test.assert_true(bad_dl, "deeplink traversal rejected")
+
+wrong_scheme: bool = False
+try:
+    validate_deep_link("javascript://alert(1)", "vela")
+except VelaError as e:
+    wrong_scheme = e.code == ERR_INVALID_CONFIG
+nox.test.assert_true(wrong_scheme, "wrong deeplink scheme rejected")
+
+sig: SingleInstanceGuard = SingleInstanceGuard("dev.vela.app")
+nox.test.assert_true(sig.acquire_primary(), "first instance is primary")
+nox.test.assert_false(sig.acquire_primary(), "second instance is not primary")
+sig.forward_deep_link("vela://open/doc", "vela")
+nox.test.assert_eq_int(len(sig.drain_forwarded()), 1, "forwarded deeplink drained")
+sig.release_lock()
+
+# 3. DragDrop narrow grants & traversal rejection
+dd: DragDropService = DragDropService(5000)
+d_grants: list[DropGrant] = dd.accept_dropped_paths(["/Users/demo/a.png"], 1000, prov, policy, origin, 1)
+nox.test.assert_eq_int(len(d_grants), 1, "drop grant created")
+nox.test.assert_true(d_grants[0].is_valid(5999), "drop grant valid")
+nox.test.assert_false(d_grants[0].is_valid(6000), "drop grant expired")
+
+dd_trav: bool = False
+try:
+    dd.accept_dropped_paths(["/tmp/../secret"], 1000, prov, policy, origin, 1)
+except VelaError as e:
+    dd_trav = e.code == ERR_PATH_INVALID
+nox.test.assert_true(dd_trav, "drop traversal rejected")
+
+# 4. Autostart consent & Power throttling
+auto: AutostartService = AutostartService()
+auto_no_consent: bool = False
+try:
+    auto.set_enabled(True, False, prov, policy, origin, 1)
+except VelaError as e:
+    auto_no_consent = e.code == ERR_PERMISSION_DENIED
+nox.test.assert_true(auto_no_consent, "autostart without user consent denied")
+nox.test.assert_true(auto.set_enabled(True, True, prov, policy, origin, 1), "autostart with consent enabled")
+
+pwr: PowerStateMonitor = PowerStateMonitor()
+nox.test.assert_false(pwr.should_throttle_animations(), "AC does not throttle")
+pwr.update(POWER_BATTERY, True)
+nox.test.assert_true(pwr.should_throttle_animations(), "battery low-power throttles")
+
+# 5. Outbound HTTP SSRF protection & Sidecar lifecycle
+hp: OutboundHttpPolicy = OutboundHttpPolicy(["api.example.com", "127.0.0.1", "169.254.169.254", "[::1]"], ["GET"])
+nox.test.assert_eq_str(validate_outbound_url("https://api.example.com/v1/items", "GET", hp), "https://api.example.com/v1/items", "allowlisted HTTPS host ok")
+
+ssrf_urls: list[str] = ["https://127.0.0.1/admin", "https://169.254.169.254/latest/meta-data", "https://[::1]/secret", "https://localhost/api", "https://10.0.0.5/internal", "https://172.16.1.2/internal", "http://api.example.com/plaintext", "https://evil.org/exfil"]
+si: int = 0
+while si < len(ssrf_urls):
+    blocked: bool = False
+    try:
+        validate_outbound_url(ssrf_urls[si], "GET", hp)
+    except VelaError as e:
+        blocked = e.code == ERR_PERMISSION_DENIED
+    nox.test.assert_true(blocked, "SSRF/policy blocked: " + ssrf_urls[si])
+    si = si + 1
+
+sm: SidecarManager = SidecarManager()
+sm.register(SidecarSpec("sqlite_worker", "/usr/local/bin/worker", ["--ro"]))
+sc: SidecarSpec = sm.start_sidecar("sqlite_worker", prov, policy, origin, 1)
+nox.test.assert_eq_int(sc.state, SIDECAR_RUNNING, "sidecar started")
+sm.stop_all()
+nox.test.assert_eq_int(sc.state, SIDECAR_STOPPED, "sidecar stopped cleanly")
+
+print("services_p4_test: PASS")

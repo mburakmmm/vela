@@ -1,0 +1,142 @@
+# Vela scoped outbound HTTP policy (SSRF-hardened) and allowlisted sidecar manager.
+
+import nox.strings
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_NOT_FOUND, ERR_PERMISSION_DENIED, VelaError
+from vela.security.policy import PolicyEngine, Provenance
+
+SIDECAR_STOPPED: int = 0
+SIDECAR_RUNNING: int = 1
+SIDECAR_CRASHED: int = 2
+
+class OutboundHttpPolicy:
+    allowed_hosts: list[str]
+    allowed_methods: list[str]
+    allow_http_plaintext: bool
+    max_redirects: int
+
+    def __init__(self, allowed_hosts: list[str], allowed_methods: list[str], allow_http_plaintext: bool = False, max_redirects: int = 3) -> None:
+        if max_redirects < 0 or max_redirects > 10:
+            raise VelaError(ERR_INVALID_CONFIG, "max_redirects out of bounds (0..10)")
+        self.allowed_hosts = allowed_hosts
+        self.allowed_methods = allowed_methods
+        self.allow_http_plaintext = allow_http_plaintext
+        self.max_redirects = max_redirects
+
+def _is_private_or_loopback_host(host: str) -> bool:
+    h: str = nox.strings.lower(nox.strings.trim(host))
+    if len(h) == 0:
+        return True
+    # Strip IPv6 brackets and optional port
+    if nox.strings.starts_with(h, "["):
+        end_b: int = nox.strings.index_of(h, "]")
+        if end_b > 1:
+            h = h[1:end_b]
+    elif nox.strings.contains(h, ":"):
+        h = nox.strings.splitn(h, ":", 2)[0]
+
+    if h == "localhost" or h == "0.0.0.0" or h == "::1" or h == "::":
+        return True
+    if nox.strings.ends_with(h, ".local") or nox.strings.ends_with(h, ".internal"):
+        return True
+    if nox.strings.starts_with(h, "127.") or nox.strings.starts_with(h, "10.") or nox.strings.starts_with(h, "192.168.") or nox.strings.starts_with(h, "169.254."):
+        return True
+    if nox.strings.starts_with(h, "fe80:") or nox.strings.starts_with(h, "fc00:") or nox.strings.starts_with(h, "fd"):
+        return True
+    # RFC1918 172.16.0.0/12
+    if nox.strings.starts_with(h, "172."):
+        parts: list[str] = nox.strings.split(h, ".")
+        if len(parts) >= 2:
+            try:
+                second: int = int(parts[1])
+                if second >= 16 and second <= 31:
+                    return True
+            except ValueError:
+                return False
+    return False
+
+def validate_outbound_url(raw_url: str, method: str, policy: OutboundHttpPolicy) -> str:
+    trimmed: str = nox.strings.trim(raw_url)
+    if len(trimmed) == 0 or len(trimmed) > 2048:
+        raise VelaError(ERR_INVALID_CONFIG, "outbound URL empty or too long")
+
+    m_up: str = nox.strings.upper(nox.strings.trim(method))
+    m_ok: bool = False
+    mi: int = 0
+    while mi < len(policy.allowed_methods):
+        if nox.strings.upper(policy.allowed_methods[mi]) == m_up:
+            m_ok = True
+        mi = mi + 1
+    if not m_ok:
+        raise VelaError(ERR_PERMISSION_DENIED, "HTTP method not allowlisted: " + m_up)
+
+    low: str = nox.strings.lower(trimmed)
+    rest: str = ""
+    if nox.strings.starts_with(low, "https://"):
+        rest = trimmed[8:len(trimmed)]
+    elif policy.allow_http_plaintext and nox.strings.starts_with(low, "http://"):
+        rest = trimmed[7:len(trimmed)]
+    else:
+        raise VelaError(ERR_PERMISSION_DENIED, "disallowed or plaintext outbound URL scheme")
+
+    authority: str = rest
+    if nox.strings.contains(authority, "/"):
+        authority = nox.strings.splitn(authority, "/", 2)[0]
+    if nox.strings.contains(authority, "@"):
+        raise VelaError(ERR_PERMISSION_DENIED, "userinfo in outbound URL rejected")
+
+    if _is_private_or_loopback_host(authority):
+        raise VelaError(ERR_PERMISSION_DENIED, "SSRF defense blocked private/loopback host: " + authority)
+
+    host_only: str = nox.strings.lower(authority)
+    if not nox.strings.starts_with(host_only, "[") and nox.strings.contains(host_only, ":"):
+        host_only = nox.strings.splitn(host_only, ":", 2)[0]
+
+    h_ok: bool = False
+    hi: int = 0
+    while hi < len(policy.allowed_hosts):
+        if nox.strings.lower(policy.allowed_hosts[hi]) == host_only:
+            h_ok = True
+        hi = hi + 1
+    if not h_ok:
+        raise VelaError(ERR_PERMISSION_DENIED, "outbound host not in allowlist: " + host_only)
+
+    return trimmed
+
+class SidecarSpec:
+    name: str
+    executable_path: str
+    args: list[str]
+    state: int
+
+    def __init__(self, name: str, executable_path: str, args: list[str]) -> None:
+        if len(nox.strings.trim(name)) == 0 or len(nox.strings.trim(executable_path)) == 0:
+            raise VelaError(ERR_INVALID_CONFIG, "sidecar name and executable_path required")
+        self.name = name
+        self.executable_path = executable_path
+        self.args = args
+        self.state = SIDECAR_STOPPED
+
+class SidecarManager:
+    specs: dict[str, SidecarSpec]
+
+    def __init__(self) -> None:
+        self.specs = {}
+
+    def register(self, spec: SidecarSpec) -> None:
+        self.specs[spec.name] = spec
+
+    def start_sidecar(self, name: str, prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> SidecarSpec:
+        policy.authorize("sidecar.run:" + name, prov, expected_origin, expected_nav_gen)
+        if not name in self.specs:
+            raise VelaError(ERR_NOT_FOUND, "unknown sidecar: " + name)
+        spec: SidecarSpec = self.specs[name]
+        spec.state = SIDECAR_RUNNING
+        return spec
+
+    def stop_sidecar(self, name: str) -> None:
+        if name in self.specs:
+            self.specs[name].state = SIDECAR_STOPPED
+
+    def stop_all(self) -> None:
+        for name in self.specs:
+            self.specs[name].state = SIDECAR_STOPPED

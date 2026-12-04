@@ -1,0 +1,107 @@
+# Vela in-process Nyx UI transport adapter (zero HTTP server, strict RPC allowlist).
+
+import nox.json
+import nox.strings
+from nox.json import JsonError, JsonValue, JsonWriter
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_PERMISSION_DENIED, ERR_WIRE_INVALID, VelaError
+from vela.ipc.dispatcher import CommandDispatcher
+from vela.security.policy import PolicyEngine, Provenance
+
+NYX_WIRE_VERSION: int = 1
+
+class NyxRpcEnvelope:
+    wire_version: int
+    rpc_id: str
+    method: str
+    params_json: str
+    idempotency_key: str
+
+    def __init__(self, wire_version: int, rpc_id: str, method: str, params_json: str, idempotency_key: str = "") -> None:
+        self.wire_version = wire_version
+        self.rpc_id = rpc_id
+        self.method = method
+        self.params_json = params_json
+        self.idempotency_key = idempotency_key
+
+def parse_nyx_envelope(raw: str) -> NyxRpcEnvelope:
+    if len(nox.strings.trim(raw)) == 0:
+        raise VelaError(ERR_WIRE_INVALID, "empty Nyx RPC envelope")
+    root: JsonValue = nox.json.parse("null")
+    try:
+        root = nox.json.parse(raw)
+    except JsonError as e:
+        raise VelaError(ERR_WIRE_INVALID, "malformed Nyx envelope: " + str(e))
+    if not nox.json.is_object(root):
+        raise VelaError(ERR_WIRE_INVALID, "Nyx envelope must be an object")
+
+    try:
+        ver: int = nox.json.read_int(nox.json.get(root, "nyx_v"))
+        if ver != NYX_WIRE_VERSION:
+            raise VelaError(ERR_WIRE_INVALID, "unsupported Nyx wire version: " + str(ver))
+        rpc_id: str = nox.json.read_str(nox.json.get(root, "rpc_id"))
+        method: str = nox.json.read_str(nox.json.get(root, "method"))
+        if len(nox.strings.trim(rpc_id)) == 0 or len(nox.strings.trim(method)) == 0:
+            raise VelaError(ERR_WIRE_INVALID, "Nyx rpc_id and method must be non-empty")
+
+        params_json: str = "{}"
+        vp: JsonValue = nox.json.get_or_null(root, "params")
+        if not nox.json.is_null(vp):
+            if not nox.json.is_object(vp):
+                raise VelaError(ERR_WIRE_INVALID, "Nyx params must be an object")
+            params_json = nox.json.dump(vp)
+
+        idem: str = ""
+        vi: JsonValue = nox.json.get_or_null(root, "idempotency_key")
+        if not nox.json.is_null(vi):
+            idem = nox.json.read_str(vi)
+
+        return NyxRpcEnvelope(ver, rpc_id, method, params_json, idem)
+    except JsonError as e:
+        raise VelaError(ERR_WIRE_INVALID, "invalid Nyx envelope field: " + str(e))
+
+class NyxTransportAdapter:
+    allowed_methods: dict[str, str]
+    seen_idempotency: dict[str, str]
+
+    def __init__(self) -> None:
+        self.allowed_methods = {}
+        self.seen_idempotency = {}
+
+    def allow_rpc(self, nyx_method: str, vela_command: str) -> None:
+        if nyx_method == "*" or vela_command == "*":
+            raise VelaError(ERR_INVALID_CONFIG, "wildcard RPC mapping is forbidden")
+        self.allowed_methods[nyx_method] = vela_command
+
+    def translate_and_dispatch(self, raw_nyx_json: str, prov: Provenance, expected_origin: str, expected_nav_gen: int, policy: PolicyEngine, dispatcher: CommandDispatcher, now_ms: int, dev_mode: bool) -> str:
+        env: NyxRpcEnvelope = parse_nyx_envelope(raw_nyx_json)
+        if not env.method in self.allowed_methods:
+            raise VelaError(ERR_PERMISSION_DENIED, "Nyx RPC method not allowlisted: " + env.method)
+
+        vela_cmd: str = self.allowed_methods[env.method]
+        if len(env.idempotency_key) > 0:
+            idem_cache_key: str = prov.window_id + ":" + str(prov.nav_generation) + ":" + env.method + ":" + env.idempotency_key
+            if idem_cache_key in self.seen_idempotency:
+                return self.seen_idempotency[idem_cache_key]
+
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("v")
+        w.write_int(1)
+        w.write_key("kind")
+        w.write_string("req")
+        w.write_key("id")
+        w.write_string(env.rpc_id)
+        w.write_key("cmd")
+        w.write_string(vela_cmd)
+        w.write_key("args")
+        w.write_value(nox.json.parse(env.params_json))
+        w.end_object()
+
+        wire_reply: str = dispatcher.dispatch(w.build(), prov, expected_origin, expected_nav_gen, policy, now_ms, dev_mode)
+
+        if len(env.idempotency_key) > 0 and nox.strings.contains(wire_reply, "\"ok\":true"):
+            idem_cache_key2: str = prov.window_id + ":" + str(prov.nav_generation) + ":" + env.method + ":" + env.idempotency_key
+            if len(self.seen_idempotency) < 1024:
+                self.seen_idempotency[idem_cache_key2] = wire_reply
+
+        return wire_reply

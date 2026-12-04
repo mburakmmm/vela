@@ -6,8 +6,8 @@
 
 ## Current Phase Summary
 
-- **Completed in this milestone**: P0 (Feasibility), P1 (Native Core), P2 (Developer Platform & Typed IPC), and P3 (Desktop Services Contracts & Optional Vela UI on macOS arm64; OS native dialog/tray backends & visual HiDPI/a11y hardware checks `NOT VERIFIED`)
-- **Next Planned Phase**: P4 (Nox-First Frontend with Nyx/WASM & Production Packaging)
+- **Completed in this milestone**: P0 (Feasibility), P1 (Native Core), P2 (Developer Platform & Typed IPC), P3 (Desktop Services & Vela UI), and P4 (Nox-First Adapters, P4 Services & Packagers on macOS arm64; codesign/notarization & Windows/Linux installers `NOT VERIFIED`)
+- **Next Planned Phase**: P5 (Hardened Platform, Ecosystem & Optimization — signed updater, NNI plugin ABI, security audit, shim minimization, competitor benchmarks, >=95% Nox source ratio gate)
 - **Host Environment**: macOS 27.2.1 (`arm64-apple-darwin27.2.0`), `noxc 2.2.183`, Apple clang 21.0.0
 - **Unverified Targets (`NOT VERIFIED`)**: `windows-x64` (`WebView2`), `linux-x64` (`WebKitGTK 4.1`), `macos-x64`, `linux-arm64`, interactive visible-window GUI smoke, and signed/notarized installers.
 
@@ -112,3 +112,21 @@
 - Source ratio:
   `{"prod_nox_loc":3357,"prod_native_loc":916,"prod_js_loc":144,"prod_total_loc":4417,"prod_nox_pct":"76.00%","all_nox_loc":4594,"all_exec_loc":5829,"all_nox_pct":"78.81%","test_nox_loc":1002,"test_native_loc":30,"example_nox_loc":225,"example_web_loc":145,"script_nox_loc":10,"docs_and_config_lines":305}`
 - `NOT VERIFIED` in P3: native Objective-C/Win32/GTK bindings for OS file dialogs/tray/notifications, 100/150/200% HiDPI pixel snapshots, VoiceOver/Narrator/Orca screen-reader smoke, IME composition, and 60Hz/120Hz hardware frame traces.
+
+
+## P4 Verification Evidence (2026-12-04)
+
+### 1. Nox WASM, Adapters, P4 Services & Packagers (`noxc test tests/`)
+- `noxc check --profile freestanding examples/wasm_app/frontend.nox`: `no type errors`.
+- `noxc build --target wasm32-freestanding -o build/wasm_frontend.wasm examples/wasm_app/frontend.nox`: built `34K` WASM binary.
+- `./build/vela_abi_test`: `vela_abi_test: PASS (ABI v1, caps=0xff)`.
+- `noxc test tests/`: `18 passed, 0 failed (18 total)`, adding:
+  - `tests/unit/adapters_nyx_wasm_test.nox`: PASS (Nyx RPC allowlist, wildcard rejection, idempotency replay, WASM probe & loader)
+  - `tests/unit/services_p4_test.nox`: PASS (Keychain metadata/policy, DeepLink & SingleInstanceGuard, DragDrop grants, Autostart consent & Power throttle, SSRF defense blocking `127.0.0.1`, `169.254.169.254`, `[::1]`, `localhost`, `10.*`, `172.16.*`, Sidecar allowlist)
+  - `tests/unit/packager_test.nox`: PASS (macOS `.app` bundle layout, Windows DPI manifest/NSIS script, Linux `.desktop`/`control`)
+
+### 2. macOS `.app` Bundle Packaging & Source Ratio (`./build/vela measure-source --json`)
+- `./build/vela package --format macos-app --name VelaHello --bin build/vela-hello --out-dir dist`: created `dist/VelaHello.app` with `Info.plist`, `entitlements.plist`, `Contents/MacOS/VelaHello` (`755` executable, `594728` bytes), and `Contents/Frameworks/libvela_macos.dylib` (`77920` bytes) rewritten via `install_name_tool` to `@executable_path/../Frameworks/libvela_macos.dylib`.
+- Source ratio:
+  `{"prod_nox_loc":3964,"prod_native_loc":916,"prod_js_loc":144,"prod_total_loc":5024,"prod_nox_pct":"78.90%","all_nox_loc":5451,"all_exec_loc":6686,"all_nox_pct":"81.52%","test_nox_loc":1210,"test_native_loc":30,"example_nox_loc":267,"example_web_loc":145,"script_nox_loc":10,"docs_and_config_lines":305}`
+- `NOT VERIFIED` in P4: authorized codesign/notarization (`vela sign`/`verify`), clean-machine VM install/uninstall verification, Windows NSIS/WiX and Linux `.deb`/AppImage execution on target hosts, and live WebView JS-to-WASM execution smoke.
