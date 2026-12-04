@@ -183,3 +183,12 @@
 - **Linux (`native/linux/vela_linux.c`, `vela/platform/linux/adapter.nox`)**: Implemented GTK3 + WebKitGTK 4.1 leaf shim (`vela://` URI scheme, `webkit_user_content_manager_register_script_message_handler_with_reply`, fail-closed `decide-policy`, `ephemeral` WebKitWebContext) and Nox adapter; GitHub Actions `linux-native-abi` (`ubuntu-latest`, GCC `-Wall -Wextra -Werror`, ASan/UBSan `vela_abi_test` under `xvfb-run -a`, `noxc check`) passed `success`.
 - **Windows (`native/windows/vela_windows.cpp`, `vela/platform/windows/adapter.nox`)**: Implemented Win32 HWND + COM STA + WebView2 leaf shim (dynamic `WebView2Loader.dll` resolution, `https://vela.app/*` resource interception + fail-closed `NavigationStarting`, `PostWebMessageAsString` IPC) and Nox adapter; GitHub Actions `windows-native-abi` (`windows-latest`, MSVC `/W3` + `WebView2.h 1.0.2903.40`, `vela_abi_test.exe`, `noxc check`) passed `success`.
 - Live interactive GUI execution on real Linux X11/Wayland and Windows 11 WebView2 desktops remains `NOT VERIFIED` until run on target GUI hosts.
+
+
+## Equal-Workload Competitor Comparison — Apple M4 (2026-12-04)
+
+Executed identical-contract release builds (`benchmarks/competitors/`) on `Mac16,12` (`arm64`, macOS `27.2.1`) — full report at [`docs/performance/competitor-comparison-macos-arm64.md`](performance/competitor-comparison-macos-arm64.md):
+- **Uncompressed / `.tar.gz`**: **Vela** `0.71 MiB` / `0.26 MiB` vs **Tauri 2.4.1** `7.84 MiB` / `2.57 MiB` vs **Wails 2.16.0** `7.86 MiB` / `3.21 MiB` vs **Electron 35.2.0** `242.89 MiB` / `99.90 MiB`.
+- **Cold Launch p50 (`--mode=cold`)**: **Vela** `325 ms`, **Tauri** `346 ms`, **Wails** `330 ms`, **Electron** `284 ms`.
+- **1 KiB IPC Roundtrip (`--mode=bench`)**: **Vela** `p50=88 us` / `p99=251 us` (`8805 req/s`) vs **Tauri** `p50=79 us` / `p99=2886 us` (`8261 req/s`) vs **Wails** `p50=101 us` / `p99=604 us` (`8127 req/s`) vs **Electron** `p50=47 us` / `p99=68 us` (`20762 req/s`).
+- **Attributable Process Tree RSS**: **Vela** `68.7 MiB` vs **Tauri** `96.9 MiB` vs **Wails** `102.5 MiB` vs **Electron** `340.9 MiB` (`3` helper processes).

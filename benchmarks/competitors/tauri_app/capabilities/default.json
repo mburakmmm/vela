@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "Minimal Tauri v2 benchmark capability",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

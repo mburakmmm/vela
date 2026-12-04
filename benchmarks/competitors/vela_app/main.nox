@@ -1,0 +1,176 @@
+# Equal-workload Vela benchmark binary (hidden ephemeral WKWebView, --mode=cold | --mode=bench).
+
+import nox.fs
+import nox.json
+import nox.os
+import nox.process
+import nox.strings
+import nox.time
+from nox.json import JsonError, JsonValue, JsonWriter
+from nox.process import Command, Output
+from vela.core.app import App
+from vela.core.config import AppConfig, WindowSpec
+from vela.ipc.dispatcher import CMD_READ, CommandContext, CommandSpec
+from vela.platform.adapter import WIN_FLAG_EPHEMERAL_PROFILE, WIN_FLAG_HIDDEN
+from vela.platform.macos.adapter import MacOSPlatformAdapter
+from vela.window.registry import WindowRecord
+
+class EchoHandler:
+    count: int
+    last_ns: int
+    first_ns: int
+    end_ns: int
+    lat_ns: list[int]
+
+    def __init__(self) -> None:
+        self.count = 0
+        self.last_ns = 0
+        self.first_ns = 0
+        self.end_ns = 0
+        self.lat_ns = []
+
+    def handle(self, ctx: CommandContext) -> str:
+        now: int = nox.time.monotonic_ns()
+        if self.count == 10:
+            self.first_ns = now
+        if self.count > 10 and self.last_ns > 0:
+            xs: list[int] = self.lat_ns
+            xs.append(now - self.last_ns)
+            self.lat_ns = xs
+            self.end_ns = now
+        self.last_ns = now
+        self.count = self.count + 1
+        return "{\"ok\":true,\"len\":" + str(nox.strings.byte_len(ctx.args_json)) + "}"
+
+class DoneHandler:
+    done: bool
+
+    def __init__(self) -> None:
+        self.done = False
+
+    def handle(self, ctx: CommandContext) -> str:
+        self.done = True
+        return "{\"done\":true}"
+
+def _sort_ints(xs: list[int]) -> list[int]:
+    arr: list[int] = xs
+    n: int = len(arr)
+    i: int = 1
+    while i < n:
+        key: int = arr[i]
+        j: int = i - 1
+        while j >= 0 and arr[j] > key:
+            arr[j + 1] = arr[j]
+            j = j - 1
+        arr[j + 1] = key
+        i = i + 1
+    return arr
+
+def _sample_tree_ps() -> list[int]:
+    # Outputs: "<self_rss_kib> <tree_rss_kib> <child_count>"
+    script: str = "ps -eo pid=,ppid=,rss= | awk -v root=$PPID -v probe=$$ '{p[$1]=$2; r[$1]=$3} END {for (i in p) {if (i==probe || p[i]==probe) continue; c=i; ok=0; while (c>1) {if (c==root) {ok=1; break} c=p[c]} if (ok) {t+=r[i]; if (i!=root) ch++}} print r[root], t, ch+0}'"
+    out: Output = Command("/bin/sh").arg("-c").arg(script).run()
+    parts: list[str] = nox.strings.split(nox.strings.trim(out.stdout), " ")
+    nums: list[int] = []
+    i: int = 0
+    while i < len(parts):
+        t: str = nox.strings.trim(parts[i])
+        if len(t) > 0:
+            try:
+                nums.append(int(t))
+            except ValueError:
+                nums.append(0)
+        i = i + 1
+    if len(nums) >= 3:
+        return [nums[0], nums[1], nums[2]]
+    return [0, 0, 0]
+
+mode: str = "bench"
+ai: int = 1
+argc: int = nox.os.arg_count()
+while ai < argc:
+    a: str = nox.os.arg(ai)
+    if a == "--mode=cold" or a == "cold":
+        mode = "cold"
+    elif a == "--mode=bench" or a == "bench":
+        mode = "bench"
+    ai = ai + 1
+
+iters_total: int = 1 if mode == "cold" else 160
+html: str = "<!DOCTYPE html><html><head><meta charset='utf-8'></head><body><script src='/vela_bridge.js'></script><script src='/app.js'></script></body></html>"
+app_js: str = "(async () => { const p = 'x'.repeat(920); for (let i = 0; i < " + str(iters_total) + "; i++) { await window.vela.invoke('bench.echo', { d: p }); } await window.vela.invoke('bench.done', {}); })();"
+
+win: WindowSpec = WindowSpec("main", "Vela Competitor Bench", 480, 320)
+cfg: AppConfig = AppConfig("dev.vela.compbench", "0.9.0", win, False, "vela", "app", False, 1048576, 1048576, 128, 1000, 200)
+mac: MacOSPlatformAdapter = MacOSPlatformAdapter()
+app: App = App(cfg, mac)
+
+echo_h: EchoHandler = EchoHandler()
+done_h: DoneHandler = DoneHandler()
+app.register_command(CommandSpec("bench.echo", CMD_READ), echo_h)
+app.register_command(CommandSpec("bench.done", CMD_READ), done_h)
+app.grant_command("bench.echo", "main")
+app.grant_command("bench.done", "main")
+
+app.register_asset("/index.html", html)
+app.register_asset("/vela_bridge.js", nox.fs.read_to_string("bridge/vela_bridge.js"))
+app.register_asset("/app.js", app_js)
+
+app.start()
+rec: WindowRecord = app.create_window(win, WIN_FLAG_HIDDEN + WIN_FLAG_EPHEMERAL_PROFILE)
+
+step: int = 0
+while step < 600 and not done_h.done:
+    app.platform.pump_once(10)
+    app.process_pending_events(64)
+    step = step + 1
+
+if mode == "cold":
+    app.shutdown()
+    if not done_h.done:
+        nox.os.exit(1)
+    nox.os.exit(0)
+
+# Idle settle 1.5s cleanly
+idle_k: int = 0
+while idle_k < 8:
+    app.platform.pump_once(190)
+    idle_k = idle_k + 1
+
+mem: list[int] = _sample_tree_ps()
+s_lat: list[int] = _sort_ints(echo_h.lat_ns)
+n: int = len(s_lat)
+p50_us: int = s_lat[n * 50 // 100] // 1000 if n > 0 else 0
+p95_us: int = s_lat[n * 95 // 100] // 1000 if n > 0 else 0
+p99_us: int = s_lat[n * 99 // 100] // 1000 if n > 0 else 0
+dur_ns: int = echo_h.end_ns - echo_h.first_ns
+rps: int = (n * 1000000000) // dur_ns if dur_ns > 0 else 0
+
+jw: JsonWriter = JsonWriter()
+jw.begin_object()
+jw.write_key("framework")
+jw.write_string("vela")
+jw.write_key("ok")
+jw.write_bool(done_h.done and n >= 140)
+jw.write_key("samples")
+jw.write_int(n)
+jw.write_key("ipc_1k_p50_us")
+jw.write_int(p50_us)
+jw.write_key("ipc_1k_p95_us")
+jw.write_int(p95_us)
+jw.write_key("ipc_1k_p99_us")
+jw.write_int(p99_us)
+jw.write_key("ipc_1k_rps")
+jw.write_int(rps)
+jw.write_key("host_rss_kib")
+jw.write_int(mem[0])
+jw.write_key("tree_rss_kib")
+jw.write_int(mem[1])
+jw.write_key("child_procs")
+jw.write_int(mem[2])
+jw.end_object()
+print(jw.build())
+
+app.shutdown()
+if not done_h.done:
+    nox.os.exit(1)

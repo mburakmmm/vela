@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Minimal Tauri v2 benchmark capability","local":true,"windows":["main"],"permissions":["core:default"]}}

@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Electron Bench</title></head>
+<body>
+<script>
+(async () => {
+  const mode = await window.benchApi.getMode();
+  const n = mode === "cold" ? 1 : 160;
+  const payload = "x".repeat(920);
+  for (let i = 0; i < n; i++) {
+    await window.benchApi.echo(payload);
+  }
+  await window.benchApi.done();
+})();
+</script>
+</body>
+</html>

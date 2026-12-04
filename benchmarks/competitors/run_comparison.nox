@@ -1,0 +1,363 @@
+# 100% Nox Equal-Workload Competitor Benchmark Harness (AGENTS.md §15)
+# Compares Vela vs Tauri v2 vs Wails v2 vs Electron on identical workload (macOS arm64).
+
+import nox.fs
+import nox.json
+import nox.os
+import nox.path
+import nox.process
+import nox.strings
+import nox.time
+from nox.json import JsonError, JsonValue, JsonWriter
+from nox.process import Command, Output, ProcessError
+
+def _resolve(prog: str) -> str:
+    if nox.strings.contains(prog, "/") or nox.strings.contains(prog, "\\"):
+        return prog
+    try:
+        pe: str = nox.os.getenv("PATH")
+        dirs: list[str] = nox.strings.split(pe, ":")
+        i: int = 0
+        while i < len(dirs):
+            d: str = nox.strings.trim(dirs[i])
+            i = i + 1
+            if len(d) > 0:
+                c: str = nox.path.join(d, prog)
+                if nox.fs.is_file(c):
+                    return c
+    except nox.os.OsError:
+        return prog
+    return prog
+
+def _run(prog: str, args: list[str]) -> Output:
+    cmd: Command = Command(_resolve(prog))
+    cmd.arg_list(args)
+    return cmd.run()
+
+def _run_line(prog: str, args: list[str]) -> str:
+    try:
+        out: Output = _run(prog, args)
+        lines: list[str] = nox.strings.split(nox.strings.trim(out.stdout), "\n")
+        if len(lines) > 0 and len(nox.strings.trim(lines[0])) > 0:
+            return nox.strings.trim(lines[0])
+        lines2: list[str] = nox.strings.split(nox.strings.trim(out.stderr), "\n")
+        if len(lines2) > 0:
+            return nox.strings.trim(lines2[0])
+        return ""
+    except ProcessError:
+        return ""
+
+def _last_json(s: str) -> str:
+    lines: list[str] = nox.strings.split(nox.strings.trim(s), "\n")
+    i: int = len(lines) - 1
+    while i >= 0:
+        t: str = nox.strings.trim(lines[i])
+        if nox.strings.starts_with(t, "{") and nox.strings.ends_with(t, "}"):
+            return t
+        i = i - 1
+    return "{}"
+
+def _sort_ints(xs: list[int]) -> list[int]:
+    arr: list[int] = xs
+    n: int = len(arr)
+    i: int = 1
+    while i < n:
+        key: int = arr[i]
+        j: int = i - 1
+        while j >= 0 and arr[j] > key:
+            arr[j + 1] = arr[j]
+            j = j - 1
+        arr[j + 1] = key
+        i = i + 1
+    return arr
+
+def _median(xs: list[int]) -> int:
+    if len(xs) == 0:
+        return 0
+    s: list[int] = _sort_ints(xs)
+    return s[len(s) // 2]
+
+def _file_bytes(path: str) -> int:
+    out: Output = _run("stat", ["-f", "%z", path])
+    if out.success():
+        try:
+            return int(nox.strings.trim(out.stdout))
+        except ValueError:
+            return 0
+    return 0
+
+def _dir_bytes(path: str) -> int:
+    out: Output = _run("/bin/sh", ["-c", "du -sk '" + path + "' | awk '{print $1 * 1024}'"])
+    if out.success():
+        try:
+            return int(nox.strings.trim(out.stdout))
+        except ValueError:
+            return 0
+    return 0
+
+def _mib_str(b: int) -> str:
+    h: int = (b * 100) // (1024 * 1024)
+    w: int = h // 100
+    f: int = h % 100
+    return str(w) + "." + ("0" + str(f) if f < 10 else str(f)) + " MiB"
+
+def _kib_mib(kib: int) -> str:
+    t: int = (kib * 10) // 1024
+    return str(t // 10) + "." + str(t % 10) + " MiB"
+
+def _jint(raw: str, key: str) -> int:
+    try:
+        v: JsonValue = nox.json.get_or_null(nox.json.parse(raw), key)
+        if not nox.json.is_null(v):
+            return nox.json.read_int(v)
+    except JsonError:
+        return 0
+    return 0
+
+base: str = "build/bench_competitors"
+electron_app: str = base + "/electron_node/node_modules/electron/dist/Electron.app"
+electron_bin: str = electron_app + "/Contents/MacOS/Electron"
+electron_pkg: str = base + "/electron_pkg"
+vela_bin: str = base + "/vela-app"
+tauri_bin: str = base + "/tauri-app"
+wails_bin: str = base + "/wails-app"
+
+for req_bin in [vela_bin, tauri_bin, wails_bin, electron_bin]:
+    if not nox.fs.is_file(req_bin):
+        print("missing built competitor artifact: " + req_bin)
+        print("run: bash benchmarks/competitors/build_all.sh")
+        nox.os.exit(1)
+
+# Package compressed tarballs for distribution size measurement
+_run("tar", ["-czf", base + "/vela.tar.gz", "-C", base, "vela-app", "-C", "../../build", "libvela_macos.dylib"])
+_run("tar", ["-czf", base + "/tauri.tar.gz", "-C", base, "tauri-app"])
+_run("tar", ["-czf", base + "/wails.tar.gz", "-C", base, "wails-app"])
+_run("tar", ["-czf", base + "/electron.tar.gz", "-C", base + "/electron_node/node_modules/electron/dist", "Electron.app", "-C", "../../../../bench_competitors", "electron_pkg"])
+
+# Measure sizes
+vela_uncomp: int = _file_bytes(vela_bin) + _file_bytes("build/libvela_macos.dylib")
+vela_comp: int = _file_bytes(base + "/vela.tar.gz")
+
+tauri_uncomp: int = _file_bytes(tauri_bin)
+tauri_comp: int = _file_bytes(base + "/tauri.tar.gz")
+
+wails_uncomp: int = _file_bytes(wails_bin)
+wails_comp: int = _file_bytes(base + "/wails.tar.gz")
+
+elec_uncomp: int = _dir_bytes(electron_app) + _dir_bytes(electron_pkg)
+elec_comp: int = _file_bytes(base + "/electron.tar.gz")
+
+# Launch cold benchmarks (5 interleaved runs per framework)
+cold_vela: list[int] = []
+cold_tauri: list[int] = []
+cold_wails: list[int] = []
+cold_elec: list[int] = []
+
+print("Running 5 interleaved cold-start rounds across Vela, Tauri v2, Wails v2, Electron 35...")
+ri: int = 0
+while ri < 5:
+    t0: int = nox.time.monotonic_ns()
+    o_v: Output = _run(vela_bin, ["--mode=cold"])
+    t1: int = nox.time.monotonic_ns()
+    if o_v.success():
+        cold_vela.append((t1 - t0) // 1000000)
+
+    t2: int = nox.time.monotonic_ns()
+    o_t: Output = _run(tauri_bin, ["--mode=cold"])
+    t3: int = nox.time.monotonic_ns()
+    if o_t.success():
+        cold_tauri.append((t3 - t2) // 1000000)
+
+    t4: int = nox.time.monotonic_ns()
+    o_w: Output = _run(wails_bin, ["--mode=cold"])
+    t5: int = nox.time.monotonic_ns()
+    if o_w.success():
+        cold_wails.append((t5 - t4) // 1000000)
+
+    t6: int = nox.time.monotonic_ns()
+    o_e: Output = _run(electron_bin, [electron_pkg, "--mode=cold"])
+    t7: int = nox.time.monotonic_ns()
+    if o_e.success():
+        cold_elec.append((t7 - t6) // 1000000)
+    ri = ri + 1
+
+# Run 3 interleaved IPC + memory rounds (--mode=bench)
+v_p50: list[int] = []
+v_p95: list[int] = []
+v_p99: list[int] = []
+v_rps: list[int] = []
+v_hrss: list[int] = []
+v_trss: list[int] = []
+v_ch: list[int] = []
+
+t_p50: list[int] = []
+t_p95: list[int] = []
+t_p99: list[int] = []
+t_rps: list[int] = []
+t_hrss: list[int] = []
+t_trss: list[int] = []
+t_ch: list[int] = []
+
+w_p50: list[int] = []
+w_p95: list[int] = []
+w_p99: list[int] = []
+w_rps: list[int] = []
+w_hrss: list[int] = []
+w_trss: list[int] = []
+w_ch: list[int] = []
+
+e_p50: list[int] = []
+e_p95: list[int] = []
+e_p99: list[int] = []
+e_rps: list[int] = []
+e_hrss: list[int] = []
+e_trss: list[int] = []
+e_ch: list[int] = []
+
+print("Running 3 interleaved IPC + process-tree memory rounds...")
+bi: int = 0
+while bi < 3:
+    ov: Output = _run(vela_bin, ["--mode=bench"])
+    jv: str = _last_json(ov.stdout)
+    if ov.success() and len(jv) > 2:
+        v_p50.append(_jint(jv, "ipc_1k_p50_us"))
+        v_p95.append(_jint(jv, "ipc_1k_p95_us"))
+        v_p99.append(_jint(jv, "ipc_1k_p99_us"))
+        v_rps.append(_jint(jv, "ipc_1k_rps"))
+        v_hrss.append(_jint(jv, "host_rss_kib"))
+        v_trss.append(_jint(jv, "tree_rss_kib"))
+        v_ch.append(_jint(jv, "child_procs"))
+
+    ot: Output = _run(tauri_bin, ["--mode=bench"])
+    jt: str = _last_json(ot.stdout)
+    if ot.success() and len(jt) > 2:
+        t_p50.append(_jint(jt, "ipc_1k_p50_us"))
+        t_p95.append(_jint(jt, "ipc_1k_p95_us"))
+        t_p99.append(_jint(jt, "ipc_1k_p99_us"))
+        t_rps.append(_jint(jt, "ipc_1k_rps"))
+        t_hrss.append(_jint(jt, "host_rss_kib"))
+        t_trss.append(_jint(jt, "tree_rss_kib"))
+        t_ch.append(_jint(jt, "child_procs"))
+
+    ow: Output = _run(wails_bin, ["--mode=bench"])
+    jw_s: str = _last_json(ow.stdout)
+    if ow.success() and len(jw_s) > 2:
+        w_p50.append(_jint(jw_s, "ipc_1k_p50_us"))
+        w_p95.append(_jint(jw_s, "ipc_1k_p95_us"))
+        w_p99.append(_jint(jw_s, "ipc_1k_p99_us"))
+        w_rps.append(_jint(jw_s, "ipc_1k_rps"))
+        w_hrss.append(_jint(jw_s, "host_rss_kib"))
+        w_trss.append(_jint(jw_s, "tree_rss_kib"))
+        w_ch.append(_jint(jw_s, "child_procs"))
+
+    oe: Output = _run(electron_bin, [electron_pkg, "--mode=bench"])
+    je: str = _last_json(oe.stdout)
+    if oe.success() and len(je) > 2:
+        e_p50.append(_jint(je, "ipc_1k_p50_us"))
+        e_p95.append(_jint(je, "ipc_1k_p95_us"))
+        e_p99.append(_jint(je, "ipc_1k_p99_us"))
+        e_rps.append(_jint(je, "ipc_1k_rps"))
+        e_hrss.append(_jint(je, "host_rss_kib"))
+        e_trss.append(_jint(je, "tree_rss_kib"))
+        e_ch.append(_jint(je, "child_procs"))
+
+    bi = bi + 1
+
+hw_model: str = _run_line("sysctl", ["-n", "hw.model"])
+os_ver: str = _run_line("sw_vers", ["-productVersion"])
+arch: str = _run_line("uname", ["-m"])
+noxc_v: str = _run_line("noxc", ["--version"])
+rust_v: str = _run_line("rustc", ["--version"])
+go_v: str = _run_line("go", ["version"])
+node_v: str = _run_line("node", ["--version"])
+
+def _p95(xs: list[int]) -> int:
+    if len(xs) == 0:
+        return 0
+    s: list[int] = _sort_ints(xs)
+    return s[(len(s) * 95) // 100]
+
+v_cold_50: int = _median(cold_vela)
+t_cold_50: int = _median(cold_tauri)
+w_cold_50: int = _median(cold_wails)
+e_cold_50: int = _median(cold_elec)
+
+v_cold_95: int = _p95(cold_vela)
+t_cold_95: int = _p95(cold_tauri)
+w_cold_95: int = _p95(cold_elec) if False else _p95(cold_wails)
+e_cold_95: int = _p95(cold_elec)
+
+md: str = "# Equal-Workload Framework Benchmark: Vela vs Tauri v2 vs Wails v2 vs Electron 35\n\n"
+md = md + "- **Hardware**: `" + hw_model + "` (`" + arch + "`), macOS `" + os_ver + "`\n"
+md = md + "- **Toolchains**: `" + noxc_v + "` | `" + rust_v + "` (Tauri v2) | `" + go_v + "` (Wails v2.16.0) | Node `" + node_v + "` (Electron `35.2.0`)\n"
+md = md + "- **Equal Workload Contract**:\n"
+md = md + "  - Hidden `480x320` WebView window, release/production build, DevTools disabled, strict isolation.\n"
+md = md + "  - Cold launch (`--mode=cold`, 5 interleaved runs): launch -> load local HTML/JS -> 1 verified `1 KiB` IPC echo roundtrip -> exit `0`.\n"
+md = md + "  - IPC & Memory (`--mode=bench`, 3 interleaved rounds): 10 warmup + 150 sequential `1 KiB` IPC echo roundtrips -> `1.5s` idle settle -> `ps -eo pid=,ppid=,rss=` tree sum.\n\n"
+
+md = md + "## 1. Measured Comparison Table (Median Across Runs)\n\n"
+md = md + "| Metric | **Vela (`0.9.0-dev`)** | **Tauri v2** | **Wails v2.16** | **Electron 35.2** |\n"
+md = md + "|---|---:|---:|---:|---:|\n"
+md = md + "| **WebView Engine** | System `WKWebView` | System `WKWebView` | System `WKWebView` | Bundled Chromium + Node |\n"
+md = md + "| **Uncompressed Artifact** | **" + _mib_str(vela_uncomp) + "** (`" + str(vela_uncomp) + "` B) | " + _mib_str(tauri_uncomp) + " (`" + str(tauri_uncomp) + "` B) | " + _mib_str(wails_uncomp) + " (`" + str(wails_uncomp) + "` B) | " + _mib_str(elec_uncomp) + " |\n"
+md = md + "| **Compressed `.tar.gz`** | **" + _mib_str(vela_comp) + "** (`" + str(vela_comp) + "` B) | " + _mib_str(tauri_comp) + " (`" + str(tauri_comp) + "` B) | " + _mib_str(wails_comp) + " (`" + str(wails_comp) + "` B) | " + _mib_str(elec_comp) + " |\n"
+md = md + "| **Cold Launch -> Ready IPC p50** | **" + str(v_cold_50) + " ms** | " + str(t_cold_50) + " ms | " + str(w_cold_50) + " ms | " + str(e_cold_50) + " ms |\n"
+md = md + "| **Cold Launch -> Ready IPC p95** | **" + str(v_cold_95) + " ms** | " + str(t_cold_95) + " ms | " + str(w_cold_95) + " ms | " + str(e_cold_95) + " ms |\n"
+md = md + "| **1 KiB IPC Roundtrip p50** | **" + str(_median(v_p50)) + " us** | " + str(_median(t_p50)) + " us | " + str(_median(w_p50)) + " us | " + str(_median(e_p50)) + " us |\n"
+md = md + "| **1 KiB IPC Roundtrip p95** | **" + str(_median(v_p95)) + " us** | " + str(_median(t_p95)) + " us | " + str(_median(w_p95)) + " us | " + str(_median(e_p95)) + " us |\n"
+md = md + "| **1 KiB IPC Roundtrip p99** | **" + str(_median(v_p99)) + " us** | " + str(_median(t_p99)) + " us | " + str(_median(w_p99)) + " us | " + str(_median(e_p99)) + " us |\n"
+md = md + "| **Sustained 1 KiB IPC Throughput** | **" + str(_median(v_rps)) + " req/s** | " + str(_median(t_rps)) + " req/s | " + str(_median(w_rps)) + " req/s | " + str(_median(e_rps)) + " req/s |\n"
+md = md + "| **Host Process RSS (idle 1.5s)** | **" + _kib_mib(_median(v_hrss)) + "** (`" + str(_median(v_hrss)) + "` KiB) | " + _kib_mib(_median(t_hrss)) + " (`" + str(_median(t_hrss)) + "` KiB) | " + _kib_mib(_median(w_hrss)) + " (`" + str(_median(w_hrss)) + "` KiB) | " + _kib_mib(_median(e_hrss)) + " (`" + str(_median(e_hrss)) + "` KiB) |\n"
+md = md + "| **Attributable Process Tree RSS** | **" + _kib_mib(_median(v_trss)) + "** (`" + str(_median(v_ch)) + "` child) | " + _kib_mib(_median(t_trss)) + " (`" + str(_median(t_ch)) + "` child) | " + _kib_mib(_median(w_trss)) + " (`" + str(_median(w_ch)) + "` child) | " + _kib_mib(_median(e_trss)) + " (`" + str(_median(e_ch)) + "` children) |\n\n"
+
+md = md + "## 2. Methodology & Fairness Disclosure (`AGENTS.md §15`)\n\n"
+md = md + "- **System WebKit XPC services vs Electron child processes**: On macOS, `WKWebView` (used by **Vela**, **Tauri v2**, and **Wails v2** equally) runs WebContent/GPU/Networking helpers as launchd-managed system XPC processes outside the app's PPID tree, while **Electron 35** forks `Electron Helper (Renderer/GPU/Plugin)` directly as child processes of the main PID (reflected in Electron's `tree_rss_kib` & `child_procs`). Compare Vela/Tauri/Wails directly on equal footing, and compare Electron's total process tree honestly against system WebKit helpers.\n"
+md = md + "- **Uncompressed / Compressed Electron size**: Electron's `Electron.app` runtime + tiny workload app bundle is included in full per `AGENTS.md §15`.\n"
+
+nox.fs.write_string("docs/performance/competitor-comparison-macos-arm64.md", md)
+
+jw: JsonWriter = JsonWriter()
+jw.begin_object()
+jw.write_key("host")
+jw.write_string(hw_model + " (" + arch + ") macOS " + os_ver)
+jw.write_key("vela")
+jw.begin_object()
+jw.write_key("uncompressed_bytes"); jw.write_int(vela_uncomp)
+jw.write_key("compressed_bytes"); jw.write_int(vela_comp)
+jw.write_key("cold_p50_ms"); jw.write_int(v_cold_50)
+jw.write_key("ipc_p50_us"); jw.write_int(_median(v_p50))
+jw.write_key("ipc_rps"); jw.write_int(_median(v_rps))
+jw.write_key("tree_rss_kib"); jw.write_int(_median(v_trss))
+jw.end_object()
+jw.write_key("tauri")
+jw.begin_object()
+jw.write_key("uncompressed_bytes"); jw.write_int(tauri_uncomp)
+jw.write_key("compressed_bytes"); jw.write_int(tauri_comp)
+jw.write_key("cold_p50_ms"); jw.write_int(t_cold_50)
+jw.write_key("ipc_p50_us"); jw.write_int(_median(t_p50))
+jw.write_key("ipc_rps"); jw.write_int(_median(t_rps))
+jw.write_key("tree_rss_kib"); jw.write_int(_median(t_trss))
+jw.end_object()
+jw.write_key("wails")
+jw.begin_object()
+jw.write_key("uncompressed_bytes"); jw.write_int(wails_uncomp)
+jw.write_key("compressed_bytes"); jw.write_int(wails_comp)
+jw.write_key("cold_p50_ms"); jw.write_int(w_cold_50)
+jw.write_key("ipc_p50_us"); jw.write_int(_median(w_p50))
+jw.write_key("ipc_rps"); jw.write_int(_median(w_rps))
+jw.write_key("tree_rss_kib"); jw.write_int(_median(w_trss))
+jw.end_object()
+jw.write_key("electron")
+jw.begin_object()
+jw.write_key("uncompressed_bytes"); jw.write_int(elec_uncomp)
+jw.write_key("compressed_bytes"); jw.write_int(elec_comp)
+jw.write_key("cold_p50_ms"); jw.write_int(e_cold_50)
+jw.write_key("ipc_p50_us"); jw.write_int(_median(e_p50))
+jw.write_key("ipc_rps"); jw.write_int(_median(e_rps))
+jw.write_key("tree_rss_kib"); jw.write_int(_median(e_trss))
+jw.end_object()
+jw.end_object()
+
+nox.fs.write_string("build/competitor-benchmark.json", jw.build())
+print("Saved: docs/performance/competitor-comparison-macos-arm64.md")
+print(md)
