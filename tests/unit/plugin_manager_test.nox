@@ -1,0 +1,57 @@
+import nox.strings
+import nox.test
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_PERMISSION_DENIED, VelaError
+from vela.plugin.manager import PluginManager, PluginManifest
+from vela.security.policy import PolicyEngine
+from vela.updater.verifier import UpdateTrustStore
+
+pub_hex: str = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+sig_plg: str = "3c5f84146de956a39abe55708a242294cd307ad21f70714fa6748bb41b071e03760e3da8e4acd3417e97c6847f8f09a65af86b95b95e34f7d16291fa6e72950d"
+lib_hash: str = nox.strings.repeat("b", 64)
+
+store: UpdateTrustStore = UpdateTrustStore()
+store.add_pinned_key("plugin-key-1", pub_hex)
+
+origin: str = "vela://app"
+policy: PolicyEngine = PolicyEngine()
+policy.add_allow("plugin.query", "main", origin)
+policy.freeze()
+
+consented: dict[str, bool] = {}
+consented["storage.sqlite"] = True
+
+valid_p: PluginManifest = PluginManifest("dev.vela.sqlite", "1.0.0", 1, "macos-arm64", lib_hash, "plugin-key-1", sig_plg, ["storage.sqlite"], ["plugin.query"])
+
+pm: PluginManager = PluginManager()
+pm.register_and_verify(valid_p, store, "macos-arm64", consented, policy, "main", origin)
+nox.test.assert_eq_int(pm.count(), 1, "verified plugin loaded")
+
+# 1. Missing user consent rejected
+no_consent: dict[str, bool] = {}
+c_err: bool = False
+try:
+    pm.register_and_verify(valid_p, store, "macos-arm64", no_consent, policy, "main", origin)
+except VelaError as e:
+    c_err = e.code == ERR_PERMISSION_DENIED
+nox.test.assert_true(c_err, "unconsented plugin capability rejected")
+
+# 2. Ungranted IPC command rejected
+policy_empty: PolicyEngine = PolicyEngine()
+policy_empty.freeze()
+ipc_err: bool = False
+try:
+    pm.register_and_verify(valid_p, store, "macos-arm64", consented, policy_empty, "main", origin)
+except VelaError as e:
+    ipc_err = e.code == ERR_PERMISSION_DENIED
+nox.test.assert_true(ipc_err, "plugin cannot register ungranted IPC command")
+
+# 3. Wrong ABI version rejected
+bad_abi: PluginManifest = PluginManifest("dev.vela.sqlite", "1.0.0", 99, "macos-arm64", lib_hash, "plugin-key-1", sig_plg, ["storage.sqlite"], ["plugin.query"])
+abi_err: bool = False
+try:
+    pm.register_and_verify(bad_abi, store, "macos-arm64", consented, policy, "main", origin)
+except VelaError as e:
+    abi_err = e.code == ERR_INVALID_CONFIG
+nox.test.assert_true(abi_err, "ABI mismatch rejected")
+
+print("plugin_manager_test: PASS")

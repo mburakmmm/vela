@@ -45,12 +45,15 @@ jobs:
           curl -fsSL https://noxlang.com/install.sh | NOX_VERSION="${{ env.NOX_VERSION }}" bash
           echo "$HOME/.nox-lang/bin" >> "$GITHUB_PATH"
 
-      - name: Run security unit tests
+      - name: Run security & fuzz unit tests
         run: |
           noxc test tests/unit/security_policy_test.nox
           noxc test tests/unit/path_and_assets_test.nox
           noxc test tests/unit/ipc_wire_and_dispatch_test.nox
           noxc test tests/unit/config_test.nox
+          noxc test tests/unit/updater_ed25519_test.nox
+          noxc test tests/unit/plugin_manager_test.nox
+          noxc test tests/fuzz/
 
   macos-abi-sanitizer:
     name: C ABI ASan/UBSan & Provenance Gate (macOS)

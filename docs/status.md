@@ -6,8 +6,8 @@
 
 ## Current Phase Summary
 
-- **Completed in this milestone**: P0 (Feasibility), P1 (Native Core), P2 (Developer Platform & Typed IPC), P3 (Desktop Services & Vela UI), and P4 (Nox-First Adapters, P4 Services & Packagers on macOS arm64; codesign/notarization & Windows/Linux installers `NOT VERIFIED`)
-- **Next Planned Phase**: P5 (Hardened Platform, Ecosystem & Optimization — signed updater, NNI plugin ABI, security audit, shim minimization, competitor benchmarks, >=95% Nox source ratio gate)
+- **Completed in this milestone**: P0–P4 plus P5 core hardening (`vela/updater/verifier.nox` Ed25519, `vela/plugin/manager.nox` NNI v1, `tests/fuzz/`, `vela bench` Wire 1 harness on macOS arm64; external security audit, competitor benchmarks, and `>=95%` Nox ratio gate remain open/`NOT VERIFIED`)
+- **Next Planned Phase**: Close remaining P5 gates (`>=95%` Nox ratio / shim reduction, competitor benchmark fixtures, independent security audit) -> P6 (1.0 Stable Certification)
 - **Host Environment**: macOS 27.2.1 (`arm64-apple-darwin27.2.0`), `noxc 2.2.183`, Apple clang 21.0.0
 - **Unverified Targets (`NOT VERIFIED`)**: `windows-x64` (`WebView2`), `linux-x64` (`WebKitGTK 4.1`), `macos-x64`, `linux-arm64`, interactive visible-window GUI smoke, and signed/notarized installers.
 
@@ -130,3 +130,23 @@
 - Source ratio:
   `{"prod_nox_loc":3964,"prod_native_loc":916,"prod_js_loc":144,"prod_total_loc":5024,"prod_nox_pct":"78.90%","all_nox_loc":5451,"all_exec_loc":6686,"all_nox_pct":"81.52%","test_nox_loc":1210,"test_native_loc":30,"example_nox_loc":267,"example_web_loc":145,"script_nox_loc":10,"docs_and_config_lines":305}`
 - `NOT VERIFIED` in P4: authorized codesign/notarization (`vela sign`/`verify`), clean-machine VM install/uninstall verification, Windows NSIS/WiX and Linux `.deb`/AppImage execution on target hosts, and live WebView JS-to-WASM execution smoke.
+
+
+## P5 Verification Evidence (2026-12-04)
+
+### 1. Updater Ed25519, NNI v1 Plugin & Fuzz Suite (`noxc test tests/`)
+- `./build/vela_abi_test`: `vela_abi_test: PASS (ABI v1, caps=0xff)`.
+- `noxc test tests/`: `21 passed, 0 failed (21 total)`, adding:
+  - `tests/unit/updater_ed25519_test.nox`: PASS (RFC 8032 Ed25519 key fingerprint + signature verify, tamper/rollback/expiration/target/revocation/SHA-256 rejection)
+  - `tests/unit/plugin_manager_test.nox`: PASS (signed NNI v1 plugin verification, ABI/target/consent/IPC-policy enforcement)
+  - `tests/fuzz/wire_and_path_fuzz_test.nox`: `PASS (320+ adversarial cases)` (Wire 1, asset path traversal, SSRF, deep-link, config fuzzing)
+
+### 2. Measured Host Wire 1 IPC Benchmark (`./build/vela bench --iterations 1000`)
+- Text run: `Payload bytes: 985`, `p50: 9 us`, `p95: 11 us`, `p99: 14 us`, `Total: 9 ms`, `Throughput: 103455 req/s`.
+- JSON run: `{"benchmark":"wire1_1kib_echo_host","iterations":1000,"payload_bytes":985,"p50_us":8,"p95_us":8,"p99_us":13,"total_ms":7,"throughput_rps":127129}`.
+- Scope note: measures in-process Nox `App` + `PolicyEngine` + `CommandDispatcher` + Wire 1 JSON parse/encode on macOS arm64 (excluding WebView JS bridge roundtrip).
+
+### 3. Source Ratio (`./build/vela measure-source --json`)
+- Observed output:
+  `{"prod_nox_loc":4233,"prod_native_loc":916,"prod_js_loc":144,"prod_total_loc":5293,"prod_nox_pct":"79.97%","all_nox_loc":5901,"all_exec_loc":7136,"all_nox_pct":"82.69%","test_nox_loc":1391,"test_native_loc":30,"example_nox_loc":267,"example_web_loc":145,"script_nox_loc":10,"docs_and_config_lines":305}`
+- Open P5 gates (`NOT VERIFIED`): external independent security audit, equal-workload Electron/Tauri/Wails/Vela benchmark runs (with real WebView UI + memory footprints), and closing the `79.97%` -> `>=95%` production Nox ratio target (or ADR exception).

@@ -92,6 +92,9 @@ jobs:
             vela/packager/macos.nox \
             vela/packager/windows.nox \
             vela/packager/linux.nox \
+            vela/updater/verifier.nox \
+            vela/plugin/manager.nox \
+            vela/bench/runner.nox \
             vela/ui/tokens.nox \
             vela/ui/components.nox \
             vela/codegen/schema.nox \
@@ -105,8 +108,10 @@ jobs:
           done
           noxc check --profile freestanding examples/wasm_app/frontend.nox
 
-      - name: Run platform-neutral Nox unit tests
-        run: noxc test tests/unit/
+      - name: Run platform-neutral Nox unit & fuzz tests
+        run: |
+          noxc test tests/unit/
+          noxc test tests/fuzz/
 
       - name: Build Vela CLI and validate config & source ratio (Unix)
         if: runner.os != 'Windows'

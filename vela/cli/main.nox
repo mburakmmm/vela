@@ -7,6 +7,7 @@ import nox.path
 import nox.process
 import nox.strings
 from nox.process import Command, Output, ProcessError
+from vela.bench.runner import run_wire1_ipc_benchmark
 from vela.cli.scaffold import init_existing_project, scaffold_new_project
 from vela.cli.source_stats import measure_repo_sources
 from vela.codegen.generator import write_or_check_bindings
@@ -16,7 +17,7 @@ from vela.packager.linux import render_deb_control, render_desktop_entry
 from vela.packager.macos import MacOSBundleSpec, package_macos_app
 from vela.packager.windows import render_nsis_script, render_windows_manifest
 
-VELA_CLI_VERSION: str = "0.6.0-dev"
+VELA_CLI_VERSION: str = "0.9.0-dev"
 
 def _resolve_exe(prog: str) -> str:
     if nox.strings.contains(prog, "/") or nox.strings.contains(prog, "\\"):
@@ -71,6 +72,7 @@ def _print_help() -> None:
     print("  vela dev [--entry <file.nox>]")
     print("  vela package --format macos-app|windows-nsis|linux-deb --name <name> [--out-dir <dir>] [--bin <path>]")
     print("  vela inspect [binary_path]")
+    print("  vela bench [--iterations N] [--json]")
     print("  vela clean")
     print("  vela measure-source [--json]")
 
@@ -426,6 +428,28 @@ def _main_cli() -> int:
 
     if sub == "clean":
         return _cmd_clean()
+
+    if sub == "bench":
+        iters: int = 1000
+        as_json_b: bool = False
+        bi: int = 2
+        while bi < argc:
+            ba: str = nox.os.arg(bi)
+            if ba == "--json":
+                as_json_b = True
+                bi = bi + 1
+            elif ba == "--iterations" and bi + 1 < argc:
+                try:
+                    iters = int(nox.os.arg(bi + 1))
+                except ValueError:
+                    print("vela bench: invalid iterations count")
+                    return 1
+                bi = bi + 2
+            else:
+                print("vela bench: unknown argument: " + ba)
+                return 1
+        run_wire1_ipc_benchmark(iters, as_json_b)
+        return 0
 
     if sub == "measure-source":
         as_json: bool = False

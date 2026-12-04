@@ -1,0 +1,71 @@
+# Vela optional NNI v1 plugin ABI verifier and explicit capability consent manager.
+# NOTE (AGENTS.md §10.2): Native plugin consent is authorization/integrity, NOT OS process sandboxing.
+
+import nox.strings
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_PERMISSION_DENIED, VelaError
+from vela.security.policy import PolicyEngine
+from vela.updater.verifier import UpdateTrustStore
+
+NNI_ABI_VERSION: int = 1
+
+class PluginManifest:
+    plugin_id: str
+    version: str
+    nni_abi_version: int
+    target: str
+    library_sha256: str
+    key_id: str
+    signature_hex: str
+    requested_capabilities: list[str]
+    ipc_commands: list[str]
+
+    def __init__(self, plugin_id: str, version: str, nni_abi_version: int, target: str, library_sha256: str, key_id: str, signature_hex: str, requested_capabilities: list[str], ipc_commands: list[str]) -> None:
+        if len(nox.strings.trim(plugin_id)) == 0 or len(nox.strings.trim(version)) == 0:
+            raise VelaError(ERR_INVALID_CONFIG, "plugin_id and version required")
+        self.plugin_id = plugin_id
+        self.version = version
+        self.nni_abi_version = nni_abi_version
+        self.target = target
+        self.library_sha256 = nox.strings.lower(nox.strings.trim(library_sha256))
+        self.key_id = key_id
+        self.signature_hex = signature_hex
+        self.requested_capabilities = requested_capabilities
+        self.ipc_commands = ipc_commands
+
+def canonical_plugin_payload(p: PluginManifest) -> str:
+    return "vela-nni-plugin-v1\n" + p.plugin_id + "\n" + p.version + "\n" + str(p.nni_abi_version) + "\n" + p.target + "\n" + p.library_sha256 + "\n" + nox.strings.join(p.requested_capabilities, ",") + "\n" + nox.strings.join(p.ipc_commands, ",")
+
+class PluginManager:
+    loaded: dict[str, PluginManifest]
+
+    def __init__(self) -> None:
+        self.loaded = {}
+
+    def register_and_verify(self, manifest: PluginManifest, trust_store: UpdateTrustStore, expected_target: str, consented_caps: dict[str, bool], policy: PolicyEngine, window_id: str, expected_origin: str) -> None:
+        if manifest.nni_abi_version != NNI_ABI_VERSION:
+            raise VelaError(ERR_INVALID_CONFIG, "unsupported NNI plugin ABI version: " + str(manifest.nni_abi_version))
+        if manifest.target != expected_target:
+            raise VelaError(ERR_INVALID_CONFIG, "plugin target mismatch: " + manifest.target)
+        if len(manifest.library_sha256) != 64:
+            raise VelaError(ERR_INVALID_CONFIG, "plugin library_sha256 must be 64 hex chars")
+
+        trust_store.verify_signature(manifest.key_id, canonical_plugin_payload(manifest), manifest.signature_hex)
+
+        ci: int = 0
+        while ci < len(manifest.requested_capabilities):
+            cap: str = manifest.requested_capabilities[ci]
+            ci = ci + 1
+            if not cap in consented_caps or not consented_caps[cap]:
+                raise VelaError(ERR_PERMISSION_DENIED, "missing user consent for plugin capability: " + cap)
+
+        ii: int = 0
+        while ii < len(manifest.ipc_commands):
+            cmd: str = manifest.ipc_commands[ii]
+            ii = ii + 1
+            if not policy.has_capability(cmd, window_id, expected_origin):
+                raise VelaError(ERR_PERMISSION_DENIED, "plugin cannot register ungranted IPC command: " + cmd)
+
+        self.loaded[manifest.plugin_id] = manifest
+
+    def count(self) -> int:
+        return len(self.loaded)

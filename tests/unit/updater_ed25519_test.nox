@@ -1,0 +1,75 @@
+import nox.crypto
+import nox.ed25519
+import nox.strings
+import nox.test
+from vela.core.errors import ERR_PERMISSION_DENIED, ERR_TIMEOUT, VelaError
+from vela.updater.verifier import UpdateManifest, UpdateTrustStore
+
+pub_hex: str = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+sig_hex: str = "8fea06c79745310db201b9a23dd87c584700f9adfdff47356670af8d494aaca414d3785ae761234a33751b5a1669fe8831e41b1330eb34e331ac148010cf9d07"
+sha_ok: str = nox.strings.repeat("a", 64)
+
+store: UpdateTrustStore = UpdateTrustStore()
+fp: str = store.add_pinned_key("release-2026-q4", pub_hex)
+nox.test.assert_eq_int(len(fp), 32, "Ed25519 fingerprint length")
+
+valid_m: UpdateManifest = UpdateManifest("dev.vela.app", "0.9.1", 901, "stable", "macos-arm64", sha_ok, 2000000000000, "https://releases.vela.invalid/v0.9.1.tar.gz", "release-2026-q4", sig_hex)
+
+# 1. Valid signed manifest passes
+store.verify_manifest(valid_m, "dev.vela.app", "stable", "macos-arm64", 900, 1700000000000)
+
+# 2. Tampered manifest (changed version) fails Ed25519 check
+tampered_m: UpdateManifest = UpdateManifest("dev.vela.app", "0.9.2", 901, "stable", "macos-arm64", sha_ok, 2000000000000, "https://releases.vela.invalid/v0.9.1.tar.gz", "release-2026-q4", sig_hex)
+tamper_err: bool = False
+try:
+    store.verify_manifest(tampered_m, "dev.vela.app", "stable", "macos-arm64", 900, 1700000000000)
+except VelaError as e:
+    tamper_err = e.code == ERR_PERMISSION_DENIED
+nox.test.assert_true(tamper_err, "tampered update manifest fails Ed25519")
+
+# 3. Rollback / downgrade rejected
+rollback_err: bool = False
+try:
+    store.verify_manifest(valid_m, "dev.vela.app", "stable", "macos-arm64", 901, 1700000000000)
+except VelaError as e:
+    rollback_err = e.code == ERR_PERMISSION_DENIED
+nox.test.assert_true(rollback_err, "rollback version_seq <= current rejected")
+
+# 4. Expired manifest rejected (replay protection)
+exp_err: bool = False
+try:
+    store.verify_manifest(valid_m, "dev.vela.app", "stable", "macos-arm64", 900, 2000000000000)
+except VelaError as e:
+    exp_err = e.code == ERR_TIMEOUT
+nox.test.assert_true(exp_err, "expired manifest rejected")
+
+# 5. Wrong target rejected
+arch_err: bool = False
+try:
+    store.verify_manifest(valid_m, "dev.vela.app", "stable", "windows-x64", 900, 1700000000000)
+except VelaError as e:
+    arch_err = e.code == ERR_PERMISSION_DENIED
+nox.test.assert_true(arch_err, "wrong target rejected")
+
+# 6. Artifact SHA-256 verification
+payload: str = "binary-update-bytes"
+m_art: UpdateManifest = UpdateManifest("dev.vela.app", "0.9.1", 901, "stable", "macos-arm64", nox.crypto.sha256(payload), 2000000000000, "https://releases.vela.invalid/v0.9.1.tar.gz", "release-2026-q4", sig_hex)
+store.verify_artifact_bytes(m_art, payload)
+
+hash_bad: bool = False
+try:
+    store.verify_artifact_bytes(m_art, "tampered-bytes")
+except VelaError as e:
+    hash_bad = e.code == ERR_PERMISSION_DENIED
+nox.test.assert_true(hash_bad, "tampered artifact hash rejected")
+
+# 7. Revoked signing key rejected
+store.revoke_key("release-2026-q4")
+rev_err: bool = False
+try:
+    store.verify_manifest(valid_m, "dev.vela.app", "stable", "macos-arm64", 900, 1700000000000)
+except VelaError as e:
+    rev_err = e.code == ERR_PERMISSION_DENIED
+nox.test.assert_true(rev_err, "revoked signing key rejected")
+
+print("updater_ed25519_test: PASS")

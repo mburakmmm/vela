@@ -1,0 +1,91 @@
+# Vela signed updater verifier using Nox stdlib Ed25519 + SHA-256.
+# Enforces pinned public keys, key rotation/revocation, expiration, and rollback protection.
+
+import nox.crypto
+import nox.ed25519
+import nox.strings
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_PERMISSION_DENIED, ERR_TIMEOUT, VelaError
+
+class UpdateManifest:
+    app_id: str
+    version: str
+    version_seq: int
+    channel: str
+    target: str
+    sha256_hex: str
+    expires_at_ms: int
+    url: str
+    key_id: str
+    signature_hex: str
+
+    def __init__(self, app_id: str, version: str, version_seq: int, channel: str, target: str, sha256_hex: str, expires_at_ms: int, url: str, key_id: str, signature_hex: str) -> None:
+        self.app_id = app_id
+        self.version = version
+        self.version_seq = version_seq
+        self.channel = channel
+        self.target = target
+        self.sha256_hex = nox.strings.lower(nox.strings.trim(sha256_hex))
+        self.expires_at_ms = expires_at_ms
+        self.url = url
+        self.key_id = key_id
+        self.signature_hex = nox.strings.lower(nox.strings.trim(signature_hex))
+
+def canonical_manifest_payload(m: UpdateManifest) -> str:
+    return "vela-update-v1\n" + m.app_id + "\n" + m.version + "\n" + str(m.version_seq) + "\n" + m.channel + "\n" + m.target + "\n" + m.sha256_hex + "\n" + str(m.expires_at_ms) + "\n" + m.url
+
+class UpdateTrustStore:
+    pinned_keys: dict[str, str]
+    revoked_keys: dict[str, bool]
+
+    def __init__(self) -> None:
+        self.pinned_keys = {}
+        self.revoked_keys = {}
+
+    def add_pinned_key(self, key_id: str, pub_hex: str) -> str:
+        norm_pub: str = nox.strings.lower(nox.strings.trim(pub_hex))
+        if len(nox.strings.trim(key_id)) == 0:
+            raise VelaError(ERR_INVALID_CONFIG, "key_id must not be empty")
+        if len(norm_pub) != 64:
+            raise VelaError(ERR_INVALID_CONFIG, "Ed25519 public key must be 64 hex chars")
+        fp: str = nox.ed25519.fingerprint(norm_pub)
+        if len(fp) == 0:
+            raise VelaError(ERR_INVALID_CONFIG, "invalid Ed25519 public key")
+        self.pinned_keys[key_id] = norm_pub
+        return fp
+
+    def revoke_key(self, key_id: str) -> None:
+        self.revoked_keys[key_id] = True
+
+    def verify_signature(self, key_id: str, payload: str, sig_hex: str) -> None:
+        if key_id in self.revoked_keys:
+            raise VelaError(ERR_PERMISSION_DENIED, "signing key revoked: " + key_id)
+        if not key_id in self.pinned_keys:
+            raise VelaError(ERR_PERMISSION_DENIED, "unknown signing key: " + key_id)
+        pub_hex: str = self.pinned_keys[key_id]
+        norm_sig: str = nox.strings.lower(nox.strings.trim(sig_hex))
+        if len(norm_sig) != 128:
+            raise VelaError(ERR_PERMISSION_DENIED, "invalid Ed25519 signature length")
+        if not nox.ed25519.verify(pub_hex, payload, norm_sig):
+            raise VelaError(ERR_PERMISSION_DENIED, "Ed25519 signature verification failed")
+
+    def verify_manifest(self, m: UpdateManifest, expected_app_id: str, expected_channel: str, expected_target: str, current_version_seq: int, now_ms: int) -> None:
+        if m.app_id != expected_app_id:
+            raise VelaError(ERR_PERMISSION_DENIED, "update app_id mismatch")
+        if m.channel != expected_channel:
+            raise VelaError(ERR_PERMISSION_DENIED, "update channel mismatch")
+        if m.target != expected_target:
+            raise VelaError(ERR_PERMISSION_DENIED, "update target mismatch")
+        if not nox.strings.starts_with(nox.strings.lower(m.url), "https://"):
+            raise VelaError(ERR_PERMISSION_DENIED, "update artifact URL must be HTTPS")
+        if now_ms >= m.expires_at_ms:
+            raise VelaError(ERR_TIMEOUT, "update manifest expired (replay protection)")
+        if m.version_seq <= current_version_seq:
+            raise VelaError(ERR_PERMISSION_DENIED, "update downgrade/rollback rejected")
+        if len(m.sha256_hex) != 64:
+            raise VelaError(ERR_INVALID_CONFIG, "update manifest missing 64-char sha256")
+        self.verify_signature(m.key_id, canonical_manifest_payload(m), m.signature_hex)
+
+    def verify_artifact_bytes(self, m: UpdateManifest, artifact_content: str) -> None:
+        actual: str = nox.strings.lower(nox.crypto.sha256(artifact_content))
+        if actual != m.sha256_hex:
+            raise VelaError(ERR_PERMISSION_DENIED, "update artifact SHA-256 mismatch")

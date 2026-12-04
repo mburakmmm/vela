@@ -1,0 +1,131 @@
+# Vela deterministic Wire 1 IPC benchmark runner (real App + PolicyEngine + CommandDispatcher).
+
+import nox.strings
+import nox.time
+from vela.core.app import App
+from vela.core.config import AppConfig, WindowSpec
+from vela.ipc.dispatcher import CMD_READ, CommandContext, CommandSpec
+from vela.platform.adapter import PlatformEvent
+from vela.window.registry import WindowRecord
+
+class _BenchEchoHandler:
+    def handle(self, ctx: CommandContext) -> str:
+        return "{\"ok\":true,\"len\":" + str(nox.strings.byte_len(ctx.args_json)) + "}"
+
+class _BenchPlatform:
+    def abi_version(self) -> int:
+        return 1
+
+    def probe_capabilities(self) -> int:
+        return 255
+
+    def start(self) -> None:
+        return
+
+    def shutdown(self) -> None:
+        return
+
+    def create_window(self, title: str, width: int, height: int, flags: int) -> int:
+        return 1
+
+    def destroy_window(self, native_handle: int) -> None:
+        return
+
+    def set_title(self, native_handle: int, title: str) -> None:
+        return
+
+    def set_bounds(self, native_handle: int, x: int, y: int, width: int, height: int) -> None:
+        return
+
+    def load_url(self, native_handle: int, url: str) -> None:
+        return
+
+    def reply_message(self, request_id: int, expected_nav_gen: int, json_reply: str) -> None:
+        return
+
+    def reply_resource(self, request_id: int, status_code: int, mime_type: str, csp: str, body: str) -> None:
+        return
+
+    def emit_event(self, native_handle: int, expected_nav_gen: int, json_payload: str) -> None:
+        return
+
+    def pump_once(self, timeout_ms: int) -> None:
+        return
+
+    def poll_event(self) -> PlatformEvent | None:
+        return None
+
+def _sort_ints(xs: list[int]) -> list[int]:
+    arr: list[int] = xs
+    n: int = len(arr)
+    i: int = 1
+    while i < n:
+        key: int = arr[i]
+        j: int = i - 1
+        while j >= 0 and arr[j] > key:
+            arr[j + 1] = arr[j]
+            j = j - 1
+        arr[j + 1] = key
+        i = i + 1
+    return arr
+
+def run_wire1_ipc_benchmark(iterations: int, as_json: bool) -> None:
+    iters: int = iterations if iterations > 0 else 1000
+    win: WindowSpec = WindowSpec("main", "Bench", 800, 600)
+    cfg: AppConfig = AppConfig("dev.vela.bench", "0.9.0", win, False, "vela", "app", False, 1048576, 1048576, 128, 1000, 200)
+    app: App = App(cfg, _BenchPlatform())
+    app.register_command(CommandSpec("bench.echo", CMD_READ), _BenchEchoHandler())
+    app.grant_command("bench.echo", "main")
+    app.start()
+
+    rec: WindowRecord = app.create_window(win)
+    pad: str = nox.strings.repeat("x", 920)
+    wire: str = "{\"v\":1,\"kind\":\"req\",\"id\":\"b1\",\"cmd\":\"bench.echo\",\"args\":{\"d\":\"" + pad + "\"}}"
+
+    # Warmup
+    w_i: int = 0
+    while w_i < 25:
+        app.handle_ipc_message("main", wire, "vela://app", True, rec.nav_generation, 1000 + w_i * 5)
+        w_i = w_i + 1
+
+    samples_ns: list[int] = []
+    t_total_start: int = nox.time.monotonic_ns()
+    ts: int = 10000
+    i: int = 0
+    while i < iters:
+        t0: int = nox.time.monotonic_ns()
+        res: str = app.handle_ipc_message("main", wire, "vela://app", True, rec.nav_generation, ts)
+        t1: int = nox.time.monotonic_ns()
+        if not nox.strings.contains(res, "\"ok\":true"):
+            app.shutdown()
+            print("vela bench: FAIL unexpected IPC response: " + res)
+            return
+        samples_ns.append(t1 - t0)
+        # Advance synthetic rate-limit clock 5ms per call so we benchmark real Wire 1 + Policy + Dispatch path
+        ts = ts + 5
+        i = i + 1
+    t_total_end: int = nox.time.monotonic_ns()
+    app.shutdown()
+
+    sorted_ns: list[int] = _sort_ints(samples_ns)
+    n: int = len(sorted_ns)
+    p50_us: int = sorted_ns[n * 50 // 100] // 1000
+    p95_us: int = sorted_ns[n * 95 // 100] // 1000
+    p99_us: int = sorted_ns[n * 99 // 100] // 1000
+    total_ns: int = t_total_end - t_total_start
+    total_ms: int = total_ns // 1000000
+    rps: int = 0
+    if total_ns > 0:
+        rps = iters * 1000000000 // total_ns
+
+    if as_json:
+        print("{\"benchmark\":\"wire1_1kib_echo_host\",\"iterations\":" + str(iters) + ",\"payload_bytes\":" + str(nox.strings.byte_len(wire)) + ",\"p50_us\":" + str(p50_us) + ",\"p95_us\":" + str(p95_us) + ",\"p99_us\":" + str(p99_us) + ",\"total_ms\":" + str(total_ms) + ",\"throughput_rps\":" + str(rps) + "}")
+        return
+
+    print("Vela Wire 1 Host IPC Benchmark (1 KiB Echo, iterations=" + str(iters) + ")")
+    print("  Payload bytes: " + str(nox.strings.byte_len(wire)))
+    print("  p50 latency:   " + str(p50_us) + " us")
+    print("  p95 latency:   " + str(p95_us) + " us")
+    print("  p99 latency:   " + str(p99_us) + " us")
+    print("  Total time:    " + str(total_ms) + " ms")
+    print("  Throughput:    " + str(rps) + " req/s")

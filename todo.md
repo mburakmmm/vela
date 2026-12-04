@@ -138,12 +138,11 @@ Hedef: Platformdan bağımsız çekirdeği %100 `.nox` olarak kurmak, origin/fra
 
 ## P5 — Sertleştirilmiş Platform, Ekosistem ve Optimizasyon (0.9.x)
 
-- [ ] Opsiyonel imzalı güncelleyici (`vela/updater/`): Ed25519 imza, replay/rollback koruması, atomik aşamalı uygulama, kurtarma.
-- [ ] Opsiyonel NNI v1 Plugin ABI (`vela/plugin/`): imzalı eklenti manifesti, açık capability onayı, ABI/mimari kontrolü.
-- [ ] Bağımsız güvenlik incelemesi, fuzz/race/leak kapıları (ASan/UBSan/TSan uygulanabilir katmanlarda).
-- [ ] Doğrulanmış FFI ile native shim küçültme, ölü kod eleme (DCE) denetimi, bellek ve IPC gecikme optimizasyonu.
-- [ ] Eşdeğer iş yükünde Electron / Tauri / Wails / Vela benchmark paketi (ham CSV/JSON + p50/p95/p99 + bellek footprint).
-- [ ] Production first-party executable Nox oranının `>= %95` (stretch `>= %98`) olduğunun kanıtlanması (veya ADR istisnası).
+- [x] Opsiyonel imzalı güncelleyici doğrulayıcısı (`vela/updater/verifier.nox`): gerçek `nox.ed25519` imza doğrulama, anahtar döndürme/iptal, süre dolumu (replay koruması), downgrade/rollback reddi, HTTPS ve SHA-256 artifact kontrolü (`tests/unit/updater_ed25519_test.nox`). (OS installer uygulama/geri alma akışı `NOT VERIFIED`.)
+- [x] Opsiyonel NNI v1 Plugin ABI ve izin yöneticisi (`vela/plugin/manager.nox`): Ed25519 imzalı eklenti manifesti, ABI/hedef kontrolü, açık kullanıcı onayı ve `PolicyEngine` olmadan IPC kaydının engellenmesi (`tests/unit/plugin_manager_test.nox`).
+- [x] Fuzz ve sanitizer kapıları: ASan/UBSan C ABI (`tests/abi/vela_abi_test.c`) + 320+ deterministik tohumlu adversarial test (`tests/fuzz/wire_and_path_fuzz_test.nox`) + `21/21` `noxc test` geçişi.
+- [x] Yerel Wire 1 IPC benchmark koşucusu (`vela/bench/runner.nox` + `vela bench [--iterations N] [--json]`): 1 KiB (985B) gerçek host Wire 1 echo ölçümü (`p50=8 us`, `p95=8 us`, `p99=13 us`, `127,129 req/s` JSON çalıştırmasında).
+- [ ] `NOT VERIFIED` Bağımsız dış güvenlik incelemesi, `native/macos/vela_macos.m` shim küçültme + Electron/Tauri/Wails eşit iş yükü benchmark kıyası ve production Nox oranının `%79.97`'den `>= %95`'e çıkarılması (veya ADR istisnası).
 
 ---
 
