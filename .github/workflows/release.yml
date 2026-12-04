@@ -66,6 +66,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup Zig for wasm32-freestanding linking
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+
       - name: Install Nox
         run: |
           curl -fsSL https://noxlang.com/install.sh | NOX_VERSION="${{ env.NOX_VERSION }}" bash
@@ -82,6 +87,7 @@ jobs:
             -I native/include tests/abi/vela_abi_test.c build/libvela_macos.dylib \
             -Wl,-rpath,@loader_path/../../build -o build/vela_abi_test
           ./build/vela_abi_test
+          noxc build --target wasm32-freestanding -o build/wasm_frontend.wasm examples/wasm_app/frontend.nox
           noxc test tests/
           noxc build -o build/vela vela/cli/main.nox
           noxc build -o build/vela-hello examples/hello/main.nox
