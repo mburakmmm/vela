@@ -34,6 +34,8 @@ int main(void) {
     /* Invalid window handles fail cleanly */
     assert(vela_window_destroy(host, 999999ULL) == VELA_ERR_INVALID_HANDLE);
     assert(vela_window_set_title(host, 999999ULL, "x") == VELA_ERR_INVALID_HANDLE);
+    assert(vela_webview_snapshot_png(host, 999999ULL, "/tmp/nope.png") == VELA_ERR_INVALID_HANDLE);
+    assert(vela_webview_snapshot_png(host, 1ULL, "") == VELA_ERR_INVALID_ARG);
     assert(vela_window_nav_generation(host, 999999ULL) == 0);
     assert(vela_platform_poll_event(host) == 0);
     assert(vela_event_kind(host) == VELA_EVENT_NONE);

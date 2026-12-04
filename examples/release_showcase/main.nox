@@ -1,0 +1,460 @@
+# Vela 6-Stack Visual Release Showcase (Vanilla, Nox WASM, Nyx UI, React 19, Vue 3, Svelte 5).
+# Served 100% offline over custom origin vela://app with strict CSP (no eval, no HTTP server).
+
+import nox.fs
+import nox.json
+import nox.os
+import nox.path
+import nox.strings
+import nox.time
+from nox.json import JsonError, JsonValue, JsonWriter
+from vela.adapters.nyx.transport import NyxTransportAdapter
+from vela.adapters.wasm.bridge import render_wasm_loader_js
+from vela.assets.provider import AssetResponse
+from vela.core.app import App
+from vela.core.config import AppConfig, WindowSpec
+from vela.ipc.dispatcher import CMD_READ, CommandContext, CommandSpec
+from vela.platform.adapter import EVENT_IPC_MESSAGE, EVENT_NAV_COMMITTED, EVENT_RESOURCE_REQUEST, EVENT_WINDOW_CLOSE_REQUESTED, PlatformEvent, WIN_FLAG_EPHEMERAL_PROFILE, WIN_FLAG_RESIZABLE
+from vela.platform.macos.adapter import MacOSPlatformAdapter
+from vela.security.policy import Provenance
+from vela.ui.components import render_ui_components_css
+from vela.ui.tokens import ThemeTokens, render_tokens_css
+from vela.window.registry import WindowRecord
+
+class ShowcaseState:
+    verified: dict[str, int]
+    render_ready: bool
+    started_ns: int
+
+    def __init__(self) -> None:
+        self.verified = {}
+        self.render_ready = False
+        self.started_ns = nox.time.monotonic_ns()
+
+    def mark(self, stack: str, host_us: int) -> None:
+        self.verified[stack] = host_us
+
+    def all_six_ok(self) -> bool:
+        needed: list[str] = ["vanilla", "wasm", "nyx", "react", "vue", "svelte"]
+        i: int = 0
+        while i < len(needed):
+            if not needed[i] in self.verified:
+                return False
+            i = i + 1
+        return True
+
+class StackCheckHandler:
+    state: ShowcaseState
+
+    def __init__(self, state: ShowcaseState) -> None:
+        self.state = state
+
+    def handle(self, ctx: CommandContext) -> str:
+        t0: int = nox.time.monotonic_ns()
+        stack: str = "unknown"
+        ticks: int = 1
+        try:
+            root: JsonValue = nox.json.parse(ctx.args_json)
+            if nox.json.is_object(root):
+                sv: JsonValue = nox.json.get_or_null(root, "stack")
+                if not nox.json.is_null(sv):
+                    stack = nox.json.read_str(sv)
+                tv: JsonValue = nox.json.get_or_null(root, "ticks")
+                if not nox.json.is_null(tv):
+                    ticks = nox.json.read_int(tv)
+        except JsonError:
+            stack = "unknown"
+        dt_us: int = (nox.time.monotonic_ns() - t0) // 1000
+        if dt_us < 1:
+            dt_us = 1
+        self.state.mark(stack, dt_us)
+
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("ok")
+        w.write_bool(True)
+        w.write_key("stack")
+        w.write_string(stack)
+        w.write_key("ticks")
+        w.write_int(ticks)
+        w.write_key("host_us")
+        w.write_int(dt_us)
+        w.write_key("verified_count")
+        w.write_int(len(self.state.verified))
+        w.end_object()
+        return w.build()
+
+class NyxRpcHandler:
+    nyx: NyxTransportAdapter
+    app: App
+
+    def __init__(self, nyx: NyxTransportAdapter, app: App) -> None:
+        self.nyx = nyx
+        self.app = app
+
+    def handle(self, ctx: CommandContext) -> str:
+        raw_env: str = ctx.args_json
+        try:
+            root: JsonValue = nox.json.parse(ctx.args_json)
+            ev: JsonValue = nox.json.get_or_null(root, "envelope")
+            if not nox.json.is_null(ev):
+                raw_env = nox.json.dump(ev)
+        except JsonError:
+            raw_env = ctx.args_json
+        rec: WindowRecord = self.app.windows.get(ctx.window_id)
+        prov: Provenance = Provenance(ctx.window_id, ctx.webview_id, ctx.nav_generation, ctx.origin, True)
+        return self.nyx.translate_and_dispatch(raw_env, prov, self.app.config.trusted_origin(), rec.nav_generation, self.app.policy, self.app.dispatcher, nox.time.now_ms(), self.app.config.dev_mode)
+
+class RenderReadyHandler:
+    state: ShowcaseState
+
+    def __init__(self, state: ShowcaseState) -> None:
+        self.state = state
+
+    def handle(self, ctx: CommandContext) -> str:
+        self.state.render_ready = True
+        return "{\"ready\":true}"
+
+verify_all: bool = False
+screenshot_dir: str = ""
+ai: int = 1
+argc: int = nox.os.arg_count()
+while ai < argc:
+    arg: str = nox.os.arg(ai)
+    if arg == "--verify-all":
+        verify_all = True
+        ai = ai + 1
+    elif arg == "--screenshot-dir" and ai + 1 < argc:
+        screenshot_dir = nox.os.arg(ai + 1)
+        ai = ai + 2
+    else:
+        ai = ai + 1
+
+tokens_css: str = render_tokens_css(ThemeTokens()) + "\n" + render_ui_components_css()
+custom_css: str = """
+:root { color-scheme: dark; }
+body { margin: 0; background: #0a0f18; color: #eff4fc; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+.topbar { display: flex; align-items: center; justify-content: space-between; padding: 14px 24px; background: #111827; border-bottom: 1px solid #243044; }
+.brand { display: flex; align-items: center; gap: 12px; }
+.brand-dot { width: 12px; height: 12px; border-radius: 999px; background: #38bdf8; box-shadow: 0 0 12px rgba(56,189,248,0.65); }
+.brand h1 { margin: 0; font-size: 1.05rem; letter-spacing: -0.01em; }
+.meta { font-size: 0.8rem; color: #94a3b8; display: flex; gap: 12px; align-items: center; }
+.pill { padding: 4px 10px; border-radius: 999px; font-size: 0.75rem; font-weight: 600; background: #16243b; color: #7dd3fc; border: 1px solid #254066; }
+.pill-ok { background: #0d2b22; color: #34d399; border-color: #166549; }
+.wrap { padding: 20px 24px; display: grid; gap: 18px; }
+.summary-bar { display: flex; justify-content: space-between; align-items: center; background: #111827; border: 1px solid #243044; border-radius: 12px; padding: 12px 18px; }
+.grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.card { background: #111827; border: 1px solid #243044; border-radius: 12px; padding: 16px; display: grid; gap: 12px; align-content: space-between; min-height: 158px; }
+.card-head { display: flex; justify-content: space-between; align-items: center; }
+.card-title { font-weight: 700; font-size: 0.95rem; color: #f8fafc; }
+.card-sub { font-size: 0.78rem; color: #94a3b8; }
+.stack-widget { display: grid; gap: 10px; }
+.widget-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.tag { font-size: 0.74rem; padding: 3px 8px; border-radius: 6px; background: #1e293b; color: #cbd5e1; border: 1px solid #334155; }
+.status-text { font-size: 0.78rem; font-weight: 600; color: #34d399; }
+.widget-actions { display: flex; align-items: center; gap: 8px; }
+.btn { padding: 7px 12px; border-radius: 8px; border: 1px solid #2e4365; background: #1d4ed8; color: #ffffff; font-size: 0.8rem; font-weight: 600; cursor: pointer; }
+.btn:hover { background: #2563eb; }
+.footer-panel { background: #111827; border: 1px solid #243044; border-radius: 12px; padding: 14px 18px; display: grid; gap: 8px; }
+.table-mini { display: grid; grid-template-columns: 120px 140px 1fr 120px; gap: 8px; font-size: 0.78rem; padding: 6px 10px; border-radius: 6px; background: #0d1421; border: 1px solid #1e293b; }
+"""
+
+index_html: str = """<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Vela 6-Stack Release Showcase</title>
+  <link rel="stylesheet" href="/tokens.css">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <h1>Vela Release Showcase — All 6 Stacks on WKWebView (Offline)</h1>
+    </div>
+    <div class="meta">
+      <span class="pill">Origin: vela://app</span>
+      <span class="pill">Wire 1 IPC</span>
+      <span class="pill" id="global-badge">Verifying 0/6...</span>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="summary-bar">
+      <div>
+        <div class="card-title">Cross-Frontend Native Host Integration Matrix</div>
+        <div class="card-sub">Strict CSP (no unsafe-eval, zero HTTP server) · Native AppKit + WKWebView · Nox Host PolicyEngine</div>
+      </div>
+      <div class="meta" id="summary-latencies">Measuring all 6 stacks...</div>
+    </section>
+
+    <section class="grid">
+      <article class="card">
+        <div class="card-head">
+          <div><div class="card-title">1. Vanilla JS / DOM</div><div class="card-sub">Zero Node / Direct Wire 1 Bridge</div></div>
+          <span class="pill" id="badge-vanilla">...</span>
+        </div>
+        <div id="mount-vanilla"></div>
+      </article>
+
+      <article class="card">
+        <div class="card-head">
+          <div><div class="card-title">2. Nox WASM</div><div class="card-sub">noxc wasm32-freestanding binary</div></div>
+          <span class="pill" id="badge-wasm">...</span>
+        </div>
+        <div id="mount-wasm"></div>
+      </article>
+
+      <article class="card">
+        <div class="card-head">
+          <div><div class="card-title">3. Nyx UI Transport</div><div class="card-sub">nyx_v=1 Allowlisted RPC Adapter</div></div>
+          <span class="pill" id="badge-nyx">...</span>
+        </div>
+        <div id="mount-nyx"></div>
+      </article>
+
+      <article class="card">
+        <div class="card-head">
+          <div><div class="card-title">4. React 19</div><div class="card-sub">CSP-safe IIFE + createRoot</div></div>
+          <span class="pill" id="badge-react">...</span>
+        </div>
+        <div id="mount-react"></div>
+      </article>
+
+      <article class="card">
+        <div class="card-head">
+          <div><div class="card-title">5. Vue 3</div><div class="card-sub">Runtime-only h() render fn</div></div>
+          <span class="pill" id="badge-vue">...</span>
+        </div>
+        <div id="mount-vue"></div>
+      </article>
+
+      <article class="card">
+        <div class="card-head">
+          <div><div class="card-title">6. Svelte 5</div><div class="card-sub">Precompiled client DOM + runes</div></div>
+          <span class="pill" id="badge-svelte">...</span>
+        </div>
+        <div id="mount-svelte"></div>
+      </article>
+    </section>
+
+    <section class="footer-panel">
+      <div class="card-title">Active Runtime Security & Capability Contracts</div>
+      <div class="table-mini"><span>vela://app</span><span>WKURLSchemeHandler</span><span>Custom offline scheme, zero loopback HTTP server</span><span class="status-text">ACTIVE</span></div>
+      <div class="table-mini"><span>Wire 1 Policy</span><span>Main-Frame + Origin</span><span>Default-deny grant per command, nav_gen pinned</span><span class="status-text">ENFORCED</span></div>
+      <div class="table-mini"><span>macOS Profile</span><span>Ephemeral DataStore</span><span>WKWebsiteDataStore nonPersistent isolation</span><span class="status-text">ISOLATED</span></div>
+    </section>
+  </main>
+
+  <script src="/vela_bridge.js"></script>
+  <script src="/wasm_loader.js"></script>
+  <script src="/react_app.js"></script>
+  <script src="/vue_app.js"></script>
+  <script src="/svelte_app.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
+"""
+
+app_js: str = """(() => {
+  "use strict";
+  const results = {};
+
+  function markStack(name, ok, label) {
+    results[name] = ok;
+    const badge = document.getElementById("badge-" + name);
+    if (badge) {
+      badge.textContent = ok ? "READY" : "FAIL";
+      badge.className = ok ? "pill pill-ok" : "pill";
+    }
+    const keys = Object.keys(results);
+    const okCount = keys.filter((k) => results[k] === true).length;
+    const g = document.getElementById("global-badge");
+    if (g) {
+      g.textContent = okCount === 6 ? "ALL 6/6 VERIFIED" : ("Verifying " + okCount + "/6...");
+      g.className = okCount === 6 ? "pill pill-ok" : "pill";
+    }
+    if (okCount === 6 && !window.__velaShowcaseDone) {
+      window.__velaShowcaseDone = true;
+      const sum = document.getElementById("summary-latencies");
+      if (sum) sum.textContent = "6/6 stacks verified on live macOS WKWebView";
+      setTimeout(async () => {
+        try { await window.vela.invoke("showcase.render_ready", { ready: true, stacks: 6 }); } catch (_) {}
+      }, 80);
+    }
+  }
+
+  function mountVanilla() {
+    const el = document.getElementById("mount-vanilla");
+    let ticks = 1;
+    el.innerHTML = '<div class="stack-widget"><div class="widget-row"><span class="tag">Vanilla ES</span><span class="status-text" id="st-vanilla">Connecting...</span></div><div class="widget-actions"><button class="btn" id="btn-vanilla">Invoke Host (1)</button></div></div>';
+    async function ping(n) {
+      const res = await window.vela.invoke("showcase.stack_check", { stack: "vanilla", ticks: n });
+      document.getElementById("st-vanilla").textContent = "IPC OK (" + res.host_us + " us)";
+      markStack("vanilla", true);
+    }
+    document.getElementById("btn-vanilla").addEventListener("click", () => {
+      ticks += 1;
+      document.getElementById("btn-vanilla").textContent = "Invoke Host (" + ticks + ")";
+      ping(ticks);
+    });
+    ping(1).catch(() => markStack("vanilla", false));
+  }
+
+  async function mountWasm() {
+    const el = document.getElementById("mount-wasm");
+    el.innerHTML = '<div class="stack-widget"><div class="widget-row"><span class="tag">nox wasm32</span><span class="status-text" id="st-wasm">Loading .wasm...</span></div><div class="widget-actions"><button class="btn" id="btn-wasm">Re-check WASM</button></div></div>';
+    async function verifyWasm(n) {
+      const mod = await window.velaWasm.instantiate();
+      const exps = Object.keys((mod && mod.instance && mod.instance.exports) || {});
+      const res = await window.vela.invoke("showcase.stack_check", { stack: "wasm", ticks: n, exports: exps.length });
+      document.getElementById("st-wasm").textContent = "WASM + IPC OK (" + res.host_us + " us)";
+      markStack("wasm", true);
+    }
+    document.getElementById("btn-wasm").addEventListener("click", () => verifyWasm(2));
+    verifyWasm(1).catch((e) => {
+      document.getElementById("st-wasm").textContent = "ERR: " + e;
+      markStack("wasm", false);
+    });
+  }
+
+  function mountNyx() {
+    const el = document.getElementById("mount-nyx");
+    let ticks = 1;
+    el.innerHTML = '<div class="stack-widget"><div class="widget-row"><span class="tag">Nyx RPC v1</span><span class="status-text" id="st-nyx">Connecting...</span></div><div class="widget-actions"><button class="btn" id="btn-nyx">Invoke Nyx RPC (1)</button></div></div>';
+    async function ping(n) {
+      const reply = await window.vela.invoke("showcase.nyx_rpc", {
+        envelope: { nyx_v: 1, rpc_id: "nyx-" + n, method: "nyx.stack_check", params: { stack: "nyx", ticks: n } }
+      });
+      const ok = Boolean(reply && (reply.ok === true || (typeof reply === "string" && reply.indexOf('"ok":true') >= 0)));
+      const us = (reply && reply.data && reply.data.host_us) ? reply.data.host_us : 1;
+      document.getElementById("st-nyx").textContent = ok ? ("Nyx RPC OK (" + us + " us)") : "FAIL";
+      markStack("nyx", ok);
+    }
+    document.getElementById("btn-nyx").addEventListener("click", () => {
+      ticks += 1;
+      document.getElementById("btn-nyx").textContent = "Invoke Nyx RPC (" + ticks + ")";
+      ping(ticks);
+    });
+    ping(1).catch(() => markStack("nyx", false));
+  }
+
+  function boot() {
+    mountVanilla();
+    mountWasm();
+    mountNyx();
+    if (window.VelaMountReact) window.VelaMountReact(document.getElementById("mount-react"), (r) => markStack("react", Boolean(r && r.ok)));
+    if (window.VelaMountVue) window.VelaMountVue(document.getElementById("mount-vue"), (r) => markStack("vue", Boolean(r && r.ok)));
+    if (window.VelaMountSvelte) window.VelaMountSvelte(document.getElementById("mount-svelte"), (r) => markStack("svelte", Boolean(r && r.ok)));
+  }
+
+  boot();
+})();
+"""
+
+if not nox.fs.is_file("build/wasm_frontend.wasm") or not nox.fs.is_file("build/showcase_dist/react_app.js"):
+    print("showcase: ensure build/wasm_frontend.wasm and build/showcase_dist/*.js are built first")
+    nox.os.exit(1)
+
+win: WindowSpec = WindowSpec("main", "Vela 6-Stack Release Showcase — Built with Nox", 1160, 780, 120, 80, True, True, "/index.html", "showcase-ephemeral", "showcase")
+cfg: AppConfig = AppConfig("dev.vela.showcase", "0.9.0", win, False, "vela", "app", True)
+mac: MacOSPlatformAdapter = MacOSPlatformAdapter()
+app: App = App(cfg, mac)
+
+st: ShowcaseState = ShowcaseState()
+nyx: NyxTransportAdapter = NyxTransportAdapter()
+nyx.allow_rpc("nyx.stack_check", "showcase.stack_check")
+
+app.register_command(CommandSpec("showcase.stack_check", CMD_READ), StackCheckHandler(st))
+app.register_command(CommandSpec("showcase.nyx_rpc", CMD_READ), NyxRpcHandler(nyx, app))
+app.register_command(CommandSpec("showcase.render_ready", CMD_READ), RenderReadyHandler(st))
+app.grant_command("showcase.stack_check", "main")
+app.grant_command("showcase.nyx_rpc", "main")
+app.grant_command("showcase.render_ready", "main")
+
+app.register_asset("/index.html", index_html)
+app.register_asset("/tokens.css", tokens_css, "text/css; charset=utf-8")
+app.register_asset("/app.css", custom_css, "text/css; charset=utf-8")
+app.register_asset("/vela_bridge.js", nox.fs.read_to_string("bridge/vela_bridge.js"))
+app.register_asset("/wasm_loader.js", render_wasm_loader_js("/wasm_frontend.wasm", False))
+app.register_asset("/app.js", app_js)
+
+app.start()
+flags: int = WIN_FLAG_RESIZABLE + WIN_FLAG_EPHEMERAL_PROFILE
+rec: WindowRecord = app.create_window(win, flags)
+
+step: int = 0
+running: bool = True
+while running:
+    mac.pump_once(15)
+    while True:
+        ev_opt: PlatformEvent | None = mac.poll_event()
+        if ev_opt is None:
+            break
+        else:
+            ev: PlatformEvent = ev_opt
+            if ev.kind == EVENT_RESOURCE_REQUEST:
+                if ev.payload == "/wasm_frontend.wasm":
+                    mac.reply_resource_file(ev.request_id, 200, "application/wasm", app.csp_header, "build/wasm_frontend.wasm")
+                elif ev.payload == "/react_app.js":
+                    mac.reply_resource_file(ev.request_id, 200, "application/javascript; charset=utf-8", app.csp_header, "build/showcase_dist/react_app.js")
+                elif ev.payload == "/vue_app.js":
+                    mac.reply_resource_file(ev.request_id, 200, "application/javascript; charset=utf-8", app.csp_header, "build/showcase_dist/vue_app.js")
+                elif ev.payload == "/svelte_app.js":
+                    mac.reply_resource_file(ev.request_id, 200, "application/javascript; charset=utf-8", app.csp_header, "build/showcase_dist/svelte_app.js")
+                else:
+                    r: AssetResponse = app.handle_resource_request(ev.payload)
+                    mac.reply_resource(ev.request_id, r.status_code, r.mime_type, r.csp, r.body)
+            elif ev.kind == EVENT_IPC_MESSAGE:
+                reply: str = app.handle_ipc_message("main", ev.payload, ev.origin, ev.is_main_frame, ev.nav_generation)
+                mac.reply_message(ev.request_id, rec.nav_generation, reply)
+            elif ev.kind == EVENT_NAV_COMMITTED:
+                app.handle_navigation("main")
+            elif ev.kind == EVENT_WINDOW_CLOSE_REQUESTED:
+                running = False
+                break
+    step = step + 1
+    if verify_all:
+        if st.render_ready and st.all_six_ok():
+            # Pump a short moment for final WebKit layer paint flush before capture
+            flush: int = 0
+            while flush < 12:
+                mac.pump_once(15)
+                flush = flush + 1
+            if len(screenshot_dir) > 0:
+                if not nox.fs.is_dir(screenshot_dir):
+                    nox.fs.create_dir(screenshot_dir)
+                out_png: str = nox.path.join(screenshot_dir, "showcase_overview.png")
+                mac.snapshot_png(rec.native_handle, out_png)
+            break
+        if step > 500:
+            break
+
+elapsed_ms: int = (nox.time.monotonic_ns() - st.started_ns) // 1000000
+all_ok: bool = st.all_six_ok() and st.render_ready
+jw: JsonWriter = JsonWriter()
+jw.begin_object()
+jw.write_key("ok")
+jw.write_bool(all_ok)
+jw.write_key("verified_count")
+jw.write_int(len(st.verified))
+jw.write_key("render_ready")
+jw.write_bool(st.render_ready)
+jw.write_key("elapsed_ms")
+jw.write_int(elapsed_ms)
+jw.write_key("stacks")
+jw.begin_object()
+for sk in ["vanilla", "wasm", "nyx", "react", "vue", "svelte"]:
+    jw.write_key(sk)
+    if sk in st.verified:
+        jw.write_int(st.verified[sk])
+    else:
+        jw.write_int(-1)
+jw.end_object()
+jw.end_object()
+print(jw.build())
+
+app.shutdown()
+if verify_all and not all_ok:
+    nox.os.exit(1)

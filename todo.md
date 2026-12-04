@@ -143,6 +143,7 @@ Hedef: Platformdan bağımsız çekirdeği %100 `.nox` olarak kurmak, origin/fra
 - [x] Fuzz ve sanitizer kapıları: ASan/UBSan C ABI (`tests/abi/vela_abi_test.c`) + 320+ deterministik tohumlu adversarial test (`tests/fuzz/wire_and_path_fuzz_test.nox`) + `22/22` `noxc test` geçişi.
 - [x] Native shim küçültme (`ADR-0006` + `native/macos/vela_macos.m` `916 -> 550` executable LOC, `%40.0` azalma -> üretim Nox oranı `%86.00`) ve anlık runloop uyandırma optimizasyonu (`NSEventTypeApplicationDefined`: canlı `WKWebView` 1 KiB E2E IPC `11,096 us -> 89 us` p50, **124x** hızlanma).
 - [x] Gerçek macOS arm64 (Apple M4) benchmark ölçümleri (`docs/performance/macos-arm64-baseline.md`): `vela bench` host Wire 1 (`p50=9 us`, `98k–127k req/s`), canlı `WKWebView` E2E 1 KiB IPC (`p50=89 us`, `p95=106 us`, `p99=340 us`), canlı soğuk başlatma 10 koşu (`min=188 ms`, `p50=194 ms`, `p95=274 ms`), canlı host RSS (`67,632 KiB`).
+- [x] Tekrarlanabilir Sürüm Kapısı ve Görsel 6-Altyapı Vitrin Süiti (`docs/release-gate.md`, `vela release-gate`, `examples/release_showcase/`): Vanilla, Nox WASM, Nyx RPC, React 19, Vue 3, Svelte 5'in tek `WKWebView` içinde offline `vela://app` + sıkı CSP altında canlı IPC & PNG anlık görüntü doğrulaması + `AGENTS.md §15` metrik karne raporu (`build/release-gate-report.md` & `.json`).
 - [ ] `NOT VERIFIED` Bağımsız dış güvenlik incelemesi, Electron/Tauri/Wails eşit iş yükü benchmark kıyası (macOS dışı & rakip kurulumları) ve production Nox oranının `%86.00`'dan `>= %95`'e çıkarılması (veya ADR istisnası).
 
 ---

@@ -482,6 +482,37 @@ int32_t vela_webview_resource_reply_file(uint64_t h, uint64_t rid, int32_t statu
     }
 }
 
+int32_t vela_webview_snapshot_png(uint64_t h, uint64_t wid, const char *png_path) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return VELA_ERR_INVALID_HANDLE;
+    if (![NSThread isMainThread]) return VELA_ERR_NOT_MAIN_THREAD;
+    if (!png_path || !png_path[0]) return VELA_ERR_INVALID_ARG;
+    @autoreleasepool {
+        pthread_mutex_lock(&host->lock);
+        VelaWinSlot *s = find_win_locked(host, wid);
+        WKWebView *wv = (s && s->wk_webview) ? (__bridge WKWebView *)s->wk_webview : nil;
+        pthread_mutex_unlock(&host->lock);
+        if (!wv) return VELA_ERR_INVALID_HANDLE;
+        __block BOOL done = NO;
+        __block NSImage *snapImg = nil;
+        __block NSError *snapErr = nil;
+        [wv takeSnapshotWithConfiguration:nil completionHandler:^(NSImage *img, NSError *err) {
+            snapImg = img; snapErr = err; done = YES;
+        }];
+        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5.0];
+        while (!done && [deadline timeIntervalSinceNow] > 0.0) {
+            NSEvent *ev = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate dateWithTimeIntervalSinceNow:0.01] inMode:NSDefaultRunLoopMode dequeue:YES];
+            if (ev) [NSApp sendEvent:ev];
+        }
+        if (!done || snapErr || !snapImg) return fail_err(VELA_ERR_PLATFORM, snapErr ? snapErr.localizedDescription.UTF8String : "snapshot timeout");
+        NSData *tiff = [snapImg TIFFRepresentation];
+        NSBitmapImageRep *rep = tiff ? [NSBitmapImageRep imageRepWithData:tiff] : nil;
+        NSData *png = rep ? [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] : nil;
+        if (!png || ![png writeToFile:[NSString stringWithUTF8String:png_path] atomically:YES]) return fail_err(VELA_ERR_PLATFORM, "snapshot png write failed");
+    }
+    return VELA_OK;
+}
+
 int32_t vela_platform_pump_once(uint64_t h, int32_t timeout_ms) {
     VelaHostState *host = lookup_host(h);
     if (!host) return VELA_ERR_INVALID_HANDLE;

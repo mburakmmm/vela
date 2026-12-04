@@ -159,6 +159,19 @@
 - **Watch Mode (`./build/vela dev --entry examples/hello/main.nox --watch --max-cycles 1`)**: verified (`no type errors`, `built: build/vela-dev`, `watching examples/hello/main.nox`).
 - **Live Apple M4 Benchmarks (`docs/performance/macos-arm64-baseline.md`)**:
   - `WKWebView` E2E 1 KiB IPC roundtrip (199 samples): improved from `p50 = 11,096 us` to **`p50 = 89 us`**, **`p95 = 106 us`**, **`p99 = 340 us`** via `NSEventTypeApplicationDefined` runloop wakeup.
-  - Cold launch to interactive (`build/vela-cold-probe`, 10 fresh processes): **`min = 188 ms`, `p50 = 194 ms`, `p95 = 274 ms`**.
-  - Live host RSS (`ps -axo rss` with active hidden `WKWebView`): **`67,632 KiB`** (`~66.0 MiB`).
+- **Cold launch to interactive (`build/vela-cold-probe`, 10 fresh processes)**: **`min = 188 ms`, `p50 = 194 ms`, `p95 = 274 ms`**.
+  - **Live host RSS (`ps -axo rss` with active hidden `WKWebView`)**: **`67,632 KiB`** (`~66.0 MiB`).
 - **Measured `build/` Artifacts**: `libvela_macos.dylib` (`93K`), `vela` (`813K`), `vela-hello` (`581K`), `vela-counter` (`581K`), `vela-cold-probe` (`581K`), `vela-dashboard` (`597K`), `vela-multiwindow` (`616K`), `wasm_frontend.wasm` (`34K`).
+
+
+## Repeatable Release Gate & 6-Stack Live Visual Showcase (2026-12-04)
+
+- **CLI Command & Orchestrator**: Added `vela release-gate [--quick] [--skip-screenshots] [--out <json>]` ([`vela/cli/release_gate.nox`](file:///Users/melihburakmemis/Documents/nox-packages/vela/vela/cli/release_gate.nox), [`scripts/release_gate.nox`](file:///Users/melihburakmemis/Documents/nox-packages/vela/scripts/release_gate.nox), [`docs/release-gate.md`](file:///Users/melihburakmemis/Documents/nox-packages/vela/docs/release-gate.md)).
+- **6-Stack Offline Visual Showcase (`examples/release_showcase/main.nox`)**: Renders all 6 frontend stacks simultaneously inside a single offline `vela://app` `WKWebView` (strict CSP, zero `unsafe-eval`, zero HTTP server, ephemeral `WKWebsiteDataStore`) with live Retina PNG snapshot (`vela_webview_snapshot_png`):
+  1. Vanilla JS / DOM
+  2. Nox `wasm32-freestanding` WASM (`build/wasm_frontend.wasm`)
+  3. Nyx UI `nyx_v=1` allowlisted RPC adapter (`NyxTransportAdapter`)
+  4. React 19.1.0 (`createRoot`)
+  5. Vue 3.5.13 runtime-only (`h()` render fn)
+  6. Svelte 5.25.3 precompiled client DOM (`runes`)
+- **Live macOS Release Metrics (`benchmarks/macos_release_metrics.nox`)**: Evaluates `AGENTS.md §15` package footprint, fresh/warm launch p50/p95, live `WKWebView` 1 KiB E2E IPC + 64 KiB payload + req/s, idle CPU (`0.0%`), idle/post-cycle host RSS (`~69 MiB` / `~75.5 MiB` — explicitly tagged `OVER_BUDGET` against `<= 20 MiB` native host private budget while passing `<= 100 MiB` tree cap), 50 create/close window cycles (`0` errors), and `measure-source --json` (`TRACKED_ADR (ADR-0006)`).

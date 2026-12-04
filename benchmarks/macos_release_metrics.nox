@@ -1,0 +1,255 @@
+# Live macOS WKWebView Release Metrics Probe (AGENTS.md §15):
+# - 1 KiB E2E WKWebView IPC (p50/p95/p99 + req/s)
+# - 64 KiB large payload Wire 1 E2E roundtrip (p50/p95)
+# - Idle settle RSS (KiB) & idle CPU (%)
+# - Repeated create-close window lifecycle cycles + post-cycle RSS
+
+import nox.fs
+import nox.json
+import nox.os
+import nox.process
+import nox.strings
+import nox.time
+from nox.json import JsonWriter
+from nox.process import Command, Output
+from vela.core.app import App
+from vela.core.config import AppConfig, WindowSpec
+from vela.core.errors import VelaError
+from vela.ipc.dispatcher import CMD_READ, CommandContext, CommandSpec
+from vela.platform.adapter import WIN_FLAG_EPHEMERAL_PROFILE, WIN_FLAG_HIDDEN
+from vela.platform.macos.adapter import MacOSPlatformAdapter
+from vela.window.registry import WindowRecord
+
+class Bench1kHandler:
+    count: int
+    last_ns: int
+    first_measured_ns: int
+    last_measured_ns: int
+    lat_ns: list[int]
+
+    def __init__(self) -> None:
+        self.count = 0
+        self.last_ns = 0
+        self.first_measured_ns = 0
+        self.last_measured_ns = 0
+        self.lat_ns = []
+
+    def handle(self, ctx: CommandContext) -> str:
+        now: int = nox.time.monotonic_ns()
+        if self.count == 10:
+            self.first_measured_ns = now
+        if self.count > 10 and self.last_ns > 0:
+            xs: list[int] = self.lat_ns
+            xs.append(now - self.last_ns)
+            self.lat_ns = xs
+            self.last_measured_ns = now
+        self.last_ns = now
+        self.count = self.count + 1
+        return "{\"ok\":true,\"n\":" + str(self.count) + "}"
+
+class Bench64kHandler:
+    count: int
+    last_ns: int
+    lat_ns: list[int]
+
+    def __init__(self) -> None:
+        self.count = 0
+        self.last_ns = 0
+        self.lat_ns = []
+
+    def handle(self, ctx: CommandContext) -> str:
+        now: int = nox.time.monotonic_ns()
+        if self.count > 5 and self.last_ns > 0:
+            xs: list[int] = self.lat_ns
+            xs.append(now - self.last_ns)
+            self.lat_ns = xs
+        self.last_ns = now
+        self.count = self.count + 1
+        return "{\"ok\":true,\"bytes\":" + str(nox.strings.byte_len(ctx.args_json)) + "}"
+
+class BenchDoneHandler:
+    done: bool
+
+    def __init__(self) -> None:
+        self.done = False
+
+    def handle(self, ctx: CommandContext) -> str:
+        self.done = True
+        return "{\"done\":true}"
+
+def _sort_ints(xs: list[int]) -> list[int]:
+    arr: list[int] = xs
+    n: int = len(arr)
+    i: int = 1
+    while i < n:
+        key: int = arr[i]
+        j: int = i - 1
+        while j >= 0 and arr[j] > key:
+            arr[j + 1] = arr[j]
+            j = j - 1
+        arr[j + 1] = key
+        i = i + 1
+    return arr
+
+def _sample_self_ps() -> list[str]:
+    out: Output = Command("/bin/sh").arg("-c").arg("ps -o rss=,%cpu= -p $PPID").run()
+    line: str = nox.strings.trim(out.stdout)
+    parts: list[str] = nox.strings.split(line, " ")
+    tokens: list[str] = []
+    i: int = 0
+    while i < len(parts):
+        t: str = nox.strings.trim(parts[i])
+        if len(t) > 0:
+            tokens.append(t)
+        i = i + 1
+    if len(tokens) >= 2:
+        return [tokens[0], tokens[1]]
+    return ["0", "0.0"]
+
+cycles: int = 50
+ai: int = 1
+argc: int = nox.os.arg_count()
+while ai < argc:
+    if nox.os.arg(ai) == "--cycles" and ai + 1 < argc:
+        try:
+            cycles = int(nox.os.arg(ai + 1))
+        except ValueError:
+            cycles = 50
+        ai = ai + 2
+    else:
+        ai = ai + 1
+
+html: str = "<!DOCTYPE html><html><head><meta charset='utf-8'></head><body><script src='/vela_bridge.js'></script><script src='/app.js'></script></body></html>"
+app_js: str = """(async () => {
+  try {
+    const p1k = 'x'.repeat(920);
+    for (let i = 0; i < 170; i++) {
+      await window.vela.invoke('bench.echo1k', { d: p1k });
+    }
+    await new Promise((r) => setTimeout(r, 250));
+    const p64k = 'y'.repeat(64500);
+    for (let j = 0; j < 26; j++) {
+      await window.vela.invoke('bench.echo64k', { d: p64k });
+    }
+  } finally {
+    await window.vela.invoke('bench.done', {});
+  }
+})();
+"""
+
+win: WindowSpec = WindowSpec("main", "Vela Release Metrics Probe", 480, 320)
+cfg: AppConfig = AppConfig("dev.vela.metrics", "0.9.0", win, False, "vela", "app", False, 1048576, 1048576, 128, 1000, 200)
+mac: MacOSPlatformAdapter = MacOSPlatformAdapter()
+app: App = App(cfg, mac)
+
+h1k: Bench1kHandler = Bench1kHandler()
+h64k: Bench64kHandler = Bench64kHandler()
+hdone: BenchDoneHandler = BenchDoneHandler()
+
+app.register_command(CommandSpec("bench.echo1k", CMD_READ), h1k)
+app.register_command(CommandSpec("bench.echo64k", CMD_READ), h64k)
+app.register_command(CommandSpec("bench.done", CMD_READ), hdone)
+app.grant_command("bench.echo1k", "main")
+app.grant_command("bench.echo64k", "main")
+app.grant_command("bench.done", "main")
+
+app.register_asset("/index.html", html)
+app.register_asset("/vela_bridge.js", nox.fs.read_to_string("bridge/vela_bridge.js"))
+app.register_asset("/app.js", app_js)
+
+app.start()
+rec: WindowRecord = app.create_window(win, WIN_FLAG_HIDDEN + WIN_FLAG_EPHEMERAL_PROFILE)
+
+step: int = 0
+while step < 800 and not hdone.done:
+    app.platform.pump_once(10)
+    app.process_pending_events(64)
+    step = step + 1
+
+# Settle idle window for ~2.4s without busy spinning to sample idle CPU% and RSS
+idle_k: int = 0
+while idle_k < 12:
+    app.platform.pump_once(200)
+    idle_k = idle_k + 1
+
+idle_stats: list[str] = _sample_self_ps()
+rss_kib: int = 0
+try:
+    rss_kib = int(idle_stats[0])
+except ValueError:
+    rss_kib = 0
+idle_cpu_pct: str = idle_stats[1]
+
+# Lifecycle create-close stress cycles
+cycle_errors: int = 0
+ci: int = 0
+while ci < cycles:
+    wid_c: str = "cycle_" + str(ci)
+    w_c: WindowSpec = WindowSpec(wid_c, "Cycle " + str(ci), 320, 240, 40, 40, True, True, "/index.html", "prof_" + str(ci), "dom_" + str(ci))
+    try:
+        app.create_window(w_c, WIN_FLAG_HIDDEN + WIN_FLAG_EPHEMERAL_PROFILE)
+        app.platform.pump_once(2)
+        app.process_pending_events(8)
+        app.close_window(wid_c)
+        app.platform.pump_once(2)
+        app.process_pending_events(8)
+    except VelaError:
+        cycle_errors = cycle_errors + 1
+    ci = ci + 1
+
+post_stats: list[str] = _sample_self_ps()
+post_rss_kib: int = 0
+try:
+    post_rss_kib = int(post_stats[0])
+except ValueError:
+    post_rss_kib = 0
+
+s1k: list[int] = _sort_ints(h1k.lat_ns)
+n1: int = len(s1k)
+p50_1k: int = s1k[n1 * 50 // 100] // 1000 if n1 > 0 else 0
+p95_1k: int = s1k[n1 * 95 // 100] // 1000 if n1 > 0 else 0
+p99_1k: int = s1k[n1 * 99 // 100] // 1000 if n1 > 0 else 0
+dur1_ns: int = h1k.last_measured_ns - h1k.first_measured_ns
+rps_1k: int = (n1 * 1000000000) // dur1_ns if dur1_ns > 0 else 0
+
+s64k: list[int] = _sort_ints(h64k.lat_ns)
+n64: int = len(s64k)
+p50_64k: int = s64k[n64 * 50 // 100] // 1000 if n64 > 0 else 0
+p95_64k: int = s64k[n64 * 95 // 100] // 1000 if n64 > 0 else 0
+
+jw: JsonWriter = JsonWriter()
+jw.begin_object()
+jw.write_key("ok")
+jw.write_bool(hdone.done and n1 >= 150 and n64 >= 15 and cycle_errors == 0)
+jw.write_key("ipc_1k_samples")
+jw.write_int(n1)
+jw.write_key("ipc_1k_p50_us")
+jw.write_int(p50_1k)
+jw.write_key("ipc_1k_p95_us")
+jw.write_int(p95_1k)
+jw.write_key("ipc_1k_p99_us")
+jw.write_int(p99_1k)
+jw.write_key("ipc_1k_rps")
+jw.write_int(rps_1k)
+jw.write_key("ipc_64k_samples")
+jw.write_int(n64)
+jw.write_key("ipc_64k_p50_us")
+jw.write_int(p50_64k)
+jw.write_key("ipc_64k_p95_us")
+jw.write_int(p95_64k)
+jw.write_key("rss_kib")
+jw.write_int(rss_kib)
+jw.write_key("idle_cpu_pct")
+jw.write_string(idle_cpu_pct)
+jw.write_key("cycles")
+jw.write_int(cycles)
+jw.write_key("cycle_errors")
+jw.write_int(cycle_errors)
+jw.write_key("post_cycle_rss_kib")
+jw.write_int(post_rss_kib)
+jw.end_object()
+print(jw.build())
+
+app.shutdown()
+if not hdone.done or cycle_errors > 0:
+    nox.os.exit(1)

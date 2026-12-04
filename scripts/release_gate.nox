@@ -1,0 +1,16 @@
+# Wrapper entrypoint to run the Vela Release Gate & AGENTS.md §15 Benchmark Suite via noxc.
+
+import nox.os
+from vela.cli.release_gate import run_release_gate
+
+quick: bool = False
+i: int = 1
+argc: int = nox.os.arg_count()
+while i < argc:
+    if nox.os.arg(i) == "--quick":
+        quick = True
+    i = i + 1
+
+rc: int = run_release_gate(quick, False, "build/release-gate-report.json", "build/release-gate-report.md")
+if rc != 0:
+    nox.os.exit(rc)

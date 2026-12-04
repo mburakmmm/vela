@@ -1,0 +1,449 @@
+# Vela Release Gate & AGENTS.md §15 Benchmark Suite Orchestrator (100% Nox).
+# Run via `./build/vela release-gate [--quick] [--skip-screenshots] [--out <json>]` before every version bump.
+
+import nox.fs
+import nox.json
+import nox.os
+import nox.path
+import nox.process
+import nox.strings
+import nox.time
+from nox.json import JsonError, JsonValue, JsonWriter
+from nox.process import Command, Output, ProcessError
+
+def _resolve_prog(prog: str) -> str:
+    if nox.strings.contains(prog, "/") or nox.strings.contains(prog, "\\"):
+        return prog
+    try:
+        path_env: str = nox.os.getenv("PATH")
+        sep: str = ";" if nox.strings.contains(path_env, ";") else ":"
+        dirs: list[str] = nox.strings.split(path_env, sep)
+        i: int = 0
+        while i < len(dirs):
+            d: str = nox.strings.trim(dirs[i])
+            i = i + 1
+            if len(d) > 0:
+                cand: str = nox.path.join(d, prog)
+                if nox.fs.is_file(cand):
+                    return cand
+                if sep == ";" and nox.fs.is_file(cand + ".exe"):
+                    return cand + ".exe"
+    except nox.os.OsError:
+        return prog
+    return prog
+
+def _run_cmd(prog: str, args: list[str]) -> Output:
+    exe: str = _resolve_prog(prog)
+    cmd: Command = Command(exe)
+    cmd.arg_list(args)
+    return cmd.run()
+
+def _run_text(prog: str, args: list[str]) -> str:
+    try:
+        out: Output = _run_cmd(prog, args)
+        s: str = nox.strings.trim(out.stdout)
+        if len(s) == 0:
+            s = nox.strings.trim(out.stderr)
+        return s
+    except ProcessError:
+        return ""
+
+def _first_line(s: str) -> str:
+    lines: list[str] = nox.strings.split(nox.strings.trim(s), "\n")
+    if len(lines) > 0:
+        return nox.strings.trim(lines[0])
+    return ""
+
+def _last_json_line(s: str) -> str:
+    lines: list[str] = nox.strings.split(nox.strings.trim(s), "\n")
+    i: int = len(lines) - 1
+    while i >= 0:
+        t: str = nox.strings.trim(lines[i])
+        if nox.strings.starts_with(t, "{") and nox.strings.ends_with(t, "}"):
+            return t
+        i = i - 1
+    return "{}"
+
+def _file_size_bytes(path: str) -> int:
+    if not nox.fs.is_file(path):
+        return 0
+    try:
+        out: Output = _run_cmd("stat", ["-f", "%z", path])
+        if out.success():
+            return int(nox.strings.trim(out.stdout))
+    except ProcessError:
+        return 0
+    except ValueError:
+        return 0
+    return 0
+
+def _sort_ints(xs: list[int]) -> list[int]:
+    arr: list[int] = xs
+    n: int = len(arr)
+    i: int = 1
+    while i < n:
+        key: int = arr[i]
+        j: int = i - 1
+        while j >= 0 and arr[j] > key:
+            arr[j + 1] = arr[j]
+            j = j - 1
+        arr[j + 1] = key
+        i = i + 1
+    return arr
+
+def _pct_to_tenths(pct_str: str) -> int:
+    s: str = nox.strings.trim(nox.strings.replace(pct_str, "%", ""))
+    if len(s) == 0:
+        return 0
+    parts: list[str] = nox.strings.split(s, ".")
+    whole_s: str = parts[0]
+    frac_s: str = parts[1][0:1] if len(parts) > 1 and len(parts[1]) > 0 else "0"
+    try:
+        w: int = int(whole_s) if len(whole_s) > 0 else 0
+        f: int = int(frac_s) if len(frac_s) > 0 else 0
+        return w * 10 + f
+    except ValueError:
+        return 0
+
+def _kib_to_mib_str(kib: int) -> str:
+    tenths: int = (kib * 10) // 1024
+    return str(tenths // 10) + "." + str(tenths % 10) + " MiB"
+
+def _bytes_to_mib_str(b: int) -> str:
+    hundredths: int = (b * 100) // (1024 * 1024)
+    w: int = hundredths // 100
+    f: int = hundredths % 100
+    pad: str = "0" + str(f) if f < 10 else str(f)
+    return str(w) + "." + pad + " MiB"
+
+def _json_int(raw: str, key: str, default_val: int) -> int:
+    try:
+        root: JsonValue = nox.json.parse(raw)
+        v: JsonValue = nox.json.get_or_null(root, key)
+        if not nox.json.is_null(v):
+            return nox.json.read_int(v)
+    except JsonError:
+        return default_val
+    return default_val
+
+def _json_bool(raw: str, key: str, default_val: bool) -> bool:
+    try:
+        root: JsonValue = nox.json.parse(raw)
+        v: JsonValue = nox.json.get_or_null(root, key)
+        if not nox.json.is_null(v):
+            return nox.json.read_bool(v)
+    except JsonError:
+        return default_val
+    return default_val
+
+def _json_str(raw: str, key: str, default_val: str) -> str:
+    try:
+        root: JsonValue = nox.json.parse(raw)
+        v: JsonValue = nox.json.get_or_null(root, key)
+        if not nox.json.is_null(v):
+            return nox.json.read_str(v)
+    except JsonError:
+        return default_val
+    return default_val
+
+def _extract_test_summary(out_text: str) -> str:
+    lines: list[str] = nox.strings.split(nox.strings.trim(out_text), "\n")
+    i: int = len(lines) - 1
+    while i >= 0:
+        t: str = nox.strings.trim(lines[i])
+        if nox.strings.contains(t, "passed") and nox.strings.contains(t, "failed"):
+            return t
+        i = i - 1
+    return _first_line(out_text)
+
+def run_release_gate(quick: bool, skip_screenshots: bool, report_json_path: str, report_md_path: str) -> int:
+    t_gate_start: int = nox.time.monotonic_ns()
+    if not nox.fs.is_dir("build"):
+        nox.fs.create_dir("build")
+
+    host_os: str = _first_line(_run_text("sw_vers", ["-productVersion"]))
+    if len(host_os) == 0:
+        host_os = _first_line(_run_text("uname", ["-s"]))
+    host_model: str = _first_line(_run_text("sysctl", ["-n", "hw.model"]))
+    host_arch: str = _first_line(_run_text("uname", ["-m"]))
+    noxc_ver: str = _first_line(_run_text("noxc", ["--version"]))
+    clang_ver: str = _first_line(_run_text("clang", ["--version"]))
+    git_sha: str = _first_line(_run_text("git", ["rev-parse", "--short", "HEAD"]))
+
+    print("=== Vela Release Gate (" + ("quick" if quick else "full") + ") ===")
+    print("Host: " + host_model + " (" + host_arch + "), macOS " + host_os + ", commit " + git_sha)
+
+    gate_failures: int = 0
+
+    # Gate 1: Toolchain Doctor
+    vela_bin: str = "build/vela" if nox.fs.is_file("build/vela") else nox.os.arg(0)
+    doc_out: Output = _run_cmd(vela_bin, ["doctor", "--json"])
+    doc_ok: bool = doc_out.success() and _json_bool(_last_json_line(doc_out.stdout), "ok", False)
+    if not doc_ok:
+        gate_failures = gate_failures + 1
+    print("[1/9] Doctor & toolchain:        " + ("PASS" if doc_ok else "FAIL"))
+
+    # Gate 2: Static type-check & binding drift
+    chk_cli: Output = _run_cmd("noxc", ["check", "vela/cli/main.nox"])
+    chk_shw: Output = _run_cmd("noxc", ["check", "examples/release_showcase/main.nox"])
+    chk_cfg1: Output = _run_cmd(vela_bin, ["check", "examples/hello/vela.json"])
+    chk_cfg2: Output = _run_cmd(vela_bin, ["check", "examples/dashboard/vela.json"])
+    chk_mw: Output = _run_cmd(vela_bin, ["check", "examples/multiwindow/vela.json", "--bindings", "examples/multiwindow/commands.json", "examples/multiwindow/generated"])
+    static_ok: bool = chk_cli.success() and chk_shw.success() and chk_cfg1.success() and chk_cfg2.success() and chk_mw.success()
+    if not static_ok:
+        gate_failures = gate_failures + 1
+    print("[2/9] Type-check & bindings:     " + ("PASS" if static_ok else "FAIL"))
+
+    # Gate 3: Native dylib + C ABI ASan/UBSan test
+    shim_build: Output = _run_cmd("clang", ["-shared", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-framework", "Cocoa", "-framework", "WebKit", "-I", "native/include", "native/macos/vela_macos.m", "-o", "build/libvela_macos.dylib"])
+    abi_build: Output = _run_cmd("clang", ["-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-I", "native/include", "tests/abi/vela_abi_test.c", "-Lbuild", "-lvela_macos", "-Wl,-rpath,@executable_path", "-framework", "Cocoa", "-framework", "WebKit", "-o", "build/vela_abi_test"])
+    abi_run: Output = _run_cmd("./build/vela_abi_test", [])
+    abi_summary: str = _first_line(abi_run.stdout)
+    abi_ok: bool = shim_build.success() and abi_build.success() and abi_run.success()
+    if not abi_ok:
+        gate_failures = gate_failures + 1
+    print("[3/9] C ABI + ASan/UBSan:        " + ("PASS (" + abi_summary + ")" if abi_ok else "FAIL"))
+
+    # Gate 4: Nox unit, contract & fuzz test suite
+    tests_out: Output = _run_cmd("noxc", ["test", "tests/"])
+    test_summary: str = _extract_test_summary(tests_out.stdout + "\n" + tests_out.stderr)
+    tests_ok: bool = tests_out.success()
+    if not tests_ok:
+        gate_failures = gate_failures + 1
+    print("[4/9] Nox tests/:                " + ("PASS (" + test_summary + ")" if tests_ok else "FAIL (" + test_summary + ")"))
+
+    # Gate 5: Nox WASM freestanding frontend build
+    wchk: Output = _run_cmd("noxc", ["check", "--profile", "freestanding", "examples/wasm_app/frontend.nox"])
+    wbld: Output = _run_cmd("noxc", ["build", "--target", "wasm32-freestanding", "-o", "build/wasm_frontend.wasm", "examples/wasm_app/frontend.nox"])
+    wasm_bytes: int = _file_size_bytes("build/wasm_frontend.wasm")
+    wasm_ok: bool = wchk.success() and wbld.success() and wasm_bytes > 0
+    if not wasm_ok:
+        gate_failures = gate_failures + 1
+    print("[5/9] Nox WASM freestanding:     " + ("PASS (" + str(wasm_bytes) + " B)" if wasm_ok else "FAIL"))
+
+    # Gate 6: 6-Stack Live Visual Showcase (Vanilla, WASM, Nyx, React, Vue, Svelte)
+    js_ok: bool = True
+    if not quick or not nox.fs.is_file("build/showcase_dist/react_app.js") or not nox.fs.is_file("build/showcase_dist/vue_app.js") or not nox.fs.is_file("build/showcase_dist/svelte_app.js"):
+        fe_out: Output = _run_cmd("bash", ["examples/release_showcase/build_frontends.sh"])
+        js_ok = fe_out.success()
+    shw_bld: Output = _run_cmd("noxc", ["build", "-o", "build/vela-showcase", "examples/release_showcase/main.nox"])
+    shw_args: list[str] = ["--verify-all"]
+    if not skip_screenshots:
+        shw_args.append("--screenshot-dir")
+        shw_args.append("build/screenshots")
+    shw_run: Output = _run_cmd("./build/vela-showcase", shw_args)
+    shw_json: str = _last_json_line(shw_run.stdout)
+    shw_verified_cnt: int = _json_int(shw_json, "verified_count", 0)
+    shw_ok: bool = js_ok and shw_bld.success() and shw_run.success() and _json_bool(shw_json, "ok", False) and shw_verified_cnt == 6
+    if not shw_ok:
+        gate_failures = gate_failures + 1
+    print("[6/9] 6-Stack Live Showcase:     " + ("PASS (6/6 stacks verified)" if shw_ok else "FAIL (verified=" + str(shw_verified_cnt) + "/6)"))
+
+    # Gate 7: macOS .app Packaging & Minimal Footprint Sizes (AGENTS.md §15)
+    hello_bld: Output = _run_cmd("noxc", ["build", "-o", "build/vela-hello", "examples/hello/main.nox"])
+    pkg_out: Output = _run_cmd(vela_bin, ["package", "--format", "macos-app", "--name", "VelaHello", "--bin", "build/vela-hello", "--out-dir", "build/pkg"])
+    tar_out: Output = _run_cmd("tar", ["-czf", "build/vela-hello-macos.tar.gz", "-C", "build/pkg", "VelaHello.app"])
+    hello_bin_bytes: int = _file_size_bytes("build/vela-hello")
+    shim_bytes: int = _file_size_bytes("build/libvela_macos.dylib")
+    uncompressed_bytes: int = hello_bin_bytes + shim_bytes
+    compressed_bytes: int = _file_size_bytes("build/vela-hello-macos.tar.gz")
+    pkg_ok: bool = hello_bld.success() and pkg_out.success() and tar_out.success() and uncompressed_bytes > 0 and compressed_bytes > 0
+    if not pkg_ok:
+        gate_failures = gate_failures + 1
+    size_budget_ok: bool = uncompressed_bytes <= 5242880 and compressed_bytes <= 5242880
+    print("[7/9] macOS .app & size budget:  " + ("PASS" if (pkg_ok and size_budget_ok) else "OVER_BUDGET") + " (uncompressed=" + _bytes_to_mib_str(uncompressed_bytes) + ", tar.gz=" + _bytes_to_mib_str(compressed_bytes) + ")")
+
+    # Gate 8: Performance & AGENTS.md §15 Live Metrics
+    cold_bld: Output = _run_cmd("noxc", ["build", "-o", "build/vela-cold-probe", "benchmarks/macos_cold_probe.nox"])
+    cold_runs: int = 5 if quick else 10
+    cold_ms: list[int] = []
+    warm_ms: list[int] = []
+    ri: int = 0
+    while ri < cold_runs:
+        t0: int = nox.time.monotonic_ns()
+        cr: Output = _run_cmd("./build/vela-cold-probe", [])
+        t1: int = nox.time.monotonic_ns()
+        if cr.success():
+            dt_ms: int = (t1 - t0) // 1000000
+            cold_ms.append(dt_ms)
+            if ri > 0:
+                warm_ms.append(dt_ms)
+        ri = ri + 1
+    sorted_cold: list[int] = _sort_ints(cold_ms)
+    nc: int = len(sorted_cold)
+    cold_min_ms: int = sorted_cold[0] if nc > 0 else 0
+    cold_p50_ms: int = sorted_cold[nc * 50 // 100] if nc > 0 else 0
+    cold_p95_ms: int = sorted_cold[nc * 95 // 100] if nc > 0 else 0
+    sorted_warm: list[int] = _sort_ints(warm_ms)
+    nw: int = len(sorted_warm)
+    warm_p50_ms: int = sorted_warm[nw * 50 // 100] if nw > 0 else cold_p50_ms
+
+    hbench_out: Output = _run_cmd(vela_bin, ["bench", "--iterations", "1000", "--json"])
+    hbench_json: str = _last_json_line(hbench_out.stdout)
+    host_p50_us: int = _json_int(hbench_json, "p50_us", 0)
+    host_p95_us: int = _json_int(hbench_json, "p95_us", 0)
+    host_rps: int = _json_int(hbench_json, "throughput_rps", 0)
+
+    metrics_bld: Output = _run_cmd("noxc", ["build", "-o", "build/vela-release-metrics", "benchmarks/macos_release_metrics.nox"])
+    cycles_n: int = 10 if quick else 50
+    mrun: Output = _run_cmd("./build/vela-release-metrics", ["--cycles", str(cycles_n)])
+    mjson: str = _last_json_line(mrun.stdout)
+    m_ok: bool = cold_bld.success() and hbench_out.success() and metrics_bld.success() and mrun.success() and _json_bool(mjson, "ok", False)
+    if not m_ok:
+        gate_failures = gate_failures + 1
+
+    e2e_p50_us: int = _json_int(mjson, "ipc_1k_p50_us", 0)
+    e2e_p95_us: int = _json_int(mjson, "ipc_1k_p95_us", 0)
+    e2e_p99_us: int = _json_int(mjson, "ipc_1k_p99_us", 0)
+    e2e_rps: int = _json_int(mjson, "ipc_1k_rps", 0)
+    ipc_64k_p50_us: int = _json_int(mjson, "ipc_64k_p50_us", 0)
+    ipc_64k_p95_us: int = _json_int(mjson, "ipc_64k_p95_us", 0)
+    rss_kib: int = _json_int(mjson, "rss_kib", 0)
+    post_rss_kib: int = _json_int(mjson, "post_cycle_rss_kib", 0)
+    cycle_errors: int = _json_int(mjson, "cycle_errors", 1)
+    idle_cpu_str: str = _json_str(mjson, "idle_cpu_pct", "0.0")
+    idle_cpu_tenths: int = _pct_to_tenths(idle_cpu_str)
+
+    print("[8/9] Performance benchmarks:    " + ("PASS" if m_ok else "FAIL") + " (launch p50=" + str(cold_p50_ms) + "ms, WKWebView 1K p50=" + str(e2e_p50_us) + "us, " + str(e2e_rps) + " rps, RSS=" + _kib_to_mib_str(rss_kib) + ", CPU=" + idle_cpu_str + "%)")
+
+    # Gate 9: Source Ratio (AGENTS.md §3 & §15)
+    src_out: Output = _run_cmd(vela_bin, ["measure-source", "--json"])
+    src_json: str = _last_json_line(src_out.stdout)
+    prod_nox_pct: str = _json_str(src_json, "prod_nox_pct", "0.00%")
+    all_nox_pct: str = _json_str(src_json, "all_nox_pct", "0.00%")
+    prod_nox_loc: int = _json_int(src_json, "prod_nox_loc", 0)
+    prod_native_loc: int = _json_int(src_json, "prod_native_loc", 0)
+    prod_js_loc: int = _json_int(src_json, "prod_js_loc", 0)
+    prod_tenths: int = _pct_to_tenths(prod_nox_pct)
+    ratio_status: str = "PASS" if prod_tenths >= 950 else "TRACKED_ADR (ADR-0006)"
+    print("[9/9] Nox source ratio:          " + ratio_status + " (prod=" + prod_nox_pct + ", all=" + all_nox_pct + ")")
+
+    # Evaluate AGENTS.md §15 individual KPI statuses
+    st_size_uncomp: str = "PASS" if uncompressed_bytes <= 5242880 else "OVER_BUDGET"
+    st_size_comp: str = "PASS" if compressed_bytes <= 5242880 else "OVER_BUDGET"
+    st_cold_p50: str = "PASS" if (cold_p50_ms > 0 and cold_p50_ms <= 500) else "OVER_BUDGET"
+    st_cold_p95: str = "PASS" if (cold_p95_ms > 0 and cold_p95_ms <= 1000) else "OVER_BUDGET"
+    st_warm_p50: str = "PASS" if (warm_p50_ms > 0 and warm_p50_ms <= 250) else "OVER_BUDGET"
+    st_rss_priv: str = "PASS" if (rss_kib > 0 and rss_kib <= 20480) else "OVER_BUDGET"
+    st_rss_tree: str = "PASS" if (rss_kib > 0 and rss_kib <= 102400) else "OVER_BUDGET"
+    st_idle_cpu: str = "PASS" if idle_cpu_tenths <= 5 else "OVER_BUDGET"
+    st_ipc_lat: str = "PASS" if (e2e_p50_us > 0 and e2e_p50_us <= 1000 and e2e_p95_us <= 5000 and e2e_p99_us <= 10000) else "OVER_BUDGET"
+    st_ipc_rps: str = "PASS" if (e2e_rps >= 1000 and host_rps >= 1000) else "OVER_BUDGET"
+    st_cycles: str = "PASS" if (m_ok and cycle_errors == 0) else "FAIL"
+
+    total_sec: int = (nox.time.monotonic_ns() - t_gate_start) // 1000000000
+
+    # Write Markdown release gate report
+    md: str = "# Vela Release Gate & Benchmark Report\n\n"
+    md = md + "- **Git Commit**: `" + git_sha + "`\n"
+    md = md + "- **Mode**: `" + ("quick" if quick else "full") + "` (`" + str(total_sec) + "s`)\n"
+    md = md + "- **Host Hardware**: `" + host_model + "` (`" + host_arch + "`), macOS `" + host_os + "`\n"
+    md = md + "- **Toolchain**: `" + noxc_ver + "` / `" + clang_ver + "`\n"
+    md = md + "- **Overall Functional Gate**: **" + ("PASS (0 failures)" if gate_failures == 0 else "FAIL (" + str(gate_failures) + " failed)") + "**\n\n"
+
+    md = md + "## 1. Functional, Security & Packaging Gates\n\n"
+    md = md + "| Gate | Status | Evidence |\n"
+    md = md + "|---|---|---|\n"
+    md = md + "| 1. Toolchain Doctor | " + ("PASS" if doc_ok else "FAIL") + " | `vela doctor --json` |\n"
+    md = md + "| 2. Type-check & Codegen Drift | " + ("PASS" if static_ok else "FAIL") + " | `noxc check`, `vela check`, `multiwindow` bindings |\n"
+    md = md + "| 3. C ABI + ASan/UBSan | " + ("PASS" if abi_ok else "FAIL") + " | `" + abi_summary + "` |\n"
+    md = md + "| 4. Nox Unit/Contract/Fuzz Suite | " + ("PASS" if tests_ok else "FAIL") + " | `" + test_summary + "` |\n"
+    md = md + "| 5. Nox WASM Freestanding | " + ("PASS" if wasm_ok else "FAIL") + " | `build/wasm_frontend.wasm` (`" + str(wasm_bytes) + "` B) |\n"
+    md = md + "| 6. 6-Stack Live Visual Showcase | " + ("PASS" if shw_ok else "FAIL") + " | Vanilla, WASM, Nyx, React, Vue, Svelte (`" + str(shw_verified_cnt) + "/6`) |\n"
+    md = md + "| 7. macOS `.app` Package + Tarball | " + ("PASS" if pkg_ok else "FAIL") + " | `build/pkg/VelaHello.app`, `build/vela-hello-macos.tar.gz` |\n"
+    md = md + "| 8. Lifecycle Stress (`" + str(cycles_n) + "` cycles) | " + st_cycles + " | `cycle_errors=" + str(cycle_errors) + "`, post-cycle RSS `" + _kib_to_mib_str(post_rss_kib) + "` |\n\n"
+
+    md = md + "## 2. AGENTS.md §15 Performance & Ratio Scorecard\n\n"
+    md = md + "| Metric (`AGENTS.md §15`) | Measured | 1.0 Target | Status |\n"
+    md = md + "|---|---:|---:|---|\n"
+    md = md + "| Minimal binary + shim (uncompressed) | `" + _bytes_to_mib_str(uncompressed_bytes) + "` (`" + str(uncompressed_bytes) + "` B) | `<= 5.00 MiB` (`<= 2.00 MiB` stretch) | " + st_size_uncomp + " |\n"
+    md = md + "| Compressed minimal bundle (`.tar.gz`) | `" + _bytes_to_mib_str(compressed_bytes) + "` (`" + str(compressed_bytes) + "` B) | `<= 5.00 MiB` (`<= 2.00 MiB` stretch) | " + st_size_comp + " |\n"
+    md = md + "| Fresh launch to interactive p50 (runs=" + str(cold_runs) + ") | `" + str(cold_p50_ms) + " ms` (min `" + str(cold_min_ms) + " ms`) | `<= 500 ms` (`<= 300 ms` stretch) | " + st_cold_p50 + " |\n"
+    md = md + "| Fresh launch to interactive p95 (runs=" + str(cold_runs) + ") | `" + str(cold_p95_ms) + " ms` | `<= 1000 ms` (`<= 600 ms` stretch) | " + st_cold_p95 + " |\n"
+    md = md + "| Warm launch p50 (warm FS cache) | `" + str(warm_p50_ms) + " ms` | `<= 250 ms` (`<= 150 ms` stretch) | " + st_warm_p50 + " |\n"
+    md = md + "| Host + WebKit RSS (idle settle) | `" + _kib_to_mib_str(rss_kib) + "` (`" + str(rss_kib) + " KiB`) | `<= 20.0 MiB` private / `<= 100.0 MiB` app tree | " + st_rss_priv + " (host+WebKit) / " + st_rss_tree + " (<=100M) |\n"
+    md = md + "| Idle CPU (1 logical core) | `" + idle_cpu_str + "%` | `<= 0.5%` (`<= 0.1%` stretch) | " + st_idle_cpu + " |\n"
+    md = md + "| Live WKWebView 1 KiB E2E IPC | `p50=" + str(e2e_p50_us) + " us`, `p95=" + str(e2e_p95_us) + " us`, `p99=" + str(e2e_p99_us) + " us` | `p50<=1000 us`, `p95<=5000 us`, `p99<=10000 us` | " + st_ipc_lat + " |\n"
+    md = md + "| 1 KiB IPC sustained throughput | WKWebView `" + str(e2e_rps) + " req/s` · Host `" + str(host_rps) + " req/s` | `>= 1000 req/s` | " + st_ipc_rps + " |\n"
+    md = md + "| Live WKWebView 64 KiB E2E payload | `p50=" + str(ipc_64k_p50_us) + " us`, `p95=" + str(ipc_64k_p95_us) + " us` | baseline tracked | RECORDED |\n"
+    md = md + "| Production executable Nox ratio | `" + prod_nox_pct + "` (`" + str(prod_nox_loc) + "` Nox / `" + str(prod_native_loc) + "` Native / `" + str(prod_js_loc) + "` JS) | `>= 95%` (stretch `>= 98%`) | " + ratio_status + " |\n\n"
+
+    md = md + "## 3. Unverified Cross-Platform / Pre-1.0 Scope\n\n"
+    md = md + "- `windows-x64` (Win32/WebView2) & `linux-x64` (GTK/WebKitGTK 4.1) live native adapters: `NOT VERIFIED` on this macOS host.\n"
+    md = md + "- Equal-workload competitor comparison (Electron / Tauri / Wails), external security audit, Apple notarization, and 30-min soak test: `NOT VERIFIED`.\n"
+
+    if len(report_md_path) > 0:
+        nox.fs.write_string(report_md_path, md)
+
+    # Write machine-readable JSON report
+    jw: JsonWriter = JsonWriter()
+    jw.begin_object()
+    jw.write_key("ok")
+    jw.write_bool(gate_failures == 0)
+    jw.write_key("gate_failures")
+    jw.write_int(gate_failures)
+    jw.write_key("git_commit")
+    jw.write_string(git_sha)
+    jw.write_key("host_model")
+    jw.write_string(host_model)
+    jw.write_key("host_arch")
+    jw.write_string(host_arch)
+    jw.write_key("os_version")
+    jw.write_string(host_os)
+    jw.write_key("noxc")
+    jw.write_string(noxc_ver)
+    jw.write_key("uncompressed_bytes")
+    jw.write_int(uncompressed_bytes)
+    jw.write_key("compressed_bytes")
+    jw.write_int(compressed_bytes)
+    jw.write_key("cold_launch_p50_ms")
+    jw.write_int(cold_p50_ms)
+    jw.write_key("cold_launch_p95_ms")
+    jw.write_int(cold_p95_ms)
+    jw.write_key("warm_launch_p50_ms")
+    jw.write_int(warm_p50_ms)
+    jw.write_key("host_wire_p50_us")
+    jw.write_int(host_p50_us)
+    jw.write_key("host_wire_p95_us")
+    jw.write_int(host_p95_us)
+    jw.write_key("host_wire_rps")
+    jw.write_int(host_rps)
+    jw.write_key("wkwebview_1k_p50_us")
+    jw.write_int(e2e_p50_us)
+    jw.write_key("wkwebview_1k_p95_us")
+    jw.write_int(e2e_p95_us)
+    jw.write_key("wkwebview_1k_p99_us")
+    jw.write_int(e2e_p99_us)
+    jw.write_key("wkwebview_1k_rps")
+    jw.write_int(e2e_rps)
+    jw.write_key("wkwebview_64k_p50_us")
+    jw.write_int(ipc_64k_p50_us)
+    jw.write_key("wkwebview_64k_p95_us")
+    jw.write_int(ipc_64k_p95_us)
+    jw.write_key("rss_kib")
+    jw.write_int(rss_kib)
+    jw.write_key("post_cycle_rss_kib")
+    jw.write_int(post_rss_kib)
+    jw.write_key("idle_cpu_pct")
+    jw.write_string(idle_cpu_str)
+    jw.write_key("cycles")
+    jw.write_int(cycles_n)
+    jw.write_key("cycle_errors")
+    jw.write_int(cycle_errors)
+    jw.write_key("showcase_verified_count")
+    jw.write_int(shw_verified_cnt)
+    jw.write_key("prod_nox_pct")
+    jw.write_string(prod_nox_pct)
+    jw.write_key("all_nox_pct")
+    jw.write_string(all_nox_pct)
+    jw.end_object()
+
+    if len(report_json_path) > 0:
+        nox.fs.write_string(report_json_path, jw.build())
+
+    print("")
+    print("Report saved -> " + report_md_path + " & " + report_json_path)
+    print("Status: " + ("RELEASE GATE PASS" if gate_failures == 0 else "RELEASE GATE FAIL"))
+    if gate_failures == 0:
+        return 0
+    return 1

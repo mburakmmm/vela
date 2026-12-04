@@ -9,6 +9,7 @@ import nox.strings
 import nox.time
 from nox.process import Command, Output, ProcessError
 from vela.bench.runner import run_wire1_ipc_benchmark
+from vela.cli.release_gate import run_release_gate
 from vela.cli.scaffold import init_existing_project, scaffold_new_project
 from vela.cli.source_stats import measure_repo_sources
 from vela.codegen.generator import write_or_check_bindings
@@ -74,6 +75,7 @@ def _print_help() -> None:
     print("  vela package --format macos-app|windows-nsis|linux-deb --name <name> [--out-dir <dir>] [--bin <path>]")
     print("  vela inspect [binary_path]")
     print("  vela bench [--iterations N] [--json]")
+    print("  vela release-gate [--quick] [--skip-screenshots] [--out <json_path>]")
     print("  vela clean")
     print("  vela measure-source [--json]")
 
@@ -480,6 +482,28 @@ def _main_cli() -> int:
                 return 1
         run_wire1_ipc_benchmark(iters, as_json_b)
         return 0
+
+    if sub == "release-gate":
+        quick_mode: bool = False
+        skip_shots: bool = False
+        out_json: str = "build/release-gate-report.json"
+        out_md: str = "build/release-gate-report.md"
+        ri: int = 2
+        while ri < argc:
+            ra: str = nox.os.arg(ri)
+            if ra == "--quick":
+                quick_mode = True
+                ri = ri + 1
+            elif ra == "--skip-screenshots":
+                skip_shots = True
+                ri = ri + 1
+            elif ra == "--out" and ri + 1 < argc:
+                out_json = nox.os.arg(ri + 1)
+                ri = ri + 2
+            else:
+                print("vela release-gate: unknown argument: " + ra)
+                return 1
+        return run_release_gate(quick_mode, skip_shots, out_json, out_md)
 
     if sub == "measure-source":
         as_json: bool = False
