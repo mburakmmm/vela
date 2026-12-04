@@ -117,10 +117,11 @@ Hedef: Platformdan bağımsız çekirdeği %100 `.nox` olarak kurmak, origin/fra
 
 ## P3 — Masaüstü Servisleri ve Modern UI (0.4.x–0.5.x)
 
-- [ ] P3 native servisleri (tipli, async, capability manifestli): `dialog`, `fs/path` (scoped + atomic), `menu/tray`, `clipboard`, `notifications`, `shortcuts`, `shell/open`, opsiyonel `storage` (SQLite/ayarlar).
-- [ ] `vela/ui/` tasarım tokenları (renk/yüzey/tipografi/boşluk/radius/motion, auto/light/dark + high contrast + reduced motion) ve opsiyonel modern bileşen kütüphanesi (`vela-ui` ayrı import; hello ikilisinde ağaçtan elenir).
-- [ ] Örnek uygulamalar: `dashboard` (10k sanal liste), `notes`, `settings`, `files` (izin kanıtlı), `multiwindow`.
-- [ ] Kabul kapısı: Gerçek OS capability matrisi, 100/150/200% ölçekleme, WCAG 2.2 AA klavye/ekran okuyucu (VoiceOver/Narrator/Orca), Türkçe Unicode/RTL/CJK/IME testleri, 60Hz/120Hz kare bütçesi ölçümü.
+- [x] P3 servisleri (tipli, capability manifestli, pure Nox): `fs/path` (`vela/services/fs.nox`: `ScopedFsService`, `resolve_app_dir`), `storage` (`vela/services/storage.nox`: `SettingsStore` + sürüm geçişleri + atomik kayıt), `shell` (`vela/services/shell.nox`: `https/http/mailto` URL doğrulama + allowlist süreç), `dialog` (`vela/services/dialog.nox`: dar süreli `DialogGrant`), `clipboard` (`vela/services/clipboard.nox`: default-deny okuma + boyut sınırı), `menu/tray` (`vela/services/menu_tray.nox`: açık `CAP_UNSUPPORTED`), `notifications` (`vela/services/notifications.nox`), `shortcuts` (`vela/services/shortcuts.nox`: çakışma ve global izin kontrolü).
+- [x] `vela/ui/` opsiyonel tasarım tokenları (`vela/ui/tokens.nox`: light/dark `light-dark()`, reduced-motion, high-contrast, `:focus-visible`) ve bileşen yardımcıları (`vela/ui/components.nox`: dialog, toast live region, sanal liste düzeni); `examples/hello` tarafından import edilmediği test ile doğrulandı.
+- [x] `examples/dashboard/` modern arayüz örneği (`build/vela-dashboard` 597 KiB, 10.000 satırlı sanal tablo, `Ctrl/Cmd+K` komut paleti, dar salt-okunur yetki).
+- [x] P3 birim testleri (`tests/unit/services_fs_and_storage_test.nox`, `tests/unit/services_desktop_test.nox`, `tests/unit/vela_ui_tokens_test.nox`) ve `15/15` `noxc test` geçişi.
+- [ ] `NOT VERIFIED` Gerçek OS native dialog/tray/notification C/ObjC köprü çağrıları, `notes`/`settings`/`files` ek örnekleri, 100/150/200% HiDPI görsel anlık görüntüleri, VoiceOver/Narrator/Orca ekran okuyucu dumanı, Türkçe/RTL/CJK/IME testleri ve 60Hz/120Hz kare bütçesi izleri.
 
 ---
 

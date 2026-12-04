@@ -12,6 +12,9 @@ on:
 permissions:
   contents: read
 
+env:
+  NOX_VERSION: v2.2.183
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -39,7 +42,7 @@ jobs:
 
       - name: Install Nox
         run: |
-          curl -fsSL https://noxlang.com/install.sh | bash
+          curl -fsSL https://noxlang.com/install.sh | NOX_VERSION="${{ env.NOX_VERSION }}" bash
           echo "$HOME/.nox-lang/bin" >> "$GITHUB_PATH"
 
       - name: Run security unit tests
@@ -59,7 +62,7 @@ jobs:
 
       - name: Install Nox
         run: |
-          curl -fsSL https://noxlang.com/install.sh | bash
+          curl -fsSL https://noxlang.com/install.sh | NOX_VERSION="${{ env.NOX_VERSION }}" bash
           echo "$HOME/.nox-lang/bin" >> "$GITHUB_PATH"
 
       - name: Compile macOS shim & run ASan/UBSan ABI test

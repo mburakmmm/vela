@@ -1,0 +1,22 @@
+# Vela UI optional semantic HTML/CSS layout and accessible component helpers.
+
+import nox.strings
+
+def _esc_html(s: str) -> str:
+    s1: str = nox.strings.replace(s, "&", "&amp;")
+    s2: str = nox.strings.replace(s1, "<", "&lt;")
+    s3: str = nox.strings.replace(s2, ">", "&gt;")
+    return nox.strings.replace(s3, "\"", "&quot;")
+
+def render_ui_components_css() -> str:
+    return ".v-shell { display: grid; grid-template-columns: 220px 1fr; min-height: 100vh; }\n" + ".v-sidebar { background: var(--vela-surface); border-right: 1px solid var(--vela-border); padding: 16px; display: grid; align-content: start; gap: 10px; }\n" + ".v-main { display: grid; grid-template-rows: auto 1fr; min-width: 0; }\n" + ".v-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 20px; border-bottom: 1px solid var(--vela-border); background: var(--vela-surface); }\n" + ".v-content { padding: 20px; display: grid; gap: 16px; align-content: start; }\n" + ".v-card { background: var(--vela-surface); border: 1px solid var(--vela-border); border-radius: var(--vela-radius); padding: 16px; }\n" + ".v-btn { padding: 8px 14px; border-radius: 8px; border: 1px solid var(--vela-border); background: var(--vela-surface-alt); color: var(--vela-text); font: inherit; cursor: pointer; transition: opacity var(--vela-motion) ease; }\n" + ".v-btn-primary { background: var(--vela-accent); color: var(--vela-accent-fg); border-color: transparent; font-weight: 600; }\n" + ".v-viewport { position: relative; height: 380px; overflow: auto; border: 1px solid var(--vela-border); border-radius: var(--vela-radius); background: var(--vela-surface); }\n" + ".v-spacer { position: relative; width: 100%; }\n" + ".v-row { position: absolute; left: 0; right: 0; height: 34px; display: grid; grid-template-columns: 90px 1fr 120px 110px; align-items: center; padding: 0 12px; border-bottom: 1px solid var(--vela-border); font-size: 0.875rem; }\n" + ".v-toast { position: fixed; right: 16px; bottom: 16px; padding: 10px 14px; border-radius: 8px; background: var(--vela-surface); border: 1px solid var(--vela-border); }\n" + "@media (max-width: 700px) { .v-shell { grid-template-columns: 1fr; } .v-sidebar { border-right: 0; border-bottom: 1px solid var(--vela-border); } }\n"
+
+def render_toast_region(region_id: str = "vela-toast") -> str:
+    return "<output id=\"" + _esc_html(region_id) + "\" class=\"v-toast\" aria-live=\"polite\">Ready.</output>"
+
+def render_status_badge(label: str) -> str:
+    return "<span class=\"v-badge\">" + _esc_html(label) + "</span>"
+
+def render_command_palette_dialog(dialog_id: str = "vela-palette") -> str:
+    did: str = _esc_html(dialog_id)
+    return "<dialog id=\"" + did + "\" aria-label=\"Command Palette\" class=\"v-card\">\n" + "  <form method=\"dialog\">\n" + "    <label for=\"" + did + "-input\">Run command</label>\n" + "    <input id=\"" + did + "-input\" type=\"search\" placeholder=\"Type a filter or command...\" autocomplete=\"off\">\n" + "    <button type=\"submit\" class=\"v-btn\">Close</button>\n" + "  </form>\n" + "</dialog>"

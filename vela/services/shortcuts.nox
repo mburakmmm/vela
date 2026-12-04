@@ -1,0 +1,56 @@
+# Vela in-app accelerator and opt-in global hotkey registry with conflict detection.
+
+import nox.strings
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_INVALID_STATE, ERR_PERMISSION_DENIED, VelaError
+from vela.security.policy import PolicyEngine, Provenance
+
+class ShortcutRecord:
+    accelerator: str
+    command: str
+    is_global: bool
+    user_consented: bool
+
+    def __init__(self, accelerator: str, command: str, is_global: bool, user_consented: bool) -> None:
+        self.accelerator = accelerator
+        self.command = command
+        self.is_global = is_global
+        self.user_consented = user_consented
+
+class ShortcutService:
+    bindings: dict[str, ShortcutRecord]
+
+    def __init__(self) -> None:
+        self.bindings = {}
+
+    def register_in_app(self, accelerator: str, command: str) -> ShortcutRecord:
+        norm: str = nox.strings.lower(nox.strings.trim(accelerator))
+        if len(norm) == 0 or len(nox.strings.trim(command)) == 0:
+            raise VelaError(ERR_INVALID_CONFIG, "accelerator and command must not be empty")
+        if norm in self.bindings:
+            raise VelaError(ERR_INVALID_STATE, "shortcut conflict for accelerator: " + norm)
+        rec: ShortcutRecord = ShortcutRecord(norm, command, False, True)
+        self.bindings[norm] = rec
+        return rec
+
+    def register_global(self, accelerator: str, command: str, user_consented: bool, prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> ShortcutRecord:
+        policy.authorize("shortcuts.global", prov, expected_origin, expected_nav_gen)
+        if not user_consented:
+            raise VelaError(ERR_PERMISSION_DENIED, "global hotkey requires explicit user consent")
+        norm: str = nox.strings.lower(nox.strings.trim(accelerator))
+        if len(norm) == 0 or len(nox.strings.trim(command)) == 0:
+            raise VelaError(ERR_INVALID_CONFIG, "accelerator and command must not be empty")
+        if norm in self.bindings:
+            raise VelaError(ERR_INVALID_STATE, "shortcut conflict for global accelerator: " + norm)
+        rec: ShortcutRecord = ShortcutRecord(norm, command, True, True)
+        self.bindings[norm] = rec
+        return rec
+
+    def unregister(self, accelerator: str) -> bool:
+        norm: str = nox.strings.lower(nox.strings.trim(accelerator))
+        if norm in self.bindings:
+            del self.bindings[norm]
+            return True
+        return False
+
+    def count(self) -> int:
+        return len(self.bindings)

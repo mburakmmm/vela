@@ -6,8 +6,8 @@
 
 ## Current Phase Summary
 
-- **Completed in this milestone**: P0 (Feasibility / Architecture), P1 (Native Core / Secure Minimum), and P2 (Developer Platform & Typed IPC core on macOS arm64; watch-mode hot reload & competitor benchmarks deferred)
-- **Next Planned Phase**: P3 (Desktop Services and Modern UI — `dialog`, `fs/path`, `menu/tray`, `clipboard`, `notifications`, `shortcuts`, `shell/open`, Vela UI tokens/components)
+- **Completed in this milestone**: P0 (Feasibility), P1 (Native Core), P2 (Developer Platform & Typed IPC), and P3 (Desktop Services Contracts & Optional Vela UI on macOS arm64; OS native dialog/tray backends & visual HiDPI/a11y hardware checks `NOT VERIFIED`)
+- **Next Planned Phase**: P4 (Nox-First Frontend with Nyx/WASM & Production Packaging)
 - **Host Environment**: macOS 27.2.1 (`arm64-apple-darwin27.2.0`), `noxc 2.2.183`, Apple clang 21.0.0
 - **Unverified Targets (`NOT VERIFIED`)**: `windows-x64` (`WebView2`), `linux-x64` (`WebKitGTK 4.1`), `macos-x64`, `linux-arm64`, interactive visible-window GUI smoke, and signed/notarized installers.
 
@@ -95,3 +95,20 @@
   `{"prod_nox_loc":2801,"prod_native_loc":916,"prod_js_loc":144,"prod_total_loc":3861,"prod_nox_pct":"72.54%","all_nox_loc":3772,"all_exec_loc":4935,"all_nox_pct":"76.43%","test_nox_loc":762,"test_native_loc":30,"example_nox_loc":199,"example_web_loc":73,"script_nox_loc":10,"docs_and_config_lines":253}`
 - Progress: Production Nox ratio rose from `60.81%` (P1) to `72.54%` (P2).
 - `NOT VERIFIED` in P2: native `WKWebsiteDataStore` non-default profile persistence in Objective-C, file-watcher hot-reload loop, `Nox WASM` client generation (scheduled for P4), and bare-engine/Tauri startup benchmark comparison (scheduled for P5).
+
+
+## P3 Verification Evidence (2026-12-04)
+
+### 1. P3 Services & UI Test Suite (`noxc test tests/`)
+- `./build/vela_abi_test`: `vela_abi_test: PASS (ABI v1, caps=0xff)` (exit code 0).
+- `noxc test tests/`: `15 passed, 0 failed (15 total)` (exit code 0), adding:
+  - `tests/unit/services_fs_and_storage_test.nox`: PASS (scoped FS read/write_atomic/stat/list, traversal escape blocked, read-only `FsScope` denial, versioned `SettingsStore` migrations & atomic reload, `resolve_app_dir`)
+  - `tests/unit/services_desktop_test.nox`: PASS (expiring `DialogGrant`, explicit `ERR_UNSUPPORTED`, default-deny `clipboard.read` + byte cap, `TrayState` `CAP_UNSUPPORTED`, notification OS permission gate, shortcut conflict & global consent gate, `javascript:`/`file://` URL rejection, allowlisted exec + shell injection rejection)
+  - `tests/unit/vela_ui_tokens_test.nox`: PASS (`color-scheme: light dark`, `prefers-reduced-motion`, `prefers-contrast`, `:focus-visible`, ARIA live region, and `examples/hello/main.nox` tree-shaking verification)
+
+### 2. Dashboard Build & Source Ratio (`./build/vela measure-source --json`)
+- `noxc build -o build/vela-dashboard examples/dashboard/main.nox`: built `597K` binary (`build/vela-hello` remains `581K`).
+- `./build/vela check examples/dashboard/vela.json`: `vela check: OK (dev.vela.dashboard 0.5.0-dev, origin=vela://app, dev_mode=false)`
+- Source ratio:
+  `{"prod_nox_loc":3357,"prod_native_loc":916,"prod_js_loc":144,"prod_total_loc":4417,"prod_nox_pct":"76.00%","all_nox_loc":4594,"all_exec_loc":5829,"all_nox_pct":"78.81%","test_nox_loc":1002,"test_native_loc":30,"example_nox_loc":225,"example_web_loc":145,"script_nox_loc":10,"docs_and_config_lines":305}`
+- `NOT VERIFIED` in P3: native Objective-C/Win32/GTK bindings for OS file dialogs/tray/notifications, 100/150/200% HiDPI pixel snapshots, VoiceOver/Narrator/Orca screen-reader smoke, IME composition, and 60Hz/120Hz hardware frame traces.

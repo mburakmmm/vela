@@ -1,0 +1,42 @@
+# Vela capability-checked clipboard service (default-deny background read).
+
+import nox.strings
+from vela.core.errors import ERR_PAYLOAD_TOO_LARGE, ERR_UNSUPPORTED, VelaError
+from vela.security.policy import PolicyEngine, Provenance
+
+MAX_CLIPBOARD_BYTES: int = 1048576
+
+protocol ClipboardBackend:
+    def is_supported(self) -> bool:
+        pass
+
+    def read_text_raw(self) -> str:
+        pass
+
+    def write_text_raw(self, text: str) -> None:
+        pass
+
+class ClipboardService:
+    backend: ClipboardBackend
+    max_bytes: int
+
+    def __init__(self, backend: ClipboardBackend, max_bytes: int = 1048576) -> None:
+        self.backend = backend
+        self.max_bytes = max_bytes
+
+    def read_text(self, prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> str:
+        policy.authorize("clipboard.read", prov, expected_origin, expected_nav_gen)
+        if not self.backend.is_supported():
+            raise VelaError(ERR_UNSUPPORTED, "clipboard unsupported on this platform")
+        text: str = self.backend.read_text_raw()
+        if nox.strings.byte_len(text) > self.max_bytes:
+            raise VelaError(ERR_PAYLOAD_TOO_LARGE, "clipboard text exceeds max_bytes")
+        return text
+
+    def write_text(self, text: str, prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> None:
+        policy.authorize("clipboard.write", prov, expected_origin, expected_nav_gen)
+        if not self.backend.is_supported():
+            raise VelaError(ERR_UNSUPPORTED, "clipboard unsupported on this platform")
+        if nox.strings.byte_len(text) > self.max_bytes:
+            raise VelaError(ERR_PAYLOAD_TOO_LARGE, "clipboard text exceeds max_bytes")
+        self.backend.write_text_raw(text)

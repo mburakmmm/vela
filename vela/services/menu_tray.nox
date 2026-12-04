@@ -1,0 +1,76 @@
+# Vela native menu model and system tray service with explicit capability reporting.
+
+import nox.strings
+from vela.core.errors import CAP_SUPPORTED, CAP_UNSUPPORTED, CapabilityReport, ERR_INVALID_CONFIG, ERR_NOT_FOUND, ERR_UNSUPPORTED, VelaError
+
+class MenuItem:
+    id: str
+    label: str
+    accelerator: str
+    enabled: bool
+    checked: bool
+    is_separator: bool
+
+    def __init__(self, id: str, label: str, accelerator: str = "", enabled: bool = True, checked: bool = False, is_separator: bool = False) -> None:
+        if not is_separator and len(nox.strings.trim(id)) == 0:
+            raise VelaError(ERR_INVALID_CONFIG, "menu item id must not be empty")
+        self.id = id
+        self.label = label
+        self.accelerator = accelerator
+        self.enabled = enabled
+        self.checked = checked
+        self.is_separator = is_separator
+
+class MenuModel:
+    items: list[MenuItem]
+
+    def __init__(self) -> None:
+        self.items = []
+
+    def add_item(self, item: MenuItem) -> None:
+        xs: list[MenuItem] = self.items
+        xs.append(item)
+        self.items = xs
+
+    def find(self, item_id: str) -> MenuItem:
+        i: int = 0
+        while i < len(self.items):
+            if self.items[i].id == item_id:
+                return self.items[i]
+            i = i + 1
+        raise VelaError(ERR_NOT_FOUND, "unknown menu item: " + item_id)
+
+    def set_enabled(self, item_id: str, enabled: bool) -> None:
+        item: MenuItem = self.find(item_id)
+        item.enabled = enabled
+
+    def set_checked(self, item_id: str, checked: bool) -> None:
+        item: MenuItem = self.find(item_id)
+        item.checked = checked
+
+class TrayState:
+    tooltip: str
+    visible: bool
+    menu: MenuModel
+    capability: CapabilityReport
+
+    def __init__(self, supported: bool, reason: str = "") -> None:
+        self.tooltip = ""
+        self.visible = False
+        self.menu = MenuModel()
+        if supported:
+            self.capability = CapabilityReport("tray", CAP_SUPPORTED, "native status item available")
+        else:
+            why: str = reason if len(reason) > 0 else "status tray unsupported on current display server"
+            self.capability = CapabilityReport("tray", CAP_UNSUPPORTED, why)
+
+    def show(self, tooltip: str) -> None:
+        if not self.capability.is_supported():
+            raise VelaError(ERR_UNSUPPORTED, self.capability.reason)
+        self.tooltip = tooltip
+        self.visible = True
+
+    def hide(self) -> None:
+        if not self.capability.is_supported():
+            raise VelaError(ERR_UNSUPPORTED, self.capability.reason)
+        self.visible = False

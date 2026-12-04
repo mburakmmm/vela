@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Vela Dashboard</title>
+  <link rel="stylesheet" href="/vela_ui.css">
+</head>
+<body>
+  <div class="v-shell">
+    <aside class="v-sidebar" aria-label="Workspace Navigation">
+      <strong>Vela UI</strong>
+      <button id="refresh-btn" class="v-btn v-btn-primary" type="button">Sync Stats</button>
+      <button id="palette-btn" class="v-btn" type="button">Command Palette (Ctrl/Cmd+K)</button>
+      <label for="filter-input">Filter 10k rows</label>
+      <input id="filter-input" type="search" placeholder="e.g. svc-42">
+    </aside>
+    <div class="v-main">
+      <header class="v-toolbar">
+        <nav aria-label="Breadcrumb">Workspace / Telemetry / 10,000 Virtual Rows</nav>
+        <span id="summary">10,000 rows</span>
+      </header>
+      <main class="v-content">
+        <section class="v-card" aria-labelledby="table-title">
+          <h1 id="table-title">Virtualized Event Stream</h1>
+          <div id="viewport" class="v-viewport" role="table" aria-rowcount="10000" tabindex="0">
+            <div id="spacer" class="v-spacer"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+  <!--VELA_PALETTE-->
+  <!--VELA_TOAST-->
+  <script src="/vela_bridge.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

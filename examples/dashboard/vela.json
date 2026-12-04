@@ -1,0 +1,13 @@
+{
+  "app_id": "dev.vela.dashboard",
+  "version": "0.5.0-dev",
+  "dev_mode": false,
+  "asset_scheme": "vela",
+  "asset_host": "app",
+  "window": {
+    "id": "main",
+    "title": "Vela Dashboard",
+    "width": 1120,
+    "height": 740
+  }
+}

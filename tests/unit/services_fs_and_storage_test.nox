@@ -1,0 +1,97 @@
+import nox.fs
+import nox.strings
+import nox.test
+from vela.core.errors import ERR_INVALID_STATE, ERR_PATH_INVALID, ERR_PERMISSION_DENIED, VelaError
+from vela.security.policy import PolicyEngine, Provenance
+from vela.services.fs import FsScope, ScopedFsService, resolve_app_dir
+from vela.services.storage import MigrationStep, SettingsStore
+
+class MigrateV1:
+    def version(self) -> int:
+        return 1
+
+    def apply(self, data: dict[str, str]) -> dict[str, str]:
+        data["theme"] = "auto"
+        return data
+
+class MigrateV2:
+    def version(self) -> int:
+        return 2
+
+    def apply(self, data: dict[str, str]) -> dict[str, str]:
+        data["locale"] = "tr-TR"
+        return data
+
+tmp_root: str = "build/tmp_p3_fs_test"
+if not nox.fs.is_dir("build"):
+    nox.fs.create_dir("build")
+if not nox.fs.is_dir(tmp_root):
+    nox.fs.create_dir(tmp_root)
+
+origin: str = "vela://app"
+prov: Provenance = Provenance("main", 1, 1, origin, True)
+policy: PolicyEngine = PolicyEngine()
+policy.add_allow("fs.read", "main", origin)
+policy.add_allow("fs.write", "main", origin)
+policy.add_allow("fs.list", "main", origin)
+policy.add_allow("fs.stat", "main", origin)
+policy.freeze()
+
+# 1. Scoped FS read/write_atomic/stat/list
+scope: FsScope = FsScope(tmp_root, True, True, True)
+fs_svc: ScopedFsService = ScopedFsService(scope, 4096, 4096)
+fs_svc.write_text_atomic("note.txt", "Merhaba Vela P3!", prov, policy, origin, 1)
+nox.test.assert_eq_str(fs_svc.read_text("note.txt", prov, policy, origin, 1), "Merhaba Vela P3!", "scoped read/write")
+nox.test.assert_eq_int(fs_svc.stat_size("note.txt", prov, policy, origin, 1), 16, "stat size")
+entries: list[str] = fs_svc.list_dir(".", prov, policy, origin, 1)
+nox.test.assert_true(len(entries) >= 1, "list dir")
+
+# 2. Traversal escape rejected
+trav_err: bool = False
+try:
+    fs_svc.read_text("../AGENTS.md", prov, policy, origin, 1)
+except VelaError as e:
+    trav_err = e.code == ERR_PATH_INVALID
+nox.test.assert_true(trav_err, "traversal rejected by scoped fs")
+
+# 3. Read-only scope rejects write even when PolicyEngine allows fs.write
+ro_svc: ScopedFsService = ScopedFsService(FsScope(tmp_root, True, False, True))
+ro_err: bool = False
+try:
+    ro_svc.write_text_atomic("blocked.txt", "nope", prov, policy, origin, 1)
+except VelaError as e:
+    ro_err = e.code == ERR_PERMISSION_DENIED
+nox.test.assert_true(ro_err, "read-only FsScope denies write")
+
+# 4. Unauthorized origin rejected
+unauth_err: bool = False
+try:
+    fs_svc.read_text("note.txt", Provenance("main", 1, 1, "https://evil.com", True), policy, origin, 1)
+except VelaError as e:
+    unauth_err = e.code != ""
+nox.test.assert_true(unauth_err, "remote origin denied")
+
+# 5. SettingsStore versioned migrations + atomic reload
+store: SettingsStore = SettingsStore(tmp_root, "prefs.json")
+steps: list[MigrationStep] = [MigrateV1(), MigrateV2()]
+nox.test.assert_eq_int(store.migrate(steps), 2, "two migrations applied")
+nox.test.assert_eq_int(store.migrate(steps), 0, "idempotent second migration")
+store.set("font_size", "14")
+
+reloaded: SettingsStore = SettingsStore(tmp_root, "prefs.json")
+reloaded.load()
+nox.test.assert_eq_int(reloaded.schema_version, 2, "reloaded schema version")
+nox.test.assert_eq_str(reloaded.get("theme"), "auto", "migrated theme")
+nox.test.assert_eq_str(reloaded.get("locale"), "tr-TR", "migrated locale")
+nox.test.assert_eq_str(reloaded.get("font_size"), "14", "persisted setting")
+
+# 6. OS app dir resolution never uses cwd
+app_cfg_dir: str = resolve_app_dir("dev.vela.test", "config")
+nox.test.assert_true(nox.strings.ends_with(app_cfg_dir, "dev.vela.test"), "resolved app dir ends with app_id")
+
+# Cleanup
+nox.fs.remove_file(tmp_root + "/note.txt")
+nox.fs.remove_file(tmp_root + "/prefs.json")
+nox.fs.remove_dir(tmp_root)
+
+print("services_fs_and_storage_test: PASS")

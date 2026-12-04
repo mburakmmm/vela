@@ -1,0 +1,23 @@
+import nox.fs
+import nox.strings
+import nox.test
+from vela.ui.components import render_command_palette_dialog, render_toast_region, render_ui_components_css
+from vela.ui.tokens import ThemeTokens, render_tokens_css
+
+css: str = render_tokens_css(ThemeTokens()) + render_ui_components_css()
+nox.test.assert_true(nox.strings.contains(css, "color-scheme: light dark;"), "supports light/dark mode")
+nox.test.assert_true(nox.strings.contains(css, "prefers-reduced-motion: reduce"), "supports reduced motion")
+nox.test.assert_true(nox.strings.contains(css, "prefers-contrast: more"), "supports high contrast")
+nox.test.assert_true(nox.strings.contains(css, ":focus-visible"), "has keyboard focus indicator")
+
+pal: str = render_command_palette_dialog("pal")
+nox.test.assert_true(nox.strings.contains(pal, "<dialog id=\"pal\""), "semantic dialog element")
+
+toast: str = render_toast_region("t1")
+nox.test.assert_true(nox.strings.contains(toast, "aria-live=\"polite\""), "accessible live region")
+
+# Verify optional UI tree-shaking boundary: hello example does not import vela.ui
+hello_src: str = nox.fs.read_to_string("examples/hello/main.nox")
+nox.test.assert_false(nox.strings.contains(hello_src, "vela.ui"), "hello example must not import optional vela.ui")
+
+print("vela_ui_tokens_test: PASS")

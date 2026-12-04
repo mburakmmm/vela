@@ -1,0 +1,54 @@
+# Vela native notifications service with explicit user permission and click tracking.
+
+import nox.strings
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_PERMISSION_DENIED, ERR_UNSUPPORTED, VelaError
+from vela.security.policy import PolicyEngine, Provenance
+
+PERM_UNKNOWN: int = 0
+PERM_GRANTED: int = 1
+PERM_DENIED: int = 2
+
+class NotificationSpec:
+    id: str
+    title: str
+    body: str
+    silent: bool
+
+    def __init__(self, id: str, title: str, body: str, silent: bool = False) -> None:
+        if len(nox.strings.trim(id)) == 0 or len(nox.strings.trim(title)) == 0:
+            raise VelaError(ERR_INVALID_CONFIG, "notification id and title must not be empty")
+        self.id = id
+        self.title = title
+        self.body = body
+        self.silent = silent
+
+protocol NotificationBackend:
+    def is_supported(self) -> bool:
+        pass
+
+    def permission_state(self) -> int:
+        pass
+
+    def dispatch_notification(self, spec: NotificationSpec) -> None:
+        pass
+
+class NotificationService:
+    backend: NotificationBackend
+    clicked_ids: list[str]
+
+    def __init__(self, backend: NotificationBackend) -> None:
+        self.backend = backend
+        self.clicked_ids = []
+
+    def send(self, spec: NotificationSpec, prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> None:
+        policy.authorize("notifications.send", prov, expected_origin, expected_nav_gen)
+        if not self.backend.is_supported():
+            raise VelaError(ERR_UNSUPPORTED, "native notifications unsupported on this host")
+        if self.backend.permission_state() != PERM_GRANTED:
+            raise VelaError(ERR_PERMISSION_DENIED, "notification permission not granted by user")
+        self.backend.dispatch_notification(spec)
+
+    def record_click(self, notification_id: str) -> None:
+        xs: list[str] = self.clicked_ids
+        xs.append(notification_id)
+        self.clicked_ids = xs

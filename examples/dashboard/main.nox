@@ -1,0 +1,36 @@
+# Vela P3 Modern Dashboard Example (optional vela/ui, 10k virtual table, minimal read-only grant)
+
+import nox.fs
+from vela.core.app import App
+from vela.core.config import AppConfig, WindowSpec, parse_app_config_json
+from vela.ipc.dispatcher import CMD_READ, CommandContext, CommandSpec
+from vela.platform.macos.adapter import MacOSPlatformAdapter
+from vela.ui.components import render_command_palette_dialog, render_toast_region, render_ui_components_css
+from vela.ui.tokens import ThemeTokens, render_tokens_css
+
+class DashboardStatsHandler:
+    def handle(self, ctx: CommandContext) -> str:
+        return "{\"rows\":10000,\"theme\":\"auto\",\"runtime\":\"nox-aot\"}"
+
+cfg: AppConfig = parse_app_config_json(nox.fs.read_to_string("examples/dashboard/vela.json"))
+app: App = App(cfg, MacOSPlatformAdapter())
+
+# Minimal scoped read-only capability only
+app.register_command(CommandSpec("dashboard.stats", CMD_READ), DashboardStatsHandler())
+app.grant_command("dashboard.stats", "main")
+
+css_bundle: str = render_tokens_css(ThemeTokens()) + "\n" + render_ui_components_css()
+html_raw: str = nox.fs.read_to_string("examples/dashboard/assets/index.html")
+html_final: str = html_raw
+# Inject optional UI fragments built in Nox without touching business/policy logic
+html_final = html_final.replace("<!--VELA_PALETTE-->", render_command_palette_dialog())
+html_final = html_final.replace("<!--VELA_TOAST-->", render_toast_region())
+
+app.register_asset("/index.html", html_final)
+app.register_asset("/vela_ui.css", css_bundle)
+app.register_asset("/vela_bridge.js", nox.fs.read_to_string("bridge/vela_bridge.js"))
+app.register_asset("/app.js", nox.fs.read_to_string("examples/dashboard/assets/app.js"))
+
+app.start()
+app.create_window(cfg.default_window)
+app.run()

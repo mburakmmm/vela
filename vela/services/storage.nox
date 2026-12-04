@@ -1,0 +1,123 @@
+# Vela structured settings storage with versioned migrations and atomic persistence.
+
+import nox.fs
+import nox.json
+import nox.strings
+from nox.json import JsonError, JsonValue, JsonWriter
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_INVALID_STATE, ERR_PAYLOAD_TOO_LARGE, VelaError
+from vela.security.path import validate_scoped_path
+
+MAX_SETTINGS_KEYS: int = 1024
+MAX_VALUE_BYTES: int = 65536
+
+protocol MigrationStep:
+    def version(self) -> int:
+        pass
+
+    def apply(self, data: dict[str, str]) -> dict[str, str]:
+        pass
+
+class SettingsStore:
+    root_dir: str
+    relative_file: str
+    schema_version: int
+    data: dict[str, str]
+
+    def __init__(self, root_dir: str, relative_file: str = "settings.json") -> None:
+        self.root_dir = root_dir
+        self.relative_file = relative_file
+        self.schema_version = 0
+        self.data = {}
+
+    def _resolved_path(self) -> str:
+        return validate_scoped_path(self.root_dir, self.relative_file)
+
+    def load(self) -> None:
+        path: str = self._resolved_path()
+        if not nox.fs.is_file(path):
+            self.schema_version = 0
+            self.data = {}
+            return
+        raw: str = nox.fs.read_to_string(path)
+        root: JsonValue = nox.json.parse("null")
+        try:
+            root = nox.json.parse(raw)
+        except JsonError as e:
+            raise VelaError(ERR_INVALID_CONFIG, "corrupt settings JSON: " + str(e))
+        if not nox.json.is_object(root):
+            raise VelaError(ERR_INVALID_CONFIG, "settings JSON must be an object")
+
+        sv: int = 0
+        try:
+            sv = nox.json.read_int(nox.json.get(root, "schema_version"))
+            entries: JsonValue = nox.json.get(root, "entries")
+            if not nox.json.is_object(entries):
+                raise VelaError(ERR_INVALID_CONFIG, "settings entries must be an object")
+            loaded: dict[str, str] = {}
+            n: int = nox.json.object_len(entries)
+            i: int = 0
+            while i < n:
+                k: str = nox.json.object_key(entries, i)
+                v: str = nox.json.read_str(nox.json.object_value(entries, i))
+                loaded[k] = v
+                i = i + 1
+            self.schema_version = sv
+            self.data = loaded
+        except JsonError as e:
+            raise VelaError(ERR_INVALID_CONFIG, "invalid settings structure: " + str(e))
+
+    def save(self) -> None:
+        path: str = self._resolved_path()
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("schema_version")
+        w.write_int(self.schema_version)
+        w.write_key("entries")
+        w.begin_object()
+        for k in self.data:
+            w.write_key(k)
+            w.write_string(self.data[k])
+        w.end_object()
+        w.end_object()
+        nox.fs.write_string_atomic(path, w.build())
+
+    def migrate(self, steps: list[MigrationStep]) -> int:
+        applied: int = 0
+        prev_v: int = 0
+        i: int = 0
+        while i < len(steps):
+            step: MigrationStep = steps[i]
+            i = i + 1
+            v: int = step.version()
+            if v <= prev_v:
+                raise VelaError(ERR_INVALID_STATE, "migration versions must strictly increase")
+            prev_v = v
+            if v > self.schema_version:
+                self.data = step.apply(self.data)
+                self.schema_version = v
+                applied = applied + 1
+        if applied > 0:
+            self.save()
+        return applied
+
+    def get(self, key: str, default_value: str = "") -> str:
+        if key in self.data:
+            return self.data[key]
+        return default_value
+
+    def set(self, key: str, value: str) -> None:
+        if len(nox.strings.trim(key)) == 0 or len(key) > 128:
+            raise VelaError(ERR_INVALID_CONFIG, "invalid setting key length")
+        if nox.strings.byte_len(value) > MAX_VALUE_BYTES:
+            raise VelaError(ERR_PAYLOAD_TOO_LARGE, "setting value exceeds 64 KiB")
+        if not key in self.data and len(self.data) >= MAX_SETTINGS_KEYS:
+            raise VelaError(ERR_INVALID_STATE, "settings store key limit reached")
+        self.data[key] = value
+        self.save()
+
+    def remove(self, key: str) -> bool:
+        if key in self.data:
+            del self.data[key]
+            self.save()
+            return True
+        return False

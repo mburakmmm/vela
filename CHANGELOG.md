@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.2.0-dev (Unreleased — P2 Core & Typed IPC)
+## 0.4.0-dev (Unreleased — P3 Desktop Services & Vela UI)
+
+- Capability-gated P3 services in pure Nox (`vela/services/`): `fs`, `storage` (atomic JSON + versioned migrations), `shell` (URL & process allowlist), `dialog` (expiring grants), `clipboard`, `menu_tray`, `notifications`, and `shortcuts`.
+- Optional `vela/ui/` design tokens (`tokens.nox`) and semantic component builders (`components.nox`), kept isolated from minimal `hello` binaries.
+- Modern `examples/dashboard/` app with 10,000-row virtualized table, command palette, and dark/light/high-contrast adaptation.
+
+## 0.2.0-dev (P2 Core & Typed IPC)
 
 - Wire 1 chunked streaming with credit-based backpressure, chunk/total byte quotas, and navigation/close revocation (`vela/ipc/stream.nox`).
 - Cooperative `CancellationToken`, `TaskDeadline`, and `BoundedTaskExecutor` (max 512 queued tasks, shutdown draining) (`vela/tasks/executor.nox`).

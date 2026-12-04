@@ -14,6 +14,9 @@ on:
 permissions:
   contents: write
 
+env:
+  NOX_VERSION: v2.2.183
+
 jobs:
   release-gate-core:
     name: Release Gate — Core (${{ matrix.os }})
@@ -37,13 +40,14 @@ jobs:
       - name: Install Nox (Linux / macOS)
         if: runner.os != 'Windows'
         run: |
-          curl -fsSL https://noxlang.com/install.sh | bash
+          curl -fsSL https://noxlang.com/install.sh | NOX_VERSION="${{ env.NOX_VERSION }}" bash
           echo "$HOME/.nox-lang/bin" >> "$GITHUB_PATH"
 
       - name: Install Nox (Windows)
         if: runner.os == 'Windows'
         shell: powershell
         run: |
+          $env:NOX_VERSION = "${{ env.NOX_VERSION }}"
           irm https://noxlang.com/install.ps1 | iex
           echo "$env:USERPROFILE\.nox-lang\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
@@ -64,7 +68,7 @@ jobs:
 
       - name: Install Nox
         run: |
-          curl -fsSL https://noxlang.com/install.sh | bash
+          curl -fsSL https://noxlang.com/install.sh | NOX_VERSION="${{ env.NOX_VERSION }}" bash
           echo "$HOME/.nox-lang/bin" >> "$GITHUB_PATH"
 
       - name: Build & verify macOS artifacts

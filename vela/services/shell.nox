@@ -1,0 +1,108 @@
+# Vela safe external URL validator and allowlisted process launcher (no shell concatenation).
+
+import nox.strings
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_PERMISSION_DENIED, ERR_UNKNOWN_COMMAND, VelaError
+from vela.security.policy import PolicyEngine, Provenance
+
+def _has_ctrl_or_space(s: str) -> bool:
+    n: int = nox.strings.byte_len(s)
+    i: int = 0
+    while i < n:
+        b: int = nox.strings.byte_at(s, i)
+        if b <= 32 or b == 127:
+            return True
+        i = i + 1
+    return False
+
+def validate_external_url(raw_url: str) -> str:
+    trimmed: str = nox.strings.trim(raw_url)
+    if len(trimmed) == 0 or len(trimmed) > 2048:
+        raise VelaError(ERR_INVALID_CONFIG, "external URL empty or too long")
+    if _has_ctrl_or_space(trimmed):
+        raise VelaError(ERR_INVALID_CONFIG, "external URL contains control chars or whitespace")
+
+    low: str = nox.strings.lower(trimmed)
+    if nox.strings.starts_with(low, "https://"):
+        rest: str = trimmed[8:len(trimmed)]
+        if len(rest) == 0 or nox.strings.starts_with(rest, "/"):
+            raise VelaError(ERR_INVALID_CONFIG, "https URL missing host")
+        return trimmed
+    if nox.strings.starts_with(low, "http://"):
+        rest_h: str = trimmed[7:len(trimmed)]
+        if len(rest_h) == 0 or nox.strings.starts_with(rest_h, "/"):
+            raise VelaError(ERR_INVALID_CONFIG, "http URL missing host")
+        return trimmed
+    if nox.strings.starts_with(low, "mailto:"):
+        addr: str = trimmed[7:len(trimmed)]
+        if not nox.strings.contains(addr, "@") or len(addr) < 3:
+            raise VelaError(ERR_INVALID_CONFIG, "invalid mailto target")
+        return trimmed
+
+    raise VelaError(ERR_PERMISSION_DENIED, "disallowed external URL scheme")
+
+class AllowlistedProcessSpec:
+    name: str
+    executable_path: str
+    allowed_arg_prefixes: list[str]
+    max_args: int
+    timeout_ms: int
+
+    def __init__(self, name: str, executable_path: str, allowed_arg_prefixes: list[str], max_args: int = 16, timeout_ms: int = 10000) -> None:
+        if len(nox.strings.trim(name)) == 0 or len(nox.strings.trim(executable_path)) == 0:
+            raise VelaError(ERR_INVALID_CONFIG, "process spec name and executable must not be empty")
+        if max_args < 0 or max_args > 64 or timeout_ms <= 0:
+            raise VelaError(ERR_INVALID_CONFIG, "invalid process spec limits")
+        self.name = name
+        self.executable_path = executable_path
+        self.allowed_arg_prefixes = allowed_arg_prefixes
+        self.max_args = max_args
+        self.timeout_ms = timeout_ms
+
+def _has_forbidden_shell_chars(arg: str) -> bool:
+    n: int = nox.strings.byte_len(arg)
+    i: int = 0
+    while i < n:
+        b: int = nox.strings.byte_at(arg, i)
+        # Reject NUL, newline, CR, ; | & $ ` > <
+        if b == 0 or b == 10 or b == 13 or b == 59 or b == 124 or b == 38 or b == 36 or b == 96 or b == 60 or b == 62:
+            return True
+        i = i + 1
+    return False
+
+class ShellService:
+    allowlist: dict[str, AllowlistedProcessSpec]
+
+    def __init__(self) -> None:
+        self.allowlist = {}
+
+    def register_program(self, spec: AllowlistedProcessSpec) -> None:
+        self.allowlist[spec.name] = spec
+
+    def open_external_url(self, raw_url: str, prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> str:
+        policy.authorize("shell.open_url", prov, expected_origin, expected_nav_gen)
+        return validate_external_url(raw_url)
+
+    def validate_and_prepare_exec(self, name: str, args: list[str], prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> AllowlistedProcessSpec:
+        policy.authorize("shell.exec:" + name, prov, expected_origin, expected_nav_gen)
+        if not name in self.allowlist:
+            raise VelaError(ERR_UNKNOWN_COMMAND, "program not in shell allowlist: " + name)
+        spec: AllowlistedProcessSpec = self.allowlist[name]
+        if len(args) > spec.max_args:
+            raise VelaError(ERR_PERMISSION_DENIED, "argument count exceeds allowlist limit")
+
+        i: int = 0
+        while i < len(args):
+            a: str = args[i]
+            i = i + 1
+            if _has_forbidden_shell_chars(a):
+                raise VelaError(ERR_PERMISSION_DENIED, "forbidden metacharacter or NUL in argument")
+            if len(spec.allowed_arg_prefixes) > 0:
+                matched: bool = False
+                j: int = 0
+                while j < len(spec.allowed_arg_prefixes):
+                    if nox.strings.starts_with(a, spec.allowed_arg_prefixes[j]):
+                        matched = True
+                    j = j + 1
+                if not matched:
+                    raise VelaError(ERR_PERMISSION_DENIED, "argument rejected by prefix allowlist: " + a)
+        return spec

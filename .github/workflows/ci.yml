@@ -10,6 +10,9 @@ on:
 permissions:
   contents: read
 
+env:
+  NOX_VERSION: v2.2.183
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -37,13 +40,14 @@ jobs:
       - name: Install Nox (Linux / macOS)
         if: runner.os != 'Windows'
         run: |
-          curl -fsSL https://noxlang.com/install.sh | bash
+          curl -fsSL https://noxlang.com/install.sh | NOX_VERSION="${{ env.NOX_VERSION }}" bash
           echo "$HOME/.nox-lang/bin" >> "$GITHUB_PATH"
 
       - name: Install Nox (Windows)
         if: runner.os == 'Windows'
         shell: powershell
         run: |
+          $env:NOX_VERSION = "${{ env.NOX_VERSION }}"
           irm https://noxlang.com/install.ps1 | iex
           echo "$env:USERPROFILE\.nox-lang\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
@@ -70,6 +74,16 @@ jobs:
             vela/window/registry.nox \
             vela/window/profile.nox \
             vela/platform/adapter.nox \
+            vela/services/fs.nox \
+            vela/services/storage.nox \
+            vela/services/shell.nox \
+            vela/services/dialog.nox \
+            vela/services/clipboard.nox \
+            vela/services/menu_tray.nox \
+            vela/services/notifications.nox \
+            vela/services/shortcuts.nox \
+            vela/ui/tokens.nox \
+            vela/ui/components.nox \
             vela/codegen/schema.nox \
             vela/codegen/generator.nox \
             vela/cli/source_stats.nox \
@@ -114,7 +128,7 @@ jobs:
 
       - name: Install Nox
         run: |
-          curl -fsSL https://noxlang.com/install.sh | bash
+          curl -fsSL https://noxlang.com/install.sh | NOX_VERSION="${{ env.NOX_VERSION }}" bash
           echo "$HOME/.nox-lang/bin" >> "$GITHUB_PATH"
 
       - name: Verify Nox & Clang
@@ -143,6 +157,7 @@ jobs:
           noxc check examples/hello/main.nox
           noxc check examples/counter/main.nox
           noxc check examples/multiwindow/main.nox
+          noxc check examples/dashboard/main.nox
 
       - name: Run full Nox unit & contract test suite
         run: noxc test tests/
@@ -153,12 +168,14 @@ jobs:
           noxc build -o build/vela-hello examples/hello/main.nox
           noxc build -o build/vela-counter examples/counter/main.nox
           noxc build -o build/vela-multiwindow examples/multiwindow/main.nox
+          noxc build -o build/vela-dashboard examples/dashboard/main.nox
           ./build/vela doctor --json
           ./build/vela check examples/hello/vela.json
+          ./build/vela check examples/dashboard/vela.json
           ./build/vela bindings examples/multiwindow/commands.json --out-dir examples/multiwindow/generated --check
           ./build/vela measure-source --json > build/source-ratio.json
           cat build/source-ratio.json
-          ls -lh build/libvela_macos.dylib build/vela build/vela-hello build/vela-counter build/vela-multiwindow | tee build/build-sizes.txt
+          ls -lh build/libvela_macos.dylib build/vela build/vela-hello build/vela-counter build/vela-multiwindow build/vela-dashboard | tee build/build-sizes.txt
 
       - name: Upload macOS verification artifacts
         uses: actions/upload-artifact@v4

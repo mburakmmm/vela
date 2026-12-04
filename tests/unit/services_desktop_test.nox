@@ -1,0 +1,188 @@
+import nox.strings
+import nox.test
+from vela.core.errors import CAP_UNSUPPORTED, ERR_INVALID_CONFIG, ERR_INVALID_STATE, ERR_PAYLOAD_TOO_LARGE, ERR_PERMISSION_DENIED, ERR_UNSUPPORTED, VelaError
+from vela.security.policy import PolicyEngine, Provenance
+from vela.services.clipboard import ClipboardService
+from vela.services.dialog import DialogGrant, DialogService
+from vela.services.menu_tray import MenuItem, TrayState
+from vela.services.notifications import NotificationService, NotificationSpec, PERM_DENIED, PERM_GRANTED
+from vela.services.shell import AllowlistedProcessSpec, ShellService, validate_external_url
+from vela.services.shortcuts import ShortcutRecord, ShortcutService
+
+class FakeDialogBackend:
+    supported: bool
+
+    def __init__(self, supported: bool) -> None:
+        self.supported = supported
+
+    def is_supported(self) -> bool:
+        return self.supported
+
+    def open_file_dialog(self, title: str, multiple: bool) -> list[str]:
+        return ["/Users/demo/doc.txt"]
+
+    def save_file_dialog(self, title: str, default_name: str) -> str:
+        return "/Users/demo/" + default_name
+
+    def show_message(self, title: str, body: str, kind: str) -> bool:
+        return True
+
+class FakeClipboardBackend:
+    supported: bool
+    buf: str
+
+    def __init__(self, supported: bool) -> None:
+        self.supported = supported
+        self.buf = "initial"
+
+    def is_supported(self) -> bool:
+        return self.supported
+
+    def read_text_raw(self) -> str:
+        return self.buf
+
+    def write_text_raw(self, text: str) -> None:
+        self.buf = text
+
+class FakeNotifBackend:
+    supported: bool
+    perm: int
+    sent: int
+
+    def __init__(self, supported: bool, perm: int) -> None:
+        self.supported = supported
+        self.perm = perm
+        self.sent = 0
+
+    def is_supported(self) -> bool:
+        return self.supported
+
+    def permission_state(self) -> int:
+        return self.perm
+
+    def dispatch_notification(self, spec: NotificationSpec) -> None:
+        self.sent = self.sent + 1
+
+origin: str = "vela://app"
+prov: Provenance = Provenance("main", 1, 1, origin, True)
+policy: PolicyEngine = PolicyEngine()
+policy.add_allow("dialog.open", "main", origin)
+policy.add_allow("dialog.save", "main", origin)
+policy.add_allow("clipboard.write", "main", origin)
+# Notice clipboard.read is intentionally NOT granted (default deny)
+policy.add_allow("notifications.send", "main", origin)
+policy.add_allow("shortcuts.global", "main", origin)
+policy.add_allow("shell.open_url", "main", origin)
+policy.add_allow("shell.exec:git_status", "main", origin)
+policy.freeze()
+
+# 1. Dialog narrow expiring grants & explicit unsupported
+dlg: DialogService = DialogService(FakeDialogBackend(True), 1000)
+grants: list[DialogGrant] = dlg.open_files("Pick", False, 5000, prov, policy, origin, 1)
+nox.test.assert_eq_int(len(grants), 1, "one file grant")
+nox.test.assert_true(grants[0].allow_read and not grants[0].allow_write, "open grant is read-only")
+nox.test.assert_true(grants[0].is_valid(5999), "grant valid before expiry")
+nox.test.assert_false(grants[0].is_valid(6000), "grant expired")
+
+dlg_unsup: DialogService = DialogService(FakeDialogBackend(False), 1000)
+unsup_err: bool = False
+try:
+    dlg_unsup.open_files("Pick", False, 5000, prov, policy, origin, 1)
+except VelaError as e:
+    unsup_err = e.code == ERR_UNSUPPORTED
+nox.test.assert_true(unsup_err, "unsupported dialog fails explicitly")
+
+# 2. Clipboard default-deny read & bounded write
+cb: ClipboardService = ClipboardService(FakeClipboardBackend(True), 16)
+cb.write_text("hello", prov, policy, origin, 1)
+
+cb_read_denied: bool = False
+try:
+    cb.read_text(prov, policy, origin, 1)
+except VelaError as e:
+    cb_read_denied = e.code == ERR_PERMISSION_DENIED
+nox.test.assert_true(cb_read_denied, "ungranted clipboard.read denied")
+
+cb_too_big: bool = False
+try:
+    cb.write_text(nox.strings.repeat("x", 32), prov, policy, origin, 1)
+except VelaError as e:
+    cb_too_big = e.code == ERR_PAYLOAD_TOO_LARGE
+nox.test.assert_true(cb_too_big, "oversized clipboard write rejected")
+
+# 3. Tray explicit CAP_UNSUPPORTED on Wayland-like environments
+tray_unsup: TrayState = TrayState(False, "Wayland session lacks status notifier")
+nox.test.assert_eq_int(tray_unsup.capability.state, CAP_UNSUPPORTED, "tray reports unsupported")
+tray_err: bool = False
+try:
+    tray_unsup.show("Vela")
+except VelaError as e:
+    tray_err = e.code == ERR_UNSUPPORTED
+nox.test.assert_true(tray_err, "tray.show fails explicitly when unsupported")
+
+tray_ok: TrayState = TrayState(True)
+tray_ok.menu.add_item(MenuItem("quit", "Quit", "Cmd+Q"))
+tray_ok.menu.set_checked("quit", True)
+tray_ok.show("Vela Ready")
+nox.test.assert_true(tray_ok.visible, "supported tray visible")
+
+# 4. Notifications permission & dispatch
+nb: FakeNotifBackend = FakeNotifBackend(True, PERM_GRANTED)
+ns: NotificationService = NotificationService(nb)
+ns.send(NotificationSpec("n1", "Build Complete", "Ready"), prov, policy, origin, 1)
+nox.test.assert_eq_int(nb.sent, 1, "notification sent")
+
+ns_denied: NotificationService = NotificationService(FakeNotifBackend(True, PERM_DENIED))
+notif_perm_err: bool = False
+try:
+    ns_denied.send(NotificationSpec("n2", "Hi", "Body"), prov, policy, origin, 1)
+except VelaError as e:
+    notif_perm_err = e.code == ERR_PERMISSION_DENIED
+nox.test.assert_true(notif_perm_err, "OS denied notification blocked")
+
+# 5. Shortcuts conflict & global consent gate
+ss: ShortcutService = ShortcutService()
+ss.register_in_app("Cmd+K", "palette.open")
+conflict_err: bool = False
+try:
+    ss.register_in_app("cmd+k", "other.cmd")
+except VelaError as e:
+    conflict_err = e.code == ERR_INVALID_STATE
+nox.test.assert_true(conflict_err, "case-insensitive shortcut conflict rejected")
+
+consent_err: bool = False
+try:
+    ss.register_global("Cmd+Shift+V", "quick.open", False, prov, policy, origin, 1)
+except VelaError as e:
+    consent_err = e.code == ERR_PERMISSION_DENIED
+nox.test.assert_true(consent_err, "global hotkey without consent rejected")
+
+rec_g: ShortcutRecord = ss.register_global("Cmd+Shift+V", "quick.open", True, prov, policy, origin, 1)
+nox.test.assert_true(rec_g.is_global and rec_g.user_consented, "consented global hotkey registered")
+
+# 6. Shell URL allowlist & process arg allowlist
+nox.test.assert_eq_str(validate_external_url("https://noxlang.com/docs"), "https://noxlang.com/docs", "https allowed")
+bad_urls: list[str] = ["javascript:alert(1)", "file:///etc/passwd", "data:text/html,x", "https:///nohost"]
+ui: int = 0
+while ui < len(bad_urls):
+    u_rej: bool = False
+    try:
+        validate_external_url(bad_urls[ui])
+    except VelaError as e:
+        u_rej = e.code == ERR_PERMISSION_DENIED or e.code == ERR_INVALID_CONFIG
+    nox.test.assert_true(u_rej, "rejected unsafe URL: " + bad_urls[ui])
+    ui = ui + 1
+
+sh: ShellService = ShellService()
+sh.register_program(AllowlistedProcessSpec("git_status", "/usr/bin/git", ["status", "--short"]))
+spec_ok: AllowlistedProcessSpec = sh.validate_and_prepare_exec("git_status", ["status", "--short"], prov, policy, origin, 1)
+nox.test.assert_eq_str(spec_ok.executable_path, "/usr/bin/git", "allowlisted exec validated")
+
+shell_inj: bool = False
+try:
+    sh.validate_and_prepare_exec("git_status", ["status; rm -rf /"], prov, policy, origin, 1)
+except VelaError as e:
+    shell_inj = e.code == ERR_PERMISSION_DENIED
+nox.test.assert_true(shell_inj, "shell metacharacter injection blocked")
+
+print("services_desktop_test: PASS")

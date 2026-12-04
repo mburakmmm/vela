@@ -1,0 +1,105 @@
+# Vela capability-scoped filesystem and OS app directory service.
+
+import nox.fs
+import nox.os
+import nox.path
+import nox.strings
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_PERMISSION_DENIED, ERR_PLATFORM, VelaError
+from vela.security.path import validate_scoped_path
+from vela.security.policy import PolicyEngine, Provenance
+
+class FsScope:
+    root_dir: str
+    allow_read: bool
+    allow_write: bool
+    allow_list: bool
+
+    def __init__(self, root_dir: str, allow_read: bool = True, allow_write: bool = False, allow_list: bool = True) -> None:
+        if len(nox.strings.trim(root_dir)) == 0:
+            raise VelaError(ERR_INVALID_CONFIG, "FsScope root_dir must not be empty")
+        self.root_dir = root_dir
+        self.allow_read = allow_read
+        self.allow_write = allow_write
+        self.allow_list = allow_list
+
+def resolve_app_dir(app_id: str, kind: str) -> str:
+    if len(nox.strings.trim(app_id)) == 0 or nox.strings.contains(app_id, "..") or nox.strings.contains(app_id, "/"):
+        raise VelaError(ERR_INVALID_CONFIG, "invalid app_id for directory resolution")
+    if kind != "config" and kind != "data" and kind != "cache":
+        raise VelaError(ERR_INVALID_CONFIG, "unknown app dir kind: " + kind)
+
+    base: str = ""
+    try:
+        if kind == "config":
+            base = nox.os.getenv("XDG_CONFIG_HOME")
+        elif kind == "data":
+            base = nox.os.getenv("XDG_DATA_HOME")
+        else:
+            base = nox.os.getenv("XDG_CACHE_HOME")
+    except nox.os.OsError:
+        base = ""
+
+    if len(base) == 0:
+        try:
+            home: str = nox.os.getenv("HOME")
+            if kind == "config":
+                base = nox.path.join(home, ".config")
+            elif kind == "data":
+                base = nox.path.join(home, ".local/share")
+            else:
+                base = nox.path.join(home, ".cache")
+        except nox.os.OsError:
+            try:
+                base = nox.os.getenv("LOCALAPPDATA")
+            except nox.os.OsError:
+                raise VelaError(ERR_PLATFORM, "cannot resolve OS user directory without HOME or XDG_*")
+
+    return nox.path.join(base, app_id)
+
+class ScopedFsService:
+    scope: FsScope
+    max_read_bytes: int
+    max_write_bytes: int
+
+    def __init__(self, scope: FsScope, max_read_bytes: int = 1048576, max_write_bytes: int = 1048576) -> None:
+        self.scope = scope
+        self.max_read_bytes = max_read_bytes
+        self.max_write_bytes = max_write_bytes
+
+    def read_text(self, relative_path: str, prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> str:
+        policy.authorize("fs.read", prov, expected_origin, expected_nav_gen)
+        if not self.scope.allow_read:
+            raise VelaError(ERR_PERMISSION_DENIED, "read denied by FsScope")
+        target: str = validate_scoped_path(self.scope.root_dir, relative_path)
+        meta: nox.fs.FileMetadata = nox.fs.metadata(target)
+        if meta.size > self.max_read_bytes:
+            raise VelaError(ERR_PERMISSION_DENIED, "file exceeds max_read_bytes")
+        return nox.fs.read_to_string(target)
+
+    def write_text_atomic(self, relative_path: str, content: str, prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> None:
+        policy.authorize("fs.write", prov, expected_origin, expected_nav_gen)
+        if not self.scope.allow_write:
+            raise VelaError(ERR_PERMISSION_DENIED, "write denied by FsScope")
+        if nox.strings.byte_len(content) > self.max_write_bytes:
+            raise VelaError(ERR_PERMISSION_DENIED, "content exceeds max_write_bytes")
+        target: str = validate_scoped_path(self.scope.root_dir, relative_path)
+        nox.fs.write_string_atomic(target, content)
+
+    def list_dir(self, relative_path: str, prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> list[str]:
+        policy.authorize("fs.list", prov, expected_origin, expected_nav_gen)
+        if not self.scope.allow_list:
+            raise VelaError(ERR_PERMISSION_DENIED, "list denied by FsScope")
+        target: str = self.scope.root_dir
+        if len(nox.strings.trim(relative_path)) > 0 and relative_path != ".":
+            target = validate_scoped_path(self.scope.root_dir, relative_path)
+        else:
+            target = nox.path.canonicalize(self.scope.root_dir)
+        return nox.fs.read_dir(target)
+
+    def stat_size(self, relative_path: str, prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> int:
+        policy.authorize("fs.stat", prov, expected_origin, expected_nav_gen)
+        if not self.scope.allow_read:
+            raise VelaError(ERR_PERMISSION_DENIED, "stat denied by FsScope")
+        target: str = validate_scoped_path(self.scope.root_dir, relative_path)
+        meta: nox.fs.FileMetadata = nox.fs.metadata(target)
+        return meta.size
