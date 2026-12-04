@@ -1,10 +1,14 @@
+import nox.fs
+import nox.os
+import nox.path
+import nox.strings
 import nox.test
-from vela.core.errors import ERR_INVALID_CONFIG, ERR_PATH_INVALID, ERR_PAYLOAD_TOO_LARGE, ERR_PERMISSION_DENIED, ERR_UNSUPPORTED, VelaError
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_NOT_FOUND, ERR_PATH_INVALID, ERR_PAYLOAD_TOO_LARGE, ERR_PERMISSION_DENIED, ERR_UNSUPPORTED, VelaError
 from vela.security.policy import PolicyEngine, Provenance
 from vela.services.autostart_power import AutostartService, POWER_BATTERY, PowerStateMonitor
 from vela.services.deeplink import DeepLinkEvent, SingleInstanceGuard, validate_deep_link
 from vela.services.drag_drop import DragDropService, DropGrant
-from vela.services.http_sidecar import OutboundHttpPolicy, SIDECAR_RUNNING, SIDECAR_STOPPED, SidecarManager, SidecarSpec, validate_outbound_url
+from vela.services.http_sidecar import OutboundHttpPolicy, SIDECAR_CRASHED, SIDECAR_RUNNING, SIDECAR_STOPPED, SidecarManager, SidecarRunResult, SidecarSpec, resolve_and_validate_outbound_url, validate_outbound_url, verify_resolved_ips_global
 from vela.services.keychain import KeychainService, SecretMetadata
 
 class FakeKeychainBackend:
@@ -40,7 +44,31 @@ policy.add_allow("keychain.delete", "main", origin)
 policy.add_allow("drag_drop.accept", "main", origin)
 policy.add_allow("autostart.manage", "main", origin)
 policy.add_allow("sidecar.run:sqlite_worker", "main", origin)
+policy.add_allow("sidecar.run:os_ok", "main", origin)
+policy.add_allow("sidecar.run:os_fail", "main", origin)
+policy.add_allow("sidecar.run:os_missing", "main", origin)
 policy.freeze()
+
+def _resolve_exe(prog: str) -> str:
+    if nox.strings.contains(prog, "/") or nox.strings.contains(prog, "\\"):
+        return prog
+    try:
+        path_env: str = nox.os.getenv("PATH")
+        sep: str = ";" if nox.strings.contains(path_env, ";") else ":"
+        dirs: list[str] = nox.strings.split(path_env, sep)
+        i: int = 0
+        while i < len(dirs):
+            d: str = nox.strings.trim(dirs[i])
+            i = i + 1
+            if len(d) > 0:
+                cand: str = nox.path.join(d, prog)
+                if nox.fs.is_file(cand):
+                    return cand
+                if sep == ";" and nox.fs.is_file(cand + ".exe"):
+                    return cand + ".exe"
+    except nox.os.OsError:
+        return prog
+    return prog
 
 # 1. Keychain metadata-first & unsupported check
 kc: KeychainService = KeychainService(FakeKeychainBackend(True))
@@ -116,7 +144,7 @@ nox.test.assert_true(pwr.should_throttle_animations(), "battery low-power thrott
 hp: OutboundHttpPolicy = OutboundHttpPolicy(["api.example.com", "127.0.0.1", "169.254.169.254", "[::1]"], ["GET"])
 nox.test.assert_eq_str(validate_outbound_url("https://api.example.com/v1/items", "GET", hp), "https://api.example.com/v1/items", "allowlisted HTTPS host ok")
 
-ssrf_urls: list[str] = ["https://127.0.0.1/admin", "https://169.254.169.254/latest/meta-data", "https://[::1]/secret", "https://localhost/api", "https://10.0.0.5/internal", "https://172.16.1.2/internal", "http://api.example.com/plaintext", "https://evil.org/exfil"]
+ssrf_urls: list[str] = ["https://127.0.0.1/admin", "https://169.254.169.254/latest/meta-data", "https://[::1]/secret", "https://[::ffff:127.0.0.1]/secret", "https://[64:ff9b::127.0.0.1]/secret", "https://100.64.0.1/cgnat", "https://0177.0.0.1/octal", "https://localhost/api", "https://10.0.0.5/internal", "https://172.16.1.2/internal", "http://api.example.com/plaintext", "https://evil.org/exfil"]
 si: int = 0
 while si < len(ssrf_urls):
     blocked: bool = False
@@ -127,11 +155,56 @@ while si < len(ssrf_urls):
     nox.test.assert_true(blocked, "SSRF/policy blocked: " + ssrf_urls[si])
     si = si + 1
 
+# Post-DNS SSRF verification: mixed public + loopback DNS answer must be rejected
+dns_mixed_err: bool = False
+try:
+    verify_resolved_ips_global(["93.184.216.34", "127.0.0.1"], "api.example.com")
+except VelaError as e:
+    dns_mixed_err = e.code == ERR_PERMISSION_DENIED
+nox.test.assert_true(dns_mixed_err, "post-DNS SSRF blocks non-global IP in DNS answer")
+nox.test.assert_eq_str(verify_resolved_ips_global(["93.184.216.34"], "api.example.com"), "93.184.216.34", "post-DNS allows verified global IP")
+
+dns_local_err: bool = False
+try:
+    resolve_and_validate_outbound_url("https://localhost/api", "GET", hp, 500)
+except VelaError as e:
+    dns_local_err = e.code == ERR_PERMISSION_DENIED
+nox.test.assert_true(dns_local_err, "resolve_and_validate_outbound_url rejects localhost")
+
 sm: SidecarManager = SidecarManager()
 sm.register(SidecarSpec("sqlite_worker", "/usr/local/bin/worker", ["--ro"]))
 sc: SidecarSpec = sm.start_sidecar("sqlite_worker", prov, policy, origin, 1)
 nox.test.assert_eq_int(sc.state, SIDECAR_RUNNING, "sidecar started")
 sm.stop_all()
+
+# Real OS process sidecar execution tests
+noxc_bin: str = _resolve_exe("noxc")
+sm.register(SidecarSpec("os_ok", noxc_bin, ["version"]))
+res_ok: SidecarRunResult = sm.run_sidecar("os_ok", prov, policy, origin, 1, 5000)
+nox.test.assert_eq_int(res_ok.exit_code, 0, "real sidecar exits 0")
+nox.test.assert_eq_int(res_ok.state, SIDECAR_STOPPED, "completed sidecar returns to STOPPED")
+nox.test.assert_true(nox.strings.contains(res_ok.stdout + res_ok.stderr, "noxc"), "real sidecar output captured")
+
+sm.register(SidecarSpec("os_fail", noxc_bin, ["check", "/definitely_missing_vela_sidecar_file.nox"]))
+res_fail: SidecarRunResult = sm.run_sidecar("os_fail", prov, policy, origin, 1, 5000)
+nox.test.assert_true(res_fail.exit_code != 0, "failing sidecar returns non-zero exit code")
+nox.test.assert_eq_int(res_fail.state, SIDECAR_CRASHED, "failing sidecar transitions to CRASHED")
+
+sm.register(SidecarSpec("os_missing", "/definitely/missing/vela_sidecar_binary", []))
+miss_err: bool = False
+try:
+    sm.run_sidecar("os_missing", prov, policy, origin, 1, 5000)
+except VelaError as e:
+    miss_err = e.code == ERR_NOT_FOUND
+nox.test.assert_true(miss_err, "missing sidecar binary raises ERR_NOT_FOUND")
+
+sm.register(SidecarSpec("os_ungranted", noxc_bin, ["version"]))
+perm_err: bool = False
+try:
+    sm.run_sidecar("os_ungranted", prov, policy, origin, 1, 5000)
+except VelaError as e:
+    perm_err = e.code == ERR_PERMISSION_DENIED
+nox.test.assert_true(perm_err, "sidecar without capability denied")
 nox.test.assert_eq_int(sc.state, SIDECAR_STOPPED, "sidecar stopped cleanly")
 
 print("services_p4_test: PASS")

@@ -18,14 +18,15 @@
 
 Vela, [Nox](https://github.com/mburakmmm/nox-lang) programlama dili ile yazılan, AOT derlenen ve güvenlik odaklı bir masaüstü uygulama framework'üdür. Üretim uygulamalarında **gömülü Chromium olmadan**, **Node.js runtime'ı zorunlu kılmadan** ve **gizli yerel HTTP sunucusu açmadan** doğrudan işletim sisteminin yerleşik WebView motorlarını (`WKWebView`, `WebView2`, `WebKitGTK`) kullanır.
 
-> **Mevcut Aşama:** `0.1.0-dev` — **P0 (Fizibilite)** ve **P1 (Native Çekirdek / Güvenli Minimum)** fazları `macos-arm64` üzerinde doğrulanmıştır. Diğer platformlar [`docs/compatibility.md`](docs/compatibility.md) dosyasında şeffaf biçimde `NOT VERIFIED` olarak izlenir.
+> **Mevcut Aşama:** `v0.9.0` (Nox paket indeksine ön-sürüm olarak gönderildi; P6 1.0 öncesi çekirdek sertleştirme sürüyor) — `macos-arm64` üzerinde canlı GUI, async IPC, Nox WASM (`34 KiB`), 6 altyapılı vitrin (Vanilla, Nox WASM, Nyx, React 19, Vue 3, Svelte 5) ve Tauri/Wails/Electron rakip kıyası doğrulanmıştır. Linux (`WebKitGTK 4.1`) ve Windows (`WebView2`) C ABI + çekirdek CI testleri geçmektedir; canlı masaüstü pencere testleri [`docs/compatibility.md`](docs/compatibility.md) içinde `NOT VERIFIED` olarak izlenir.
 
 ## Öne Çıkan İlkeler
 
 - **Nox-First Mimari**: Yaşam döngüsü, katı konfigürasyon, capability motoru, CSP, asset doğrulama, Wire 1 IPC ve CLI mantığının %100'ü statik tipli `.nox` modüllerindedir.
 - **Sadece Yaprak Native ABI**: [`vela_platform.h`](native/include/vela_platform.h) ve [`vela_macos.m`](native/macos/vela_macos.m) yalnızca OS pencere/WebView adaptasyonu yapar; içinde izin veya iş mantığı bulunmaz.
 - **Default-Deny Güvenlik**: Başlangıçta yetki kümesi boştur; her IPC mesajında platformun doğruladığı `is_main_frame`, `origin` ve `nav_generation` denetlenir.
-- **Küçük İkili Boyutu**: `macos-arm64` üzerinde ölçülen boyutlar: `vela-hello` **562 KiB**, `vela` CLI **516 KiB**, `libvela_macos.dylib` **76 KiB**.
+- **Küçük İkili Boyutu (`v0.9.0` Apple M4)**: Minimal bundle açık `0.65 MiB`, `.tar.gz` `0.23 MiB`, canlı `WKWebView` 1 KiB IPC p50 `88–97 us` (karşılaştırma: [Apple M4 Rakip Kıyası](docs/performance/competitor-comparison-macos-arm64.md)).
+- **Tekrarlanabilir Sürüm Kapısı**: `./build/vela release-gate` ile her sürüm öncesi tüm testler, görsel 6-stack vitrin ve `AGENTS.md §15` istatistikleri doğrulanır ([`docs/release-gate.md`](docs/release-gate.md)).
 
 ## Hızlı Başlangıç (macOS arm64)
 

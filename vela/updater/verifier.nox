@@ -3,6 +3,7 @@
 
 import nox.crypto
 import nox.ed25519
+import nox.fs
 import nox.strings
 from vela.core.errors import ERR_INVALID_CONFIG, ERR_PERMISSION_DENIED, ERR_TIMEOUT, VelaError
 
@@ -87,5 +88,22 @@ class UpdateTrustStore:
 
     def verify_artifact_bytes(self, m: UpdateManifest, artifact_content: str) -> None:
         actual: str = nox.strings.lower(nox.crypto.sha256(artifact_content))
-        if actual != m.sha256_hex:
+        if not nox.crypto.constant_time_eq(actual, m.sha256_hex):
             raise VelaError(ERR_PERMISSION_DENIED, "update artifact SHA-256 mismatch")
+
+    def apply_verified_update_atomic(self, m: UpdateManifest, expected_app_id: str, expected_channel: str, expected_target: str, current_version_seq: int, now_ms: int, artifact_content: str, target_path: str) -> None:
+        self.verify_manifest(m, expected_app_id, expected_channel, expected_target, current_version_seq, now_ms)
+        self.verify_artifact_bytes(m, artifact_content)
+        if nox.fs.is_file(target_path):
+            prev: str = nox.fs.read_to_string(target_path)
+            nox.fs.write_string_atomic(target_path + ".bak", prev)
+        nox.fs.write_string_atomic(target_path, artifact_content)
+
+    def rollback_update(self, target_path: str) -> bool:
+        bak_path: str = target_path + ".bak"
+        if not nox.fs.is_file(bak_path):
+            return False
+        prev: str = nox.fs.read_to_string(bak_path)
+        nox.fs.write_string_atomic(target_path, prev)
+        nox.fs.remove_file(bak_path)
+        return True

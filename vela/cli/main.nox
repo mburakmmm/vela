@@ -12,6 +12,7 @@ from vela.bench.runner import run_wire1_ipc_benchmark
 from vela.cli.release_gate import run_release_gate
 from vela.cli.scaffold import init_existing_project, scaffold_new_project
 from vela.cli.source_stats import measure_repo_sources
+from vela.codegen.embed import write_or_check_embedded_assets
 from vela.codegen.generator import write_or_check_bindings
 from vela.core.config import AppConfig, parse_app_config_json
 from vela.core.errors import VelaError
@@ -69,6 +70,7 @@ def _print_help() -> None:
     print("  vela new <name> [--template vanilla|nox|nyx|react|vue|svelte] [--dir <path>]")
     print("  vela init [--dir <path>]")
     print("  vela bindings <schema.json> [--out-dir <dir>] [--check]")
+    print("  vela embed <assets_dir> -o <out.nox> [--bridge <path>] [--bridge-mount <url_path>] [--check]")
     print("  vela check [vela.json] [--bindings <schema.json> <out_dir>]")
     print("  vela build [--release] [--entry <file.nox>] [-o <output>]")
     print("  vela dev [--entry <file.nox>] [--watch] [--max-cycles <n>]")
@@ -204,6 +206,44 @@ def _cmd_bindings(argc: int) -> int:
         return 0
     except VelaError as ve:
         print("vela bindings: FAIL [" + ve.code + "] " + ve.detail)
+        return 1
+
+def _cmd_embed(argc: int) -> int:
+    if argc < 3:
+        print("vela embed: missing assets directory")
+        return 1
+    assets_dir: str = nox.os.arg(2)
+    out_path: str = "generated/embedded_assets.nox"
+    bridge_path: str = ""
+    bridge_mount: str = "/__vela/bridge.js"
+    check_only: bool = False
+    i: int = 3
+    while i < argc:
+        a: str = nox.os.arg(i)
+        if a == "-o" and i + 1 < argc:
+            out_path = nox.os.arg(i + 1)
+            i = i + 2
+        elif a == "--bridge" and i + 1 < argc:
+            bridge_path = nox.os.arg(i + 1)
+            i = i + 2
+        elif a == "--bridge-mount" and i + 1 < argc:
+            bridge_mount = nox.os.arg(i + 1)
+            i = i + 2
+        elif a == "--check":
+            check_only = True
+            i = i + 1
+        else:
+            print("vela embed: unknown argument: " + a)
+            return 1
+    try:
+        write_or_check_embedded_assets(assets_dir, out_path, bridge_path, check_only, bridge_mount)
+        if check_only:
+            print("vela embed: OK (no drift in " + out_path + ")")
+        else:
+            print("vela embed: generated " + out_path + " from " + assets_dir)
+        return 0
+    except VelaError as ve:
+        print("vela embed: FAIL [" + ve.code + "] " + ve.detail)
         return 1
 
 def _run_noxc(args: list[str]) -> int:
@@ -429,6 +469,9 @@ def _main_cli() -> int:
 
     if sub == "bindings":
         return _cmd_bindings(argc)
+
+    if sub == "embed":
+        return _cmd_embed(argc)
 
     if sub == "check":
         cfg_path: str = "vela.json"

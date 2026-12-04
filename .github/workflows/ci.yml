@@ -101,6 +101,7 @@ jobs:
             vela/ui/components.nox \
             vela/codegen/schema.nox \
             vela/codegen/generator.nox \
+            vela/codegen/embed.nox \
             vela/cli/source_stats.nox \
             vela/cli/scaffold.nox \
             vela/cli/release_gate.nox \
@@ -180,6 +181,7 @@ jobs:
       - name: Type-check macOS adapter & examples
         run: |
           noxc check vela/platform/macos/adapter.nox
+          noxc check vela/platform/macos/services.nox
           noxc check examples/hello/main.nox
           noxc check examples/counter/main.nox
           noxc check examples/multiwindow/main.nox

@@ -1,0 +1,186 @@
+# Real non-blocking Async IPC contract test:
+# 1. Slow async command (sleep 80ms) does not block subsequent fast sync command
+# 2. Async completion delivers Wire 1 ok reply and prunes finished TaskRecords
+# 3. CommandSpec.timeout_ms cancels expired async task and returns ERR_TIMEOUT
+# 4. Navigation generation bump cancels in-flight async task cleanly
+
+import nox.strings
+import nox.tasks
+import nox.test
+import nox.time
+from vela.core.app import App
+from vela.core.config import AppConfig, WindowSpec
+from vela.ipc.dispatcher import CMD_READ, CommandContext, CommandSpec
+from vela.platform.adapter import EVENT_IPC_MESSAGE, PlatformEvent
+from vela.window.registry import WindowRecord
+
+class AsyncFakePlatform:
+    next_handle: int
+    queue: list[PlatformEvent]
+    replies: dict[int, str]
+    reply_nav_gens: dict[int, int]
+
+    def __init__(self) -> None:
+        self.next_handle = 500
+        self.queue = []
+        self.replies = {}
+        self.reply_nav_gens = {}
+
+    def abi_version(self) -> int:
+        return 1
+
+    def probe_capabilities(self) -> int:
+        return 255
+
+    def start(self) -> None:
+        return
+
+    def shutdown(self) -> None:
+        return
+
+    def create_window(self, title: str, width: int, height: int, flags: int) -> int:
+        h: int = self.next_handle
+        self.next_handle = self.next_handle + 1
+        return h
+
+    def destroy_window(self, native_handle: int) -> None:
+        return
+
+    def set_title(self, native_handle: int, title: str) -> None:
+        return
+
+    def set_bounds(self, native_handle: int, x: int, y: int, width: int, height: int) -> None:
+        return
+
+    def load_url(self, native_handle: int, url: str) -> None:
+        return
+
+    def reply_message(self, request_id: int, expected_nav_gen: int, json_reply: str) -> None:
+        self.replies[request_id] = json_reply
+        self.reply_nav_gens[request_id] = expected_nav_gen
+
+    def reply_resource(self, request_id: int, status_code: int, mime_type: str, csp: str, body: str) -> None:
+        return
+
+    def emit_event(self, native_handle: int, expected_nav_gen: int, json_payload: str) -> None:
+        return
+
+    def pump_once(self, timeout_ms: int) -> None:
+        return
+
+    def push_event(self, ev: PlatformEvent) -> None:
+        q: list[PlatformEvent] = self.queue
+        q.append(ev)
+        self.queue = q
+
+    def poll_event(self) -> PlatformEvent | None:
+        if len(self.queue) == 0:
+            return None
+        ev: PlatformEvent = self.queue[0]
+        rest: list[PlatformEvent] = []
+        i: int = 1
+        while i < len(self.queue):
+            rest.append(self.queue[i])
+            i = i + 1
+        self.queue = rest
+        return ev
+
+async def _slow_work(delay_ms: int, tag: str) -> str:
+    elapsed: int = 0
+    while elapsed < delay_ms:
+        nox.tasks.checkpoint()
+        nox.time.sleep_ms(10)
+        elapsed = elapsed + 10
+    return "{\"slow\":" + "\"" + tag + "\"}"
+
+class SlowAsyncHandler:
+    delay_ms: int
+
+    def __init__(self, delay_ms: int) -> None:
+        self.delay_ms = delay_ms
+
+    def start(self, ctx: CommandContext) -> Task[str]:
+        return spawn _slow_work(self.delay_ms, ctx.request_id)
+
+class FastSyncHandler:
+    def handle(self, ctx: CommandContext) -> str:
+        return "{\"fast\":true}"
+
+async def _run_async_ipc_tests() -> bool:
+    fake: AsyncFakePlatform = AsyncFakePlatform()
+    win: WindowSpec = WindowSpec("main", "Async IPC Test", 640, 480)
+    cfg: AppConfig = AppConfig("dev.vela.asynctest", "0.9.1", win, True)
+    app: App = App(cfg, fake)
+
+    app.register_async_command(CommandSpec("slow.op", CMD_READ, 65536, 5000), SlowAsyncHandler(70))
+    app.register_async_command(CommandSpec("slow.timeout", CMD_READ, 65536, 30), SlowAsyncHandler(200))
+    app.register_command(CommandSpec("fast.ping", CMD_READ), FastSyncHandler())
+    app.grant_command("slow.op", "main")
+    app.grant_command("slow.timeout", "main")
+    app.grant_command("fast.ping", "main")
+
+    app.start()
+    rec: WindowRecord = app.create_window(win)
+
+    # Queue slow.op (rid=1) and immediately fast.ping (rid=2)
+    fake.push_event(PlatformEvent(EVENT_IPC_MESSAGE, rec.native_handle, 1, 1, True, "vela://app", "{\"v\":1,\"kind\":\"req\",\"id\":\"a1\",\"cmd\":\"slow.op\",\"args\":{}}"))
+    fake.push_event(PlatformEvent(EVENT_IPC_MESSAGE, rec.native_handle, 2, 1, True, "vela://app", "{\"v\":1,\"kind\":\"req\",\"id\":\"f1\",\"cmd\":\"fast.ping\",\"args\":{}}"))
+
+    t0: int = nox.time.monotonic_ns()
+    p1: Task[int] = spawn app.process_pending_events_async(16, 1000)
+    await p1
+    t_dispatch_ms: int = (nox.time.monotonic_ns() - t0) // 1000000
+
+    # Fast sync command must reply immediately while slow async is still in flight
+    nox.test.assert_true(2 in fake.replies, "fast sync replied without waiting for slow async")
+    nox.test.assert_true(nox.strings.contains(fake.replies[2], "\"fast\":true"), "fast sync payload")
+    nox.test.assert_true(not (1 in fake.replies), "slow async still running in background")
+    nox.test.assert_true(t_dispatch_ms < 50, "dispatcher turn was non-blocking (<50ms): " + str(t_dispatch_ms))
+    nox.test.assert_eq_int(len(app.in_flight_async), 1, "1 async task active")
+
+    # Wait cooperatively until slow.op finishes
+    steps: int = 0
+    while steps < 40 and not (1 in fake.replies):
+        nox.time.sleep_ms(10)
+        p_poll: Task[int] = spawn app.poll_async_completions(1010 + steps * 10)
+        await p_poll
+        steps = steps + 1
+
+    nox.test.assert_true(1 in fake.replies, "slow async completed")
+    nox.test.assert_true(nox.strings.contains(fake.replies[1], "\"slow\":\"a1\""), "slow async reply data")
+    nox.test.assert_eq_int(len(app.in_flight_async), 0, "in-flight async cleared")
+    nox.test.assert_eq_int(len(app.tasks.tasks), 0, "finished tasks pruned cleanly")
+
+    # 3. Verify CommandSpec timeout_ms cancellation
+    fake.push_event(PlatformEvent(EVENT_IPC_MESSAGE, rec.native_handle, 3, 1, True, "vela://app", "{\"v\":1,\"kind\":\"req\",\"id\":\"t1\",\"cmd\":\"slow.timeout\",\"args\":{}}"))
+    p2: Task[int] = spawn app.process_pending_events_async(16, 2000)
+    await p2
+    nox.test.assert_eq_int(len(app.in_flight_async), 1, "timeout candidate running")
+    p3: Task[int] = spawn app.poll_async_completions(2035)
+    await p3
+    nox.test.assert_true(3 in fake.replies, "timed-out async replied")
+    nox.test.assert_true(nox.strings.contains(fake.replies[3], "ERR_TIMEOUT"), "timeout error code returned: " + fake.replies[3])
+    nox.test.assert_eq_int(len(app.in_flight_async), 0, "timed-out task removed")
+
+    # 4. Verify navigation generation change cancels in-flight task cleanly
+    fake.push_event(PlatformEvent(EVENT_IPC_MESSAGE, rec.native_handle, 4, 1, True, "vela://app", "{\"v\":1,\"kind\":\"req\",\"id\":\"n1\",\"cmd\":\"slow.op\",\"args\":{}}"))
+    p4: Task[int] = spawn app.process_pending_events_async(16, 3000)
+    await p4
+    nox.test.assert_eq_int(len(app.in_flight_async), 1, "nav test task running")
+    new_ng: int = app.handle_navigation("main")
+    nox.test.assert_eq_int(new_ng, 2, "nav generation bumped to 2")
+    nox.test.assert_eq_int(len(app.in_flight_async), 0, "nav generation cancelled in-flight async task")
+    nox.test.assert_eq_int(fake.reply_nav_gens[4], 1, "cancelled reply tagged with stale nav_gen=1")
+
+    app.shutdown()
+    print("async_ipc_nonblocking_test: PASS")
+    return True
+
+# Launch async test task and cooperatively wait via M:1 scheduler
+root_task: Task[bool] = spawn _run_async_ipc_tests()
+spins: int = 0
+while spins < 400 and not root_task.is_done():
+    nox.time.sleep_ms(5)
+    spins = spins + 1
+
+nox.test.assert_true(root_task.is_done(), "async IPC contract suite finished cleanly")

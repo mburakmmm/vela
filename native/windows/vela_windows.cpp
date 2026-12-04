@@ -897,4 +897,36 @@ VELA_API int32_t vela_event_ack(uint64_t h) {
     return VELA_OK;
 }
 
+VELA_API const char *vela_clipboard_get_text(uint64_t h) {
+    if (!lookup_host(h)) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return ""; }
+    fail_err(VELA_ERR_UNSUPPORTED, "clipboard_get_text unsupported on Windows leaf shim");
+    return "";
+}
+
+VELA_API int32_t vela_clipboard_set_text(uint64_t h, const char *utf8_text) {
+    if (!lookup_host(h)) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!utf8_text) return fail_err(VELA_ERR_INVALID_ARG, "utf8_text NULL");
+    return fail_err(VELA_ERR_UNSUPPORTED, "clipboard_set_text unsupported on Windows leaf shim");
+}
+
+VELA_API const char *vela_dialog_open_file(uint64_t h, const char *title, int32_t multiple) {
+    (void)title; (void)multiple;
+    if (!lookup_host(h)) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return ""; }
+    fail_err(VELA_ERR_UNSUPPORTED, "dialog_open_file unsupported on Windows leaf shim");
+    return "";
+}
+
+VELA_API const char *vela_dialog_save_file(uint64_t h, const char *title, const char *default_name) {
+    (void)title; (void)default_name;
+    if (!lookup_host(h)) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return ""; }
+    fail_err(VELA_ERR_UNSUPPORTED, "dialog_save_file unsupported on Windows leaf shim");
+    return "";
+}
+
+VELA_API int32_t vela_dialog_message_box(uint64_t h, const char *title, const char *body, const char *kind) {
+    (void)title; (void)body; (void)kind;
+    if (!lookup_host(h)) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    return fail_err(VELA_ERR_UNSUPPORTED, "dialog_message_box unsupported on Windows leaf shim");
+}
+
 } /* extern "C" */

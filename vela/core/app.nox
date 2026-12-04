@@ -3,17 +3,37 @@
 import nox.time
 from vela.assets.provider import AssetProvider, AssetResponse
 from vela.core.config import AppConfig, WindowSpec
-from vela.core.errors import ERR_INVALID_STATE, VelaError
+from vela.core.errors import ERR_CANCELLED, ERR_INTERNAL, ERR_INVALID_STATE, ERR_TIMEOUT, VelaError
 from vela.core.lifecycle import APP_CREATED, APP_RUNNING, AppLifecycle
 from vela.events.bus import EventBus, EventDelivery
-from vela.ipc.dispatcher import CommandDispatcher, CommandHandler, CommandSpec
+from vela.ipc.dispatcher import AsyncBeginResult, AsyncCommandHandler, CommandDispatcher, CommandHandler, CommandSpec
 from vela.ipc.stream import StreamManager
 from vela.platform.adapter import EVENT_IPC_MESSAGE, EVENT_NAV_COMMITTED, EVENT_RENDERER_CRASHED, EVENT_RESOURCE_REQUEST, EVENT_WINDOW_CLOSE_REQUESTED, PlatformAdapter, PlatformEvent, WIN_FLAG_CUSTOM_CHROME, WIN_FLAG_RESIZABLE
 from vela.security.csp import build_default_csp
 from vela.security.policy import PolicyEngine, Provenance
-from vela.tasks.executor import BoundedTaskExecutor
+from vela.tasks.executor import BoundedTaskExecutor, TaskRecord
 from vela.window.profile import ProfileRegistry
 from vela.window.registry import WindowRecord, WindowRegistry
+
+class PendingAsyncReply:
+    task_id: int
+    native_request_id: int
+    req_id: str
+    window_id: str
+    webview_id: int
+    nav_gen: int
+    deadline_ms: int
+    task: Task[str]
+
+    def __init__(self, task_id: int, native_request_id: int, req_id: str, window_id: str, webview_id: int, nav_gen: int, deadline_ms: int, task: Task[str]) -> None:
+        self.task_id = task_id
+        self.native_request_id = native_request_id
+        self.req_id = req_id
+        self.window_id = window_id
+        self.webview_id = webview_id
+        self.nav_gen = nav_gen
+        self.deadline_ms = deadline_ms
+        self.task = task
 
 class App:
     config: AppConfig
@@ -27,6 +47,7 @@ class App:
     events: EventBus
     streams: StreamManager
     tasks: BoundedTaskExecutor
+    in_flight_async: list[PendingAsyncReply]
     csp_header: str
 
     def __init__(self, config: AppConfig, platform: PlatformAdapter, spa_fallback_path: str = "") -> None:
@@ -41,12 +62,18 @@ class App:
         self.events = EventBus()
         self.streams = StreamManager()
         self.tasks = BoundedTaskExecutor()
+        self.in_flight_async = []
         self.csp_header = build_default_csp(config.asset_scheme, config.asset_host, config.csp_allow_wasm, config.dev_mode)
 
     def register_command(self, spec: CommandSpec, handler: CommandHandler) -> None:
         if self.lifecycle.state != APP_CREATED:
             raise VelaError(ERR_INVALID_STATE, "commands must be registered before start")
         self.dispatcher.register(spec, handler)
+
+    def register_async_command(self, spec: CommandSpec, handler: AsyncCommandHandler) -> None:
+        if self.lifecycle.state != APP_CREATED:
+            raise VelaError(ERR_INVALID_STATE, "commands must be registered before start")
+        self.dispatcher.register_async(spec, handler)
 
     def grant_command(self, command: str, window_id: str = "*") -> None:
         if self.lifecycle.state != APP_CREATED:
@@ -97,6 +124,7 @@ class App:
         self.events.unsubscribe_window(window_id)
         self.streams.revoke_window(window_id)
         self.tasks.cancel_window_tasks(window_id, "window closed")
+        self._cancel_pending_async(window_id, -1, "window closed")
         self.dispatcher.clear_view_limits(wv_id)
         self.platform.destroy_window(nh)
 
@@ -105,7 +133,27 @@ class App:
         self.events.unsubscribe_stale_generations(window_id, ng)
         self.streams.revoke_stale_generations(window_id, ng)
         self.tasks.cancel_stale_generations(window_id, ng)
+        self._cancel_pending_async(window_id, ng, "stale navigation generation")
         return ng
+
+    def _cancel_pending_async(self, window_id: str, keep_nav_gen: int, reason: str) -> None:
+        remaining: list[PendingAsyncReply] = []
+        i: int = 0
+        while i < len(self.in_flight_async):
+            item: PendingAsyncReply = self.in_flight_async[i]
+            i = i + 1
+            drop: bool = (item.window_id == window_id) and (keep_nav_gen < 0 or item.nav_gen != keep_nav_gen)
+            if drop:
+                item.task.cancel()
+                self.tasks.cancel_task(item.task_id, reason)
+                self.dispatcher.release_async_slot(item.webview_id)
+                if keep_nav_gen >= 0 and self.windows.has_window(item.window_id):
+                    err_w: str = self.dispatcher.complete_async_error(item.webview_id, item.req_id, ERR_CANCELLED, reason, self.config.dev_mode)
+                    self.platform.reply_message(item.native_request_id, item.nav_gen, err_w)
+            else:
+                remaining.append(item)
+        self.in_flight_async = remaining
+        self.tasks.prune_finished()
 
     def handle_resource_request(self, raw_path: str) -> AssetResponse:
         return self.assets.resolve(raw_path, self.csp_header)
@@ -158,6 +206,128 @@ class App:
                 rec_c.lifecycle.mark_crashed()
         return processed
 
+    def _dispatch_ipc_event(self, ev: PlatformEvent, wid: str, now_ms: int) -> None:
+        rec: WindowRecord = self.windows.get(wid)
+        if self.dispatcher.has_async_commands():
+            prov: Provenance = Provenance(wid, rec.webview_id, ev.nav_generation, ev.origin, ev.is_main_frame)
+            beg: AsyncBeginResult = self.dispatcher.try_begin_async(ev.payload, prov, self.config.trusted_origin(), rec.nav_generation, self.policy, now_ms, self.config.dev_mode)
+            if beg.is_async:
+                if not beg.started:
+                    self.platform.reply_message(ev.request_id, rec.nav_generation, beg.error_wire)
+                    return
+                h_opt: AsyncCommandHandler | None = beg.handler
+                if h_opt is not None:
+                    ah: AsyncCommandHandler = h_opt
+                    try:
+                        trec: TaskRecord = self.tasks.submit(wid, rec.nav_generation, beg.spec.name, now_ms, beg.spec.timeout_ms)
+                        self.tasks.mark_running(trec.task_id)
+                        tsk: Task[str] = ah.start(beg.ctx)
+                        q: list[PendingAsyncReply] = self.in_flight_async
+                        q.append(PendingAsyncReply(trec.task_id, ev.request_id, beg.req_id, wid, rec.webview_id, rec.nav_generation, now_ms + beg.spec.timeout_ms, tsk))
+                        self.in_flight_async = q
+                        return
+                    except VelaError as ve:
+                        err_w: str = self.dispatcher.complete_async_error(rec.webview_id, beg.req_id, ve.code, ve.detail, self.config.dev_mode)
+                        self.platform.reply_message(ev.request_id, rec.nav_generation, err_w)
+                        return
+        reply: str = self.handle_ipc_message(wid, ev.payload, ev.origin, ev.is_main_frame, ev.nav_generation, now_ms)
+        self.platform.reply_message(ev.request_id, rec.nav_generation, reply)
+
+    async def poll_async_completions(self, now_ms: int = 0) -> int:
+        if len(self.in_flight_async) == 0:
+            return 0
+        ts: int = now_ms
+        if ts <= 0:
+            ts = nox.time.now_ms()
+        completed: int = 0
+        remaining: list[PendingAsyncReply] = []
+        i: int = 0
+        while i < len(self.in_flight_async):
+            item: PendingAsyncReply = self.in_flight_async[i]
+            i = i + 1
+            if not self.windows.has_window(item.window_id):
+                item.task.cancel()
+                self.tasks.cancel_task(item.task_id, "window closed")
+                self.dispatcher.release_async_slot(item.webview_id)
+                completed = completed + 1
+                continue
+            rec: WindowRecord = self.windows.get(item.window_id)
+            if rec.nav_generation != item.nav_gen:
+                item.task.cancel()
+                self.tasks.cancel_task(item.task_id, "stale navigation generation")
+                wire_st: str = self.dispatcher.complete_async_error(item.webview_id, item.req_id, ERR_CANCELLED, "stale navigation generation", self.config.dev_mode)
+                self.platform.reply_message(item.native_request_id, item.nav_gen, wire_st)
+                completed = completed + 1
+                continue
+            if ts >= item.deadline_ms and not item.task.is_done():
+                item.task.cancel()
+                self.tasks.sweep_expired(ts)
+                wire_to: str = self.dispatcher.complete_async_error(item.webview_id, item.req_id, ERR_TIMEOUT, "command timed out", self.config.dev_mode)
+                self.platform.reply_message(item.native_request_id, rec.nav_generation, wire_to)
+                completed = completed + 1
+                continue
+            if item.task.is_done():
+                reply_wire: str = ""
+                try:
+                    out_json: str = await item.task
+                    self.tasks.complete_task(item.task_id)
+                    reply_wire = self.dispatcher.complete_async_ok(item.webview_id, item.req_id, out_json, self.config.dev_mode)
+                except CancelledError:
+                    self.tasks.cancel_task(item.task_id, "task cancelled")
+                    reply_wire = self.dispatcher.complete_async_error(item.webview_id, item.req_id, ERR_CANCELLED, "task cancelled", self.config.dev_mode)
+                except VelaError as ve:
+                    self.tasks.cancel_task(item.task_id, ve.detail)
+                    reply_wire = self.dispatcher.complete_async_error(item.webview_id, item.req_id, ve.code, ve.detail, self.config.dev_mode)
+                except Exception as ex:
+                    self.tasks.cancel_task(item.task_id, str(ex))
+                    reply_wire = self.dispatcher.complete_async_error(item.webview_id, item.req_id, ERR_INTERNAL, str(ex), self.config.dev_mode)
+                self.platform.reply_message(item.native_request_id, rec.nav_generation, reply_wire)
+                completed = completed + 1
+            else:
+                remaining.append(item)
+        self.in_flight_async = remaining
+        if completed > 0:
+            self.tasks.prune_finished()
+        return completed
+
+    async def process_pending_events_async(self, max_events: int = 32, now_ms: int = 0) -> int:
+        ts: int = now_ms
+        if ts <= 0:
+            ts = nox.time.now_ms()
+        processed: int = 0
+        while processed < max_events:
+            ev: PlatformEvent | None = self.platform.poll_event()
+            if ev is None:
+                break
+            processed = processed + 1
+            wid: str = self.windows.window_id_for_handle(ev.native_window_handle)
+            if len(wid) == 0:
+                continue
+            if ev.kind == EVENT_RESOURCE_REQUEST:
+                resp: AssetResponse = self.handle_resource_request(ev.payload)
+                self.platform.reply_resource(ev.request_id, resp.status_code, resp.mime_type, resp.csp, resp.body)
+            elif ev.kind == EVENT_IPC_MESSAGE:
+                self._dispatch_ipc_event(ev, wid, ts)
+            elif ev.kind == EVENT_NAV_COMMITTED:
+                self.handle_navigation(wid)
+            elif ev.kind == EVENT_WINDOW_CLOSE_REQUESTED:
+                self.close_window(wid)
+            elif ev.kind == EVENT_RENDERER_CRASHED:
+                rec_c: WindowRecord = self.windows.get(wid)
+                rec_c.lifecycle.mark_crashed()
+        t_done: Task[int] = spawn self.poll_async_completions(ts)
+        await t_done
+        return processed
+
+    async def run_steps_async(self, max_steps: int, pump_timeout_ms: int = 16) -> None:
+        step: int = 0
+        while step < max_steps and self.windows.count() > 0 and self.lifecycle.is_running():
+            self.platform.pump_once(pump_timeout_ms)
+            t_proc: Task[int] = spawn self.process_pending_events_async(32, 0)
+            await t_proc
+            nox.time.sleep_ms(0)
+            step = step + 1
+
     def run_steps(self, max_steps: int, pump_timeout_ms: int = 16) -> None:
         step: int = 0
         while step < max_steps and self.windows.count() > 0 and self.lifecycle.is_running():
@@ -174,7 +344,13 @@ class App:
 
     def shutdown(self) -> None:
         self.lifecycle.begin_close()
+        i_a: int = 0
+        while i_a < len(self.in_flight_async):
+            self.in_flight_async[i_a].task.cancel()
+            i_a = i_a + 1
+        self.in_flight_async = []
         self.tasks.begin_shutdown()
+        self.tasks.prune_finished()
         ids: list[str] = self.windows.all_window_ids()
         i: int = 0
         while i < len(ids):

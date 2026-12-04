@@ -40,6 +40,15 @@ int main(void) {
     assert(vela_platform_poll_event(host) == 0);
     assert(vela_event_kind(host) == VELA_EVENT_NONE);
 
+    /* Clipboard & dialog leaf ABI validation (invalid handle / NULL arg without UI modal) */
+    assert(vela_clipboard_set_text(0, "x") == VELA_ERR_INVALID_HANDLE);
+    assert(vela_clipboard_set_text(host, NULL) == VELA_ERR_INVALID_ARG);
+    assert(strcmp(vela_clipboard_get_text(0), "") == 0);
+    assert(vela_last_error_code() == VELA_ERR_INVALID_HANDLE);
+    assert(strcmp(vela_dialog_open_file(0, "Pick", 0), "") == 0);
+    assert(strcmp(vela_dialog_save_file(0, "Save", "out.txt"), "") == 0);
+    assert(vela_dialog_message_box(0, "T", "B", "info") == VELA_ERR_INVALID_HANDLE);
+
     /* Destroy & double-destroy idempotency */
     assert(vela_platform_destroy(host) == VELA_OK);
     assert(vela_platform_destroy(host) == VELA_OK);

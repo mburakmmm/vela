@@ -18,7 +18,7 @@
 
 Vela is a security-first, ahead-of-time (AOT) compiled desktop application framework written in [Nox](https://github.com/mburakmmm/nox-lang). It pairs native Nox binaries with OS system WebViews (`WKWebView` on macOS, `WebView2` on Windows, `WebKitGTK` on Linux) — shipping **zero bundled Chromium**, **zero Node.js runtime**, and **no hidden local HTTP server** in production apps.
 
-> **Current Stage:** `0.1.0-dev` — **P0 (Feasibility)** & **P1 (Native Core / Secure Minimum)** verified on `macos-arm64`. Other Tier 1 OS targets are tracked transparently in [`docs/compatibility.md`](docs/compatibility.md).
+> **Current Stage:** `v0.9.0` (P5 prerelease published to Nox package index, pre-1.0 hardening in progress) — Live GUI, async IPC, WASM (`34 KiB`), 6-stack showcase (Vanilla, Nox WASM, Nyx, React 19, Vue 3, Svelte 5), and equal-workload competitor benchmarks verified on `macos-arm64`; Linux (`WebKitGTK 4.1`) & Windows (`WebView2`) C ABI + unit tests verified in CI. See [`docs/compatibility.md`](docs/compatibility.md).
 
 ## Why Vela?
 
@@ -28,7 +28,7 @@ Vela is a security-first, ahead-of-time (AOT) compiled desktop application frame
 | **System WebView Only** | Uses OS WebViews via a tiny versioned C ABI ([`vela_platform.h`](native/include/vela_platform.h)) with zero permission or business logic in native shims. |
 | **Default-Deny Security** | Empty capability set at boot, frozen policy on `start()`, host-verified main-frame + origin + `nav_generation` provenance, and strict Wire 1 quotas. |
 | **Zero-Server Origin** | Assets are served over custom platform origins (`vela://app/...`) via `WKURLSchemeHandler` — no `file://` disk escape, no production HTTP listener. |
-| **Tiny Native Footprint** | Measured `0.1.0-dev` macOS arm64 artifacts: `vela-hello` **562 KiB**, `vela` CLI **516 KiB**, `libvela_macos.dylib` **76 KiB** (excluding system WebKit). |
+| **Tiny Native Footprint** | Measured `0.9.0` minimal `macos-arm64` bundle: `0.65 MiB` uncompressed (`vela-hello` + `libvela_macos.dylib`), `0.23 MiB` `.tar.gz`, `88–97 us` live `WKWebView` 1 KiB IPC p50. |
 
 ## Architecture
 
@@ -109,21 +109,20 @@ noxc build -o build/vela vela/cli/main.nox
 
 | Target | WebView Backend | Build / ABI | Tests & Evidence | Status |
 |---|---|---|---|---|
-| `macos-arm64` | `WKWebView` / `AppKit` | `libvela_macos.dylib` (`76 KiB`) | ASan/UBSan C ABI + `7/7` Nox tests (incl. live `WKWebView` roundtrip) | **Verified (P0/P1)** |
-| `macos-x64` | `WKWebView` / `AppKit` | — | — | `NOT VERIFIED` |
-| `windows-x64` | `WebView2` / `Win32` | — | Core `.nox` CI planned | `NOT VERIFIED` |
-| `linux-x64` | `WebKitGTK 4.1` / `GTK3` | — | Core `.nox` CI planned | `NOT VERIFIED` |
+| `macos-arm64` | `WKWebView` / `AppKit` | `libvela_macos.dylib` (`93K`) | ASan/UBSan C ABI + `23/23` Nox tests + Release Gate + 6-stack live GUI | **Verified (P0–P5)** |
+| `macos-x64` | `WKWebView` / `AppKit` | CI `macos-latest` | Core Nox unit tests | Candidate (`NOT VERIFIED` full GUI) |
+| `windows-x64` | `WebView2` / `Win32` | `vela_windows.dll` (MSVC CI) | C ABI test + Core Nox CI passed | ABI CI PASS (live GUI `NOT VERIFIED`) |
+| `linux-x64` | `WebKitGTK 4.1` / `GTK3` | `libvela_linux.so` (GCC CI) | ASan/UBSan (`xvfb-run`) + Core Nox CI passed | ABI CI PASS (live GUI `NOT VERIFIED`) |
 | `linux-arm64` | `WebKitGTK 4.1` / `GTK3` | — | — | `NOT VERIFIED` |
 
 ## Roadmap & Documentation
 
 | Phase | Scope | Status |
 |---|---|---|
-| **P0** | Feasibility, `noxc 2.2.183` FFI/ABI probes, ADRs, `vela_platform.h`, source accounting | Done on `macos-arm64` ([`docs/status.md`](docs/status.md)) |
-| **P1** | Native core (`App`, lifecycle, config, policy, CSP, Wire 1, events, CLI, vanilla examples) | Done on `macos-arm64` ([`todo.md`](todo.md)) |
-| **P2** | Streaming IPC, typed codegen (`vela bindings`), async tasks, multi-window/profiles, `vela new/dev/build` | Next |
-| **P3** | Desktop services (`dialog`, `fs`, `menu/tray`, `clipboard`, `notifications`, `storage`) & Vela UI | Planned |
-| **P4** | Nyx UI transport + Nox `wasm32-freestanding` frontend, macOS/Windows/Linux packagers | Planned |
-| **P5–P6** | Signed updater, NNI plugin ABI, security audit, cross-framework benchmarks, 1.0 certification | Planned |
+| **P0–P1** | Feasibility, C ABI v1, `App`, policy, CSP, Wire 1, vanilla examples | Done on `macos-arm64` ([`docs/status.md`](docs/status.md)) |
+| **P2** | Streaming IPC, typed codegen (`vela bindings`), non-blocking async tasks, multi-window/profiles, `vela new/dev/build` | Core + macOS done ([`todo.md`](todo.md)) |
+| **P3–P4** | Capability services, `vela/ui/`, Nyx RPC + `wasm32`, macOS/Windows/Linux packagers, Linux & Windows leaf shims | Implemented; macOS live + Linux/Windows ABI CI pass |
+| **P5** | Ed25519 updater (atomic swap/rollback), NNI v1 plugin hash verifier, release gate, competitor benchmarks (`Tauri`/`Wails`/`Electron`) | **Published `v0.9.0`**; P0 security/async hardening active |
+| **P6** | Freeze public API/ABI, full 3-OS live GUI/installer verification, CycloneDX SBOM, `1.0.0` certification | Next |
 
 Key references: [`AGENTS.md`](AGENTS.md) · [`todo.md`](todo.md) · [`docs/status.md`](docs/status.md) · [`docs/compatibility.md`](docs/compatibility.md) · [`docs/security/threat-model.md`](docs/security/threat-model.md) · [`CONTRIBUTING.md`](CONTRIBUTING.md)

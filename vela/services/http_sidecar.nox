@@ -1,6 +1,12 @@
 # Vela scoped outbound HTTP policy (SSRF-hardened) and allowlisted sidecar manager.
 
+import nox.dns
+import nox.fs
+import nox.ip
 import nox.strings
+from nox.dns import DnsError
+from nox.ip import IpAddress, IpError
+from nox.process import Command, Output, ProcessError
 from vela.core.errors import ERR_INVALID_CONFIG, ERR_NOT_FOUND, ERR_PERMISSION_DENIED, VelaError
 from vela.security.policy import PolicyEngine, Provenance
 
@@ -42,7 +48,18 @@ def _is_private_or_loopback_host(host: str) -> bool:
         return True
     if nox.strings.starts_with(h, "fe80:") or nox.strings.starts_with(h, "fc00:") or nox.strings.starts_with(h, "fd"):
         return True
-    # RFC1918 172.16.0.0/12
+    # Use nox.ip (RFC 6890 / RFC 4291) to block IPv4-mapped IPv6, NAT64, CGNAT, etc.
+    try:
+        ip_obj: IpAddress = nox.ip.parse(h)
+        if not ip_obj.is_global():
+            return True
+        return False
+    except IpError:
+        pass
+    # Block ambiguous numeric IP tricks rejected by nox.ip (e.g. octal 0177.0.0.1, short 127.1, hex 0x7f000001)
+    if nox.strings.starts_with(h, "0x") or nox.strings.starts_with(h, "0177."):
+        return True
+    # RFC1918 172.16.0.0/12 fallback
     if nox.strings.starts_with(h, "172."):
         parts: list[str] = nox.strings.split(h, ".")
         if len(parts) >= 2:
@@ -53,6 +70,48 @@ def _is_private_or_loopback_host(host: str) -> bool:
             except ValueError:
                 return False
     return False
+
+def _extract_host_only(authority: str) -> str:
+    host_only: str = nox.strings.lower(authority)
+    if nox.strings.starts_with(host_only, "["):
+        end_b: int = nox.strings.index_of(host_only, "]")
+        if end_b > 1:
+            return host_only[1:end_b]
+    if nox.strings.contains(host_only, ":"):
+        return nox.strings.splitn(host_only, ":", 2)[0]
+    return host_only
+
+def verify_resolved_ips_global(ips: list[str], host: str) -> str:
+    if len(ips) == 0:
+        raise VelaError(ERR_PERMISSION_DENIED, "DNS resolution returned no addresses for host: " + host)
+    first_ip: str = ""
+    i: int = 0
+    while i < len(ips):
+        ip_s: str = ips[i]
+        i = i + 1
+        try:
+            addr: IpAddress = nox.ip.parse(ip_s)
+            if not addr.is_global():
+                raise VelaError(ERR_PERMISSION_DENIED, "SSRF DNS check blocked non-global IP: " + ip_s + " for host: " + host)
+            if len(first_ip) == 0:
+                first_ip = ip_s
+        except IpError as e:
+            raise VelaError(ERR_PERMISSION_DENIED, "SSRF DNS check invalid resolved IP: " + str(e))
+    return first_ip
+
+def resolve_and_validate_outbound_url(raw_url: str, method: str, policy: OutboundHttpPolicy, dns_timeout_ms: int = 3000) -> str:
+    validated: str = validate_outbound_url(raw_url, method, policy)
+    scheme_cut: int = nox.strings.index_of(validated, "://") + 3
+    rest: str = validated[scheme_cut:len(validated)]
+    authority: str = rest
+    if nox.strings.contains(authority, "/"):
+        authority = nox.strings.splitn(authority, "/", 2)[0]
+    host_only: str = _extract_host_only(authority)
+    try:
+        ips: list[str] = nox.dns.resolve(host_only, dns_timeout_ms)
+        return verify_resolved_ips_global(ips, host_only)
+    except DnsError as de:
+        raise VelaError(ERR_PERMISSION_DENIED, "outbound DNS resolution failed: " + str(de))
 
 def validate_outbound_url(raw_url: str, method: str, policy: OutboundHttpPolicy) -> str:
     trimmed: str = nox.strings.trim(raw_url)
@@ -116,6 +175,20 @@ class SidecarSpec:
         self.args = args
         self.state = SIDECAR_STOPPED
 
+class SidecarRunResult:
+    name: str
+    exit_code: int
+    stdout: str
+    stderr: str
+    state: int
+
+    def __init__(self, name: str, exit_code: int, stdout: str, stderr: str, state: int) -> None:
+        self.name = name
+        self.exit_code = exit_code
+        self.stdout = stdout
+        self.stderr = stderr
+        self.state = state
+
 class SidecarManager:
     specs: dict[str, SidecarSpec]
 
@@ -132,6 +205,30 @@ class SidecarManager:
         spec: SidecarSpec = self.specs[name]
         spec.state = SIDECAR_RUNNING
         return spec
+
+    def run_sidecar(self, name: str, prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int, timeout_ms: int = 30000) -> SidecarRunResult:
+        policy.authorize("sidecar.run:" + name, prov, expected_origin, expected_nav_gen)
+        if not name in self.specs:
+            raise VelaError(ERR_NOT_FOUND, "unknown sidecar: " + name)
+        if timeout_ms <= 0:
+            raise VelaError(ERR_INVALID_CONFIG, "sidecar timeout_ms must be positive")
+        spec: SidecarSpec = self.specs[name]
+        if not nox.fs.is_file(spec.executable_path):
+            raise VelaError(ERR_NOT_FOUND, "sidecar executable not found: " + spec.executable_path)
+        spec.state = SIDECAR_RUNNING
+        try:
+            cmd: Command = Command(spec.executable_path)
+            cmd.arg_list(spec.args)
+            cmd.set_timeout(timeout_ms)
+            out: Output = cmd.run()
+            if out.success():
+                spec.state = SIDECAR_STOPPED
+            else:
+                spec.state = SIDECAR_CRASHED
+            return SidecarRunResult(name, out.status, out.stdout, out.stderr, spec.state)
+        except ProcessError as pe:
+            spec.state = SIDECAR_CRASHED
+            return SidecarRunResult(name, -1, "", str(pe), spec.state)
 
     def stop_sidecar(self, name: str) -> None:
         if name in self.specs:

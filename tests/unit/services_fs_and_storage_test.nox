@@ -1,6 +1,8 @@
 import nox.fs
+import nox.process
 import nox.strings
 import nox.test
+from nox.process import Command, ProcessError
 from vela.core.errors import ERR_INVALID_STATE, ERR_PATH_INVALID, ERR_PERMISSION_DENIED, VelaError
 from vela.security.policy import PolicyEngine, Provenance
 from vela.services.fs import FsScope, ScopedFsService, resolve_app_dir
@@ -88,6 +90,36 @@ nox.test.assert_eq_str(reloaded.get("font_size"), "14", "persisted setting")
 # 6. OS app dir resolution never uses cwd
 app_cfg_dir: str = resolve_app_dir("dev.vela.test", "config")
 nox.test.assert_true(nox.strings.ends_with(app_cfg_dir, "dev.vela.test"), "resolved app dir ends with app_id")
+
+# 7. Real OS symlink escape defense (on Unix where ln -s succeeds)
+outside_file: str = "/tmp/vela_symlink_secret_test.txt"
+link_path: str = tmp_root + "/escape_link.txt"
+nox.fs.write_string(outside_file, "top-secret-outside")
+sym_ok: bool = False
+try:
+    if nox.fs.is_file(link_path):
+        nox.fs.remove_file(link_path)
+    if Command("ln").arg("-s").arg(outside_file).arg(link_path).run().success():
+        sym_ok = True
+except ProcessError:
+    sym_ok = False
+
+if sym_ok:
+    sym_read_blocked: bool = False
+    try:
+        fs_svc.read_text("escape_link.txt", prov, policy, origin, 1)
+    except VelaError as e:
+        sym_read_blocked = e.code == ERR_PATH_INVALID
+    nox.test.assert_true(sym_read_blocked, "symlink escaping FsScope root denied on read")
+
+    sym_write_blocked: bool = False
+    try:
+        fs_svc.write_text_atomic("escape_link.txt", "overwrite", prov, policy, origin, 1)
+    except VelaError as e:
+        sym_write_blocked = e.code == ERR_PATH_INVALID
+    nox.test.assert_true(sym_write_blocked, "symlink escaping FsScope root denied on write")
+    nox.fs.remove_file(link_path)
+nox.fs.remove_file(outside_file)
 
 # Cleanup
 nox.fs.remove_file(tmp_root + "/note.txt")

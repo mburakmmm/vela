@@ -58,6 +58,7 @@ typedef struct {
     VelaQueuedEvent queue[VELA_EVENT_QUEUE_CAP];
     uint32_t q_head, q_tail, q_count;
     VelaQueuedEvent current_event;
+    char *service_str;
 } VelaHostState;
 
 static VelaHostState *g_host = NULL;
@@ -296,6 +297,8 @@ int32_t vela_platform_destroy(uint64_t h) {
     for (uint32_t i = 0; i < VELA_MAX_WINDOWS; i++) destroy_slot_locked(host, &host->windows[i]);
     while (host->q_count > 0) { free_ev(&host->queue[host->q_head]); host->q_head = (host->q_head + 1u) % VELA_EVENT_QUEUE_CAP; host->q_count--; }
     if (host->has_current) { free_ev(&host->current_event); host->has_current = 0; }
+    free(host->service_str);
+    host->service_str = NULL;
     pthread_mutex_unlock(&host->lock);
     return fail_err(VELA_OK, "");
 }
@@ -553,4 +556,100 @@ int32_t vela_event_ack(uint64_t h) {
     if (s->has_current) { free_ev(&s->current_event); s->has_current = 0; }
     pthread_mutex_unlock(&s->lock);
     return VELA_OK;
+}
+
+static const char *set_service_str(VelaHostState *host, const char *s) {
+    pthread_mutex_lock(&host->lock);
+    free(host->service_str);
+    host->service_str = strdup(s ? s : "");
+    const char *res = host->service_str ? host->service_str : "";
+    pthread_mutex_unlock(&host->lock);
+    return res;
+}
+
+const char *vela_clipboard_get_text(uint64_t h) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return ""; }
+    if (![NSThread isMainThread]) { fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required"); return ""; }
+    @autoreleasepool {
+        NSString *s = [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
+        fail_err(VELA_OK, "");
+        return set_service_str(host, s ? s.UTF8String : "");
+    }
+}
+
+int32_t vela_clipboard_set_text(uint64_t h, const char *utf8_text) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!utf8_text) return fail_err(VELA_ERR_INVALID_ARG, "utf8_text NULL");
+    if (![NSThread isMainThread]) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    @autoreleasepool {
+        NSString *ns = [NSString stringWithUTF8String:utf8_text];
+        if (!ns) return fail_err(VELA_ERR_INVALID_ARG, "invalid UTF-8");
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        [pb clearContents];
+        BOOL ok = [pb setString:ns forType:NSPasteboardTypeString];
+        if (!ok) return fail_err(VELA_ERR_PLATFORM, "NSPasteboard setString failed");
+    }
+    return fail_err(VELA_OK, "");
+}
+
+const char *vela_dialog_open_file(uint64_t h, const char *title, int32_t multiple) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return ""; }
+    if (![NSThread isMainThread]) { fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required"); return ""; }
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        NSOpenPanel *panel = [NSOpenPanel openPanel];
+        panel.canChooseFiles = YES;
+        panel.canChooseDirectories = NO;
+        panel.allowsMultipleSelection = (multiple != 0);
+        if (title && title[0]) panel.title = [NSString stringWithUTF8String:title];
+        if ([panel runModal] != NSModalResponseOK) {
+            fail_err(VELA_OK, "");
+            return set_service_str(host, "");
+        }
+        NSMutableArray<NSString *> *paths = [NSMutableArray array];
+        for (NSURL *u in panel.URLs) {
+            if (u.path) [paths addObject:u.path];
+        }
+        fail_err(VELA_OK, "");
+        return set_service_str(host, [[paths componentsJoinedByString:@"\n"] UTF8String]);
+    }
+}
+
+const char *vela_dialog_save_file(uint64_t h, const char *title, const char *default_name) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return ""; }
+    if (![NSThread isMainThread]) { fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required"); return ""; }
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        NSSavePanel *panel = [NSSavePanel savePanel];
+        if (title && title[0]) panel.title = [NSString stringWithUTF8String:title];
+        if (default_name && default_name[0]) panel.nameFieldStringValue = [NSString stringWithUTF8String:default_name];
+        if ([panel runModal] != NSModalResponseOK || !panel.URL || !panel.URL.path) {
+            fail_err(VELA_OK, "");
+            return set_service_str(host, "");
+        }
+        fail_err(VELA_OK, "");
+        return set_service_str(host, panel.URL.path.UTF8String);
+    }
+}
+
+int32_t vela_dialog_message_box(uint64_t h, const char *title, const char *body, const char *kind) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (![NSThread isMainThread]) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        NSAlert *alert = [[NSAlert alloc] init];
+        if (kind && strcmp(kind, "warning") == 0) alert.alertStyle = NSAlertStyleWarning;
+        else if (kind && (strcmp(kind, "error") == 0 || strcmp(kind, "critical") == 0)) alert.alertStyle = NSAlertStyleCritical;
+        else alert.alertStyle = NSAlertStyleInformational;
+        alert.messageText = [NSString stringWithUTF8String:(title ? title : "Vela")];
+        alert.informativeText = [NSString stringWithUTF8String:(body ? body : "")];
+        [alert addButtonWithTitle:@"OK"];
+        [alert runModal];
+    }
+    return fail_err(VELA_OK, "");
 }

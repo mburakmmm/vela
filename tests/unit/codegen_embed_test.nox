@@ -1,0 +1,97 @@
+import nox.crypto
+import nox.fs
+import nox.os
+import nox.path
+import nox.process
+import nox.strings
+import nox.test
+from nox.process import Command, Output, ProcessError
+from vela.codegen.embed import generate_embedded_assets_source, write_or_check_embedded_assets
+from vela.core.errors import ERR_INVALID_CONFIG, VelaError
+
+def _resolve_exe(prog: str) -> str:
+    if nox.strings.contains(prog, "/") or nox.strings.contains(prog, "\\"):
+        return prog
+    try:
+        path_env: str = nox.os.getenv("PATH")
+        sep: str = ";" if nox.strings.contains(path_env, ";") else ":"
+        dirs: list[str] = nox.strings.split(path_env, sep)
+        i: int = 0
+        while i < len(dirs):
+            d: str = nox.strings.trim(dirs[i])
+            i = i + 1
+            if len(d) > 0:
+                cand: str = nox.path.join(d, prog)
+                if nox.fs.is_file(cand):
+                    return cand
+                if sep == ";" and nox.fs.is_file(cand + ".exe"):
+                    return cand + ".exe"
+    except nox.os.OsError:
+        return prog
+    return prog
+
+def _cleanup_tree(dir_path: str) -> None:
+    if not nox.fs.is_dir(dir_path):
+        return
+    entries: list[str] = nox.fs.read_dir(dir_path)
+    i: int = 0
+    while i < len(entries):
+        name: str = entries[i]
+        i = i + 1
+        if name == "." or name == "..":
+            continue
+        p: str = nox.path.join(dir_path, name)
+        if nox.fs.is_dir(p):
+            _cleanup_tree(p)
+        elif nox.fs.is_file(p):
+            nox.fs.remove_file(p)
+    nox.fs.remove_dir(dir_path)
+
+tmp_root: str = "build/test_embed_assets"
+_cleanup_tree(tmp_root)
+nox.fs.create_dir(tmp_root)
+nox.fs.create_dir(nox.path.join(tmp_root, "assets"))
+nox.fs.create_dir(nox.path.join(tmp_root, "assets/styles"))
+
+nox.fs.write_string_atomic(nox.path.join(tmp_root, "assets/index.html"), "<!doctype html>\n<html><title>Vela \"Embed\"</title></html>\n")
+nox.fs.write_string_atomic(nox.path.join(tmp_root, "assets/app.js"), "console.log(\"line1\\nline2\\t'ok'\");\n")
+nox.fs.write_string_atomic(nox.path.join(tmp_root, "assets/styles/main.css"), "body { color: #111; }\n")
+
+out_nox: str = nox.path.join(tmp_root, "embedded_assets.nox")
+bridge: str = "bridge/vela_bridge.js"
+
+# 1. Deterministic generation across consecutive calls
+src1: str = generate_embedded_assets_source(nox.path.join(tmp_root, "assets"), bridge)
+src2: str = generate_embedded_assets_source(nox.path.join(tmp_root, "assets"), bridge)
+nox.test.assert_eq_str(nox.crypto.sha256(src1), nox.crypto.sha256(src2), "embed source generation is deterministic")
+nox.test.assert_true(nox.strings.contains(src1, "EMBEDDED_ASSET_COUNT: int = 4"), "4 embedded assets (3 files + bridge)")
+nox.test.assert_true(nox.strings.contains(src1, "\"/__vela/bridge.js\""), "bridge mounted at /__vela/bridge.js")
+nox.test.assert_true(nox.strings.contains(src1, "\"/styles/main.css\""), "nested asset path preserved")
+nox.test.assert_true(nox.strings.contains(src1, "def register_embedded_assets(provider: AssetProvider) -> None:"), "AssetProvider helper emitted")
+nox.test.assert_true(nox.strings.contains(src1, "def register_embedded_app_assets(app: App) -> None:"), "App helper emitted")
+
+# 2. Write & pass drift check
+nox.test.assert_true(write_or_check_embedded_assets(nox.path.join(tmp_root, "assets"), out_nox, bridge, False), "write succeeds")
+nox.test.assert_true(write_or_check_embedded_assets(nox.path.join(tmp_root, "assets"), out_nox, bridge, True), "check_only passes when unchanged")
+
+# 3. Verify generated .nox module type-checks cleanly under noxc check
+noxc_bin: str = _resolve_exe("noxc")
+chk_cmd: Command = Command(noxc_bin)
+chk_cmd.arg_list(["check", out_nox])
+chk_out: Output = chk_cmd.run()
+nox.test.assert_true(chk_out.success(), "generated embedded_assets.nox passes noxc check: " + chk_out.stderr)
+
+# 4. Tamper output -> check_only must raise ERR_INVALID_CONFIG
+nox.fs.write_string_atomic(out_nox, src1 + "\n# tampered\n")
+drift_err: bool = False
+try:
+    write_or_check_embedded_assets(nox.path.join(tmp_root, "assets"), out_nox, bridge, True)
+except VelaError as ve:
+    drift_err = ve.code == ERR_INVALID_CONFIG
+nox.test.assert_true(drift_err, "check_only raises ERR_INVALID_CONFIG on drifted output")
+
+# 5. Also verify embedding works in examples/hello/assets without bridge collisions when mounted at /vela_bridge.js
+hello_src: str = generate_embedded_assets_source("examples/hello/assets", bridge, "/vela_bridge.js")
+nox.test.assert_true(nox.strings.contains(hello_src, "\"/vela_bridge.js\""), "custom bridge_mount supported for examples/hello")
+
+_cleanup_tree(tmp_root)

@@ -1,8 +1,10 @@
 # Vela optional NNI v1 plugin ABI verifier and explicit capability consent manager.
 # NOTE (AGENTS.md §10.2): Native plugin consent is authorization/integrity, NOT OS process sandboxing.
 
+import nox.crypto
+import nox.fs
 import nox.strings
-from vela.core.errors import ERR_INVALID_CONFIG, ERR_PERMISSION_DENIED, VelaError
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_NOT_FOUND, ERR_PERMISSION_DENIED, VelaError
 from vela.security.policy import PolicyEngine
 from vela.updater.verifier import UpdateTrustStore
 
@@ -66,6 +68,19 @@ class PluginManager:
                 raise VelaError(ERR_PERMISSION_DENIED, "plugin cannot register ungranted IPC command: " + cmd)
 
         self.loaded[manifest.plugin_id] = manifest
+
+    def verify_library_file_hash(self, library_path: str, expected_sha256: str) -> None:
+        if not nox.fs.is_file(library_path):
+            raise VelaError(ERR_NOT_FOUND, "plugin library file not found: " + library_path)
+        raw: str = nox.fs.read_to_string(library_path)
+        actual: str = nox.strings.lower(nox.crypto.sha256(raw))
+        expected: str = nox.strings.lower(nox.strings.trim(expected_sha256))
+        if not nox.crypto.constant_time_eq(actual, expected):
+            raise VelaError(ERR_PERMISSION_DENIED, "plugin native library SHA-256 mismatch")
+
+    def register_and_verify_with_file(self, manifest: PluginManifest, library_path: str, trust_store: UpdateTrustStore, expected_target: str, consented_caps: dict[str, bool], policy: PolicyEngine, window_id: str, expected_origin: str) -> None:
+        self.verify_library_file_hash(library_path, manifest.library_sha256)
+        self.register_and_verify(manifest, trust_store, expected_target, consented_caps, policy, window_id, expected_origin)
 
     def count(self) -> int:
         return len(self.loaded)

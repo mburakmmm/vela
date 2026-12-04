@@ -20,6 +20,7 @@ ERR_STREAM_QUOTA: str = "ERR_STREAM_QUOTA"
 ERR_STREAM_CANCELLED: str = "ERR_STREAM_CANCELLED"
 ERR_QUEUE_FULL: str = "ERR_QUEUE_FULL"
 ERR_TIMEOUT: str = "ERR_TIMEOUT"
+ERR_CANCELLED: str = "ERR_CANCELLED"
 ERR_DRIFT_DETECTED: str = "ERR_DRIFT_DETECTED"
 
 CAP_SUPPORTED: int = 0
@@ -74,6 +75,8 @@ def make_public_error_message(code: str, detail: str, dev_mode: bool) -> str:
         return "task queue full"
     if code == ERR_TIMEOUT:
         return "operation timed out"
+    if code == ERR_CANCELLED:
+        return "operation cancelled"
     if code == ERR_DRIFT_DETECTED:
         return "generated bindings out of date"
     return "internal error"

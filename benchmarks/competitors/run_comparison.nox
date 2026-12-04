@@ -114,6 +114,56 @@ def _jint(raw: str, key: str) -> int:
         return 0
     return 0
 
+def _shuffled_order(seed_in: int) -> list[int]:
+    arr: list[int] = [0, 1, 2, 3]
+    seed: int = seed_in
+    if seed < 0:
+        seed = 0 - seed
+    i: int = 3
+    while i > 0:
+        seed = (seed * 1103515245 + 12345) % 2147483647
+        j: int = seed % (i + 1)
+        tmp: int = arr[i]
+        arr[i] = arr[j]
+        arr[j] = tmp
+        i = i - 1
+    return arr
+
+def _webkit_xpc_rss_kib() -> int:
+    s: str = _run_line("/bin/sh", ["-c", "ps -eo rss=,comm= | grep -E 'WebKit\\.(WebContent|Networking|GPU)' | awk '{s+=$1} END {print s+0}'"])
+    if len(s) == 0:
+        return 0
+    try:
+        return int(s)
+    except ValueError:
+        return 0
+
+cold_runs: int = 10
+bench_rounds: int = 3
+ai: int = 1
+argc_n: int = nox.os.arg_count()
+while ai < argc_n:
+    arg_s: str = nox.os.arg(ai)
+    if arg_s == "--cold-runs" and ai + 1 < argc_n:
+        try:
+            cold_runs = int(nox.os.arg(ai + 1))
+        except ValueError:
+            cold_runs = 10
+        ai = ai + 2
+    elif arg_s == "--bench-rounds" and ai + 1 < argc_n:
+        try:
+            bench_rounds = int(nox.os.arg(ai + 1))
+        except ValueError:
+            bench_rounds = 3
+        ai = ai + 2
+    else:
+        ai = ai + 1
+
+if cold_runs < 1:
+    cold_runs = 1
+if bench_rounds < 1:
+    bench_rounds = 1
+
 base: str = "build/bench_competitors"
 electron_app: str = base + "/electron_node/node_modules/electron/dist/Electron.app"
 electron_bin: str = electron_app + "/Contents/MacOS/Electron"
@@ -147,41 +197,49 @@ wails_comp: int = _file_bytes(base + "/wails.tar.gz")
 elec_uncomp: int = _dir_bytes(electron_app) + _dir_bytes(electron_pkg)
 elec_comp: int = _file_bytes(base + "/electron.tar.gz")
 
-# Launch cold benchmarks (5 interleaved runs per framework)
+# Launch cold benchmarks (interleaved with randomized framework order per round)
 cold_vela: list[int] = []
 cold_tauri: list[int] = []
 cold_wails: list[int] = []
 cold_elec: list[int] = []
 
-print("Running 5 interleaved cold-start rounds across Vela, Tauri v2, Wails v2, Electron 35...")
+webkit_xpc_baseline_kib: int = _webkit_xpc_rss_kib()
+
+print("Running " + str(cold_runs) + " randomized interleaved cold-start rounds across Vela, Tauri v2, Wails v2, Electron 35...")
 ri: int = 0
-while ri < 5:
-    t0: int = nox.time.monotonic_ns()
-    o_v: Output = _run(vela_bin, ["--mode=cold"])
-    t1: int = nox.time.monotonic_ns()
-    if o_v.success():
-        cold_vela.append((t1 - t0) // 1000000)
-
-    t2: int = nox.time.monotonic_ns()
-    o_t: Output = _run(tauri_bin, ["--mode=cold"])
-    t3: int = nox.time.monotonic_ns()
-    if o_t.success():
-        cold_tauri.append((t3 - t2) // 1000000)
-
-    t4: int = nox.time.monotonic_ns()
-    o_w: Output = _run(wails_bin, ["--mode=cold"])
-    t5: int = nox.time.monotonic_ns()
-    if o_w.success():
-        cold_wails.append((t5 - t4) // 1000000)
-
-    t6: int = nox.time.monotonic_ns()
-    o_e: Output = _run(electron_bin, [electron_pkg, "--mode=cold"])
-    t7: int = nox.time.monotonic_ns()
-    if o_e.success():
-        cold_elec.append((t7 - t6) // 1000000)
+while ri < cold_runs:
+    order_c: list[int] = _shuffled_order(7919 + ri * 104729)
+    oi: int = 0
+    while oi < len(order_c):
+        fw: int = order_c[oi]
+        oi = oi + 1
+        if fw == 0:
+            t0: int = nox.time.monotonic_ns()
+            o_v: Output = _run(vela_bin, ["--mode=cold"])
+            t1: int = nox.time.monotonic_ns()
+            if o_v.success():
+                cold_vela.append((t1 - t0) // 1000000)
+        elif fw == 1:
+            t2: int = nox.time.monotonic_ns()
+            o_t: Output = _run(tauri_bin, ["--mode=cold"])
+            t3: int = nox.time.monotonic_ns()
+            if o_t.success():
+                cold_tauri.append((t3 - t2) // 1000000)
+        elif fw == 2:
+            t4: int = nox.time.monotonic_ns()
+            o_w: Output = _run(wails_bin, ["--mode=cold"])
+            t5: int = nox.time.monotonic_ns()
+            if o_w.success():
+                cold_wails.append((t5 - t4) // 1000000)
+        else:
+            t6: int = nox.time.monotonic_ns()
+            o_e: Output = _run(electron_bin, [electron_pkg, "--mode=cold"])
+            t7: int = nox.time.monotonic_ns()
+            if o_e.success():
+                cold_elec.append((t7 - t6) // 1000000)
     ri = ri + 1
 
-# Run 3 interleaved IPC + memory rounds (--mode=bench)
+# Run randomized interleaved IPC + memory rounds (--mode=bench)
 v_p50: list[int] = []
 v_p95: list[int] = []
 v_p99: list[int] = []
@@ -214,54 +272,66 @@ e_hrss: list[int] = []
 e_trss: list[int] = []
 e_ch: list[int] = []
 
-print("Running 3 interleaved IPC + process-tree memory rounds...")
+webkit_xpc_peak_kib: int = webkit_xpc_baseline_kib
+
+print("Running " + str(bench_rounds) + " randomized interleaved IPC + process-tree memory rounds...")
 bi: int = 0
-while bi < 3:
-    ov: Output = _run(vela_bin, ["--mode=bench"])
-    jv: str = _last_json(ov.stdout)
-    if ov.success() and len(jv) > 2:
-        v_p50.append(_jint(jv, "ipc_1k_p50_us"))
-        v_p95.append(_jint(jv, "ipc_1k_p95_us"))
-        v_p99.append(_jint(jv, "ipc_1k_p99_us"))
-        v_rps.append(_jint(jv, "ipc_1k_rps"))
-        v_hrss.append(_jint(jv, "host_rss_kib"))
-        v_trss.append(_jint(jv, "tree_rss_kib"))
-        v_ch.append(_jint(jv, "child_procs"))
-
-    ot: Output = _run(tauri_bin, ["--mode=bench"])
-    jt: str = _last_json(ot.stdout)
-    if ot.success() and len(jt) > 2:
-        t_p50.append(_jint(jt, "ipc_1k_p50_us"))
-        t_p95.append(_jint(jt, "ipc_1k_p95_us"))
-        t_p99.append(_jint(jt, "ipc_1k_p99_us"))
-        t_rps.append(_jint(jt, "ipc_1k_rps"))
-        t_hrss.append(_jint(jt, "host_rss_kib"))
-        t_trss.append(_jint(jt, "tree_rss_kib"))
-        t_ch.append(_jint(jt, "child_procs"))
-
-    ow: Output = _run(wails_bin, ["--mode=bench"])
-    jw_s: str = _last_json(ow.stdout)
-    if ow.success() and len(jw_s) > 2:
-        w_p50.append(_jint(jw_s, "ipc_1k_p50_us"))
-        w_p95.append(_jint(jw_s, "ipc_1k_p95_us"))
-        w_p99.append(_jint(jw_s, "ipc_1k_p99_us"))
-        w_rps.append(_jint(jw_s, "ipc_1k_rps"))
-        w_hrss.append(_jint(jw_s, "host_rss_kib"))
-        w_trss.append(_jint(jw_s, "tree_rss_kib"))
-        w_ch.append(_jint(jw_s, "child_procs"))
-
-    oe: Output = _run(electron_bin, [electron_pkg, "--mode=bench"])
-    je: str = _last_json(oe.stdout)
-    if oe.success() and len(je) > 2:
-        e_p50.append(_jint(je, "ipc_1k_p50_us"))
-        e_p95.append(_jint(je, "ipc_1k_p95_us"))
-        e_p99.append(_jint(je, "ipc_1k_p99_us"))
-        e_rps.append(_jint(je, "ipc_1k_rps"))
-        e_hrss.append(_jint(je, "host_rss_kib"))
-        e_trss.append(_jint(je, "tree_rss_kib"))
-        e_ch.append(_jint(je, "child_procs"))
-
+while bi < bench_rounds:
+    order_b: list[int] = _shuffled_order(31337 + bi * 65537)
+    obj_i: int = 0
+    while obj_i < len(order_b):
+        fw_b: int = order_b[obj_i]
+        obj_i = obj_i + 1
+        if fw_b == 0:
+            ov: Output = _run(vela_bin, ["--mode=bench"])
+            jv: str = _last_json(ov.stdout)
+            if ov.success() and len(jv) > 2:
+                v_p50.append(_jint(jv, "ipc_1k_p50_us"))
+                v_p95.append(_jint(jv, "ipc_1k_p95_us"))
+                v_p99.append(_jint(jv, "ipc_1k_p99_us"))
+                v_rps.append(_jint(jv, "ipc_1k_rps"))
+                v_hrss.append(_jint(jv, "host_rss_kib"))
+                v_trss.append(_jint(jv, "tree_rss_kib"))
+                v_ch.append(_jint(jv, "child_procs"))
+        elif fw_b == 1:
+            ot: Output = _run(tauri_bin, ["--mode=bench"])
+            jt: str = _last_json(ot.stdout)
+            if ot.success() and len(jt) > 2:
+                t_p50.append(_jint(jt, "ipc_1k_p50_us"))
+                t_p95.append(_jint(jt, "ipc_1k_p95_us"))
+                t_p99.append(_jint(jt, "ipc_1k_p99_us"))
+                t_rps.append(_jint(jt, "ipc_1k_rps"))
+                t_hrss.append(_jint(jt, "host_rss_kib"))
+                t_trss.append(_jint(jt, "tree_rss_kib"))
+                t_ch.append(_jint(jt, "child_procs"))
+        elif fw_b == 2:
+            ow: Output = _run(wails_bin, ["--mode=bench"])
+            jw_s: str = _last_json(ow.stdout)
+            if ow.success() and len(jw_s) > 2:
+                w_p50.append(_jint(jw_s, "ipc_1k_p50_us"))
+                w_p95.append(_jint(jw_s, "ipc_1k_p95_us"))
+                w_p99.append(_jint(jw_s, "ipc_1k_p99_us"))
+                w_rps.append(_jint(jw_s, "ipc_1k_rps"))
+                w_hrss.append(_jint(jw_s, "host_rss_kib"))
+                w_trss.append(_jint(jw_s, "tree_rss_kib"))
+                w_ch.append(_jint(jw_s, "child_procs"))
+        else:
+            oe: Output = _run(electron_bin, [electron_pkg, "--mode=bench"])
+            je: str = _last_json(oe.stdout)
+            if oe.success() and len(je) > 2:
+                e_p50.append(_jint(je, "ipc_1k_p50_us"))
+                e_p95.append(_jint(je, "ipc_1k_p95_us"))
+                e_p99.append(_jint(je, "ipc_1k_p99_us"))
+                e_rps.append(_jint(je, "ipc_1k_rps"))
+                e_hrss.append(_jint(je, "host_rss_kib"))
+                e_trss.append(_jint(je, "tree_rss_kib"))
+                e_ch.append(_jint(je, "child_procs"))
+        snap_xpc: int = _webkit_xpc_rss_kib()
+        if snap_xpc > webkit_xpc_peak_kib:
+            webkit_xpc_peak_kib = snap_xpc
     bi = bi + 1
+
+webkit_xpc_post_kib: int = _webkit_xpc_rss_kib()
 
 hw_model: str = _run_line("sysctl", ["-n", "hw.model"])
 os_ver: str = _run_line("sw_vers", ["-productVersion"])
@@ -292,11 +362,12 @@ md = md + "- **Hardware**: `" + hw_model + "` (`" + arch + "`), macOS `" + os_ve
 md = md + "- **Toolchains**: `" + noxc_v + "` | `" + rust_v + "` (Tauri v2) | `" + go_v + "` (Wails v2.16.0) | Node `" + node_v + "` (Electron `35.2.0`)\n"
 md = md + "- **Equal Workload Contract**:\n"
 md = md + "  - Hidden `480x320` WebView window, release/production build, DevTools disabled, strict isolation.\n"
-md = md + "  - Cold launch (`--mode=cold`, 5 interleaved runs): launch -> load local HTML/JS -> 1 verified `1 KiB` IPC echo roundtrip -> exit `0`.\n"
-md = md + "  - IPC & Memory (`--mode=bench`, 3 interleaved rounds): 10 warmup + 150 sequential `1 KiB` IPC echo roundtrips -> `1.5s` idle settle -> `ps -eo pid=,ppid=,rss=` tree sum.\n\n"
+md = md + "  - Cold launch (`--mode=cold`, " + str(cold_runs) + " randomized interleaved runs): launch -> load local HTML/JS -> 1 verified `1 KiB` IPC echo roundtrip -> exit `0`.\n"
+md = md + "  - IPC & Memory (`--mode=bench`, " + str(bench_rounds) + " randomized interleaved rounds): 10 warmup + 150 sequential `1 KiB` IPC echo roundtrips -> `1.5s` idle settle -> `ps -eo pid=,ppid=,rss=` tree sum.\n"
+md = md + "  - System WebKit XPC helper RSS (`WebContent`/`Networking`/`GPU` outside app PPID): baseline `" + _kib_mib(webkit_xpc_baseline_kib) + "` (`" + str(webkit_xpc_baseline_kib) + "` KiB), peak `" + _kib_mib(webkit_xpc_peak_kib) + "` (`" + str(webkit_xpc_peak_kib) + "` KiB), post-run `" + _kib_mib(webkit_xpc_post_kib) + "` (`" + str(webkit_xpc_post_kib) + "` KiB).\n\n"
 
 md = md + "## 1. Measured Comparison Table (Median Across Runs)\n\n"
-md = md + "| Metric | **Vela (`0.9.0-dev`)** | **Tauri v2** | **Wails v2.16** | **Electron 35.2** |\n"
+md = md + "| Metric | **Vela (`0.9.2-dev`)** | **Tauri v2** | **Wails v2.16** | **Electron 35.2** |\n"
 md = md + "|---|---:|---:|---:|---:|\n"
 md = md + "| **WebView Engine** | System `WKWebView` | System `WKWebView` | System `WKWebView` | Bundled Chromium + Node |\n"
 md = md + "| **Uncompressed Artifact** | **" + _mib_str(vela_uncomp) + "** (`" + str(vela_uncomp) + "` B) | " + _mib_str(tauri_uncomp) + " (`" + str(tauri_uncomp) + "` B) | " + _mib_str(wails_uncomp) + " (`" + str(wails_uncomp) + "` B) | " + _mib_str(elec_uncomp) + " |\n"
@@ -320,6 +391,12 @@ jw: JsonWriter = JsonWriter()
 jw.begin_object()
 jw.write_key("host")
 jw.write_string(hw_model + " (" + arch + ") macOS " + os_ver)
+jw.write_key("cold_runs"); jw.write_int(cold_runs)
+jw.write_key("bench_rounds"); jw.write_int(bench_rounds)
+jw.write_key("order"); jw.write_string("randomized_lcg_fisher_yates_per_round")
+jw.write_key("webkit_xpc_baseline_kib"); jw.write_int(webkit_xpc_baseline_kib)
+jw.write_key("webkit_xpc_peak_kib"); jw.write_int(webkit_xpc_peak_kib)
+jw.write_key("webkit_xpc_post_kib"); jw.write_int(webkit_xpc_post_kib)
 jw.write_key("vela")
 jw.begin_object()
 jw.write_key("uncompressed_bytes"); jw.write_int(vela_uncomp)

@@ -32,6 +32,10 @@ protocol CommandHandler:
     def handle(self, ctx: CommandContext) -> str:
         pass
 
+protocol AsyncCommandHandler:
+    def start(self, ctx: CommandContext) -> Task[str]:
+        pass
+
 class CommandSpec:
     name: str
     cmd_class: int
@@ -60,6 +64,32 @@ class _RegisteredCommand:
         self.spec = spec
         self.handler = handler
 
+class _RegisteredAsyncCommand:
+    spec: CommandSpec
+    handler: AsyncCommandHandler
+
+    def __init__(self, spec: CommandSpec, handler: AsyncCommandHandler) -> None:
+        self.spec = spec
+        self.handler = handler
+
+class AsyncBeginResult:
+    is_async: bool
+    started: bool
+    error_wire: str
+    req_id: str
+    ctx: CommandContext
+    spec: CommandSpec
+    handler: AsyncCommandHandler | None
+
+    def __init__(self, is_async: bool, started: bool, error_wire: str, req_id: str, ctx: CommandContext, spec: CommandSpec, handler: AsyncCommandHandler | None) -> None:
+        self.is_async = is_async
+        self.started = started
+        self.error_wire = error_wire
+        self.req_id = req_id
+        self.ctx = ctx
+        self.spec = spec
+        self.handler = handler
+
 class _ViewBucket:
     tokens_milli: int
     last_ms: int
@@ -72,6 +102,7 @@ class _ViewBucket:
 
 class CommandDispatcher:
     commands: dict[str, _RegisteredCommand]
+    async_commands: dict[str, _RegisteredAsyncCommand]
     buckets: dict[int, _ViewBucket]
     frozen: bool
     max_request_bytes: int
@@ -82,6 +113,7 @@ class CommandDispatcher:
 
     def __init__(self, max_request_bytes: int = 1048576, max_response_bytes: int = 1048576, max_in_flight: int = 128, rate_per_sec: int = 200, rate_burst: int = 50) -> None:
         self.commands = {}
+        self.async_commands = {}
         self.buckets = {}
         self.frozen = False
         self.max_request_bytes = max_request_bytes
@@ -93,9 +125,19 @@ class CommandDispatcher:
     def register(self, spec: CommandSpec, handler: CommandHandler) -> None:
         if self.frozen:
             raise VelaError(ERR_INVALID_STATE, "cannot register command after freeze")
-        if spec.name in self.commands:
+        if spec.name in self.commands or spec.name in self.async_commands:
             raise VelaError(ERR_INVALID_CONFIG, "duplicate command registration: " + spec.name)
         self.commands[spec.name] = _RegisteredCommand(spec, handler)
+
+    def register_async(self, spec: CommandSpec, handler: AsyncCommandHandler) -> None:
+        if self.frozen:
+            raise VelaError(ERR_INVALID_STATE, "cannot register async command after freeze")
+        if spec.name in self.commands or spec.name in self.async_commands:
+            raise VelaError(ERR_INVALID_CONFIG, "duplicate command registration: " + spec.name)
+        self.async_commands[spec.name] = _RegisteredAsyncCommand(spec, handler)
+
+    def has_async_commands(self) -> bool:
+        return len(self.async_commands) > 0
 
     def freeze(self) -> None:
         self.frozen = True
@@ -162,3 +204,45 @@ class CommandDispatcher:
         except VelaError as ve:
             msg: str = make_public_error_message(ve.code, ve.detail, dev_mode)
             return encode_wire_error(req_id, ve.code, msg)
+
+    def try_begin_async(self, raw_wire: str, prov: Provenance, expected_origin: str, expected_nav_gen: int, policy: PolicyEngine, now_ms: int, dev_mode: bool) -> AsyncBeginResult:
+        empty_ctx: CommandContext = CommandContext(prov.window_id, prov.webview_id, prov.nav_generation, prov.origin, "", "", "{}")
+        empty_spec: CommandSpec = CommandSpec("_none", CMD_READ)
+        req_id: str = ""
+        try:
+            policy.verify_provenance(prov, expected_origin, expected_nav_gen)
+            req: WireRequest = parse_wire_request(raw_wire, self.max_request_bytes)
+            req_id = req.id
+            if not req.command in self.async_commands:
+                return AsyncBeginResult(False, False, "", req_id, empty_ctx, empty_spec, None)
+            if not self._consume_rate_limit(prov.webview_id, now_ms):
+                raise VelaError(ERR_RATE_LIMITED, "view rate or concurrency quota exceeded")
+            entry: _RegisteredAsyncCommand = self.async_commands[req.command]
+            if nox.strings.byte_len(req.args_json) > entry.spec.max_payload_bytes:
+                raise VelaError(ERR_PAYLOAD_TOO_LARGE, "command args exceed max_payload_bytes")
+            policy.authorize(req.command, prov, expected_origin, expected_nav_gen)
+            bucket: _ViewBucket = self.buckets[prov.webview_id]
+            bucket.in_flight = bucket.in_flight + 1
+            ctx: CommandContext = CommandContext(prov.window_id, prov.webview_id, prov.nav_generation, prov.origin, req.id, req.command, req.args_json)
+            return AsyncBeginResult(True, True, "", req.id, ctx, entry.spec, entry.handler)
+        except VelaError as ve:
+            msg: str = make_public_error_message(ve.code, ve.detail, dev_mode)
+            return AsyncBeginResult(True, False, encode_wire_error(req_id, ve.code, msg), req_id, empty_ctx, empty_spec, None)
+
+    def release_async_slot(self, webview_id: int) -> None:
+        if webview_id in self.buckets:
+            bucket: _ViewBucket = self.buckets[webview_id]
+            if bucket.in_flight > 0:
+                bucket.in_flight = bucket.in_flight - 1
+
+    def complete_async_ok(self, webview_id: int, req_id: str, result_json: str, dev_mode: bool) -> str:
+        self.release_async_slot(webview_id)
+        if nox.strings.byte_len(result_json) > self.max_response_bytes:
+            msg: str = make_public_error_message(ERR_PAYLOAD_TOO_LARGE, "response exceeds max_response_bytes", dev_mode)
+            return encode_wire_error(req_id, ERR_PAYLOAD_TOO_LARGE, msg)
+        return encode_wire_ok(req_id, result_json)
+
+    def complete_async_error(self, webview_id: int, req_id: str, code: str, detail: str, dev_mode: bool) -> str:
+        self.release_async_slot(webview_id)
+        msg: str = make_public_error_message(code, detail, dev_mode)
+        return encode_wire_error(req_id, code, msg)

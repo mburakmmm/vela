@@ -1,0 +1,81 @@
+import nox.test
+from vela.core.errors import ERR_INVALID_ORIGIN, ERR_PERMISSION_DENIED, VelaError
+from vela.platform.macos.adapter import MacOSPlatformAdapter
+from vela.platform.macos.services import MacOSClipboardBackend, MacOSDialogBackend
+from vela.security.policy import PolicyEngine, Provenance
+from vela.services.clipboard import ClipboardService
+from vela.services.dialog import DialogService
+
+platform: MacOSPlatformAdapter = MacOSPlatformAdapter()
+platform.start()
+
+origin: str = "vela://app"
+prov: Provenance = Provenance("main", 1, 1, origin, True)
+unauth_prov: Provenance = Provenance("main", 1, 1, "https://untrusted.example", True)
+ungranted_prov: Provenance = Provenance("ungranted_window", 1, 1, origin, True)
+
+policy: PolicyEngine = PolicyEngine()
+policy.add_allow("clipboard.read", "main", origin)
+policy.add_allow("clipboard.write", "main", origin)
+policy.add_allow("dialog.open", "main", origin)
+policy.add_allow("dialog.save", "main", origin)
+policy.add_allow("dialog.message", "main", origin)
+policy.freeze()
+
+cb_backend: MacOSClipboardBackend = MacOSClipboardBackend(platform.host_handle)
+cb: ClipboardService = ClipboardService(cb_backend)
+nox.test.assert_true(cb_backend.is_supported(), "macOS clipboard backend supported")
+
+# Preserve the user's current NSPasteboard contents around the live roundtrip test.
+original_clip: str = cb.read_text(prov, policy, origin, 1)
+probe_text: str = "vela-macos-pasteboard-probe-0.9.2"
+
+cb.write_text(probe_text, prov, policy, origin, 1)
+read_back: str = cb.read_text(prov, policy, origin, 1)
+cb.write_text(original_clip, prov, policy, origin, 1)
+
+nox.test.assert_eq_str(read_back, probe_text, "macOS NSPasteboard write + read roundtrip matches")
+nox.test.assert_eq_str(cb.read_text(prov, policy, origin, 1), original_clip, "original NSPasteboard restored")
+
+cb_origin_denied: bool = False
+try:
+    cb.read_text(unauth_prov, policy, origin, 1)
+except VelaError as e:
+    cb_origin_denied = e.code == ERR_INVALID_ORIGIN
+nox.test.assert_true(cb_origin_denied, "clipboard.read rejects untrusted origin before reading NSPasteboard")
+
+cb_perm_denied: bool = False
+try:
+    cb.read_text(ungranted_prov, policy, origin, 1)
+except VelaError as e:
+    cb_perm_denied = e.code == ERR_PERMISSION_DENIED
+nox.test.assert_true(cb_perm_denied, "clipboard.read rejects ungranted capability before reading NSPasteboard")
+
+# Dialog service rejects unauthorized calls cleanly before touching modal AppKit panels.
+dlg_backend: MacOSDialogBackend = MacOSDialogBackend(platform.host_handle)
+dlg: DialogService = DialogService(dlg_backend)
+nox.test.assert_true(dlg_backend.is_supported(), "macOS dialog backend supported")
+
+open_denied: bool = False
+try:
+    dlg.open_files("Pick", False, 1000, ungranted_prov, policy, origin, 1)
+except VelaError as e:
+    open_denied = e.code == ERR_PERMISSION_DENIED
+nox.test.assert_true(open_denied, "dialog.open rejects ungranted provenance")
+
+save_denied: bool = False
+try:
+    dlg.save_file("Save", "out.txt", 1000, unauth_prov, policy, origin, 1)
+except VelaError as e:
+    save_denied = e.code == ERR_INVALID_ORIGIN
+nox.test.assert_true(save_denied, "dialog.save rejects untrusted origin")
+
+msg_denied: bool = False
+try:
+    dlg.message_box("Title", "Body", "info", ungranted_prov, policy, origin, 1)
+except VelaError as e:
+    msg_denied = e.code == ERR_PERMISSION_DENIED
+nox.test.assert_true(msg_denied, "dialog.message rejects ungranted provenance")
+
+platform.shutdown()
+print("macos_native_services_test: PASS")

@@ -1,5 +1,6 @@
 import nox.crypto
 import nox.ed25519
+import nox.fs
 import nox.strings
 import nox.test
 from vela.core.errors import ERR_PERMISSION_DENIED, ERR_TIMEOUT, VelaError
@@ -63,7 +64,21 @@ except VelaError as e:
     hash_bad = e.code == ERR_PERMISSION_DENIED
 nox.test.assert_true(hash_bad, "tampered artifact hash rejected")
 
-# 7. Revoked signing key rejected
+# 7. Atomic update apply + .bak backup + rollback
+upd_target: str = "/tmp/vela_updater_target_test.bin"
+nox.fs.write_string(upd_target, "v0.9.0-old")
+upd_payload: str = "vela-update-payload-v0.9.1"
+upd_sha: str = nox.crypto.sha256(upd_payload)
+upd_sig: str = "4a032c4820407fd57bdfd00094fc00509cf7ac36d18845d03cfebda981a3be89abbdb91038e4c548d9ec9e5385bcc333b211b70185322e437416db2a570ab000"
+m_real: UpdateManifest = UpdateManifest("dev.vela.app", "0.9.1", 901, "stable", "macos-arm64", upd_sha, 2000000000000, "https://releases.vela.invalid/v0.9.1.tar.gz", "release-2026-q4", upd_sig)
+store.apply_verified_update_atomic(m_real, "dev.vela.app", "stable", "macos-arm64", 900, 1700000000000, upd_payload, upd_target)
+nox.test.assert_eq_str(nox.fs.read_to_string(upd_target), upd_payload, "atomic update applied")
+nox.test.assert_true(nox.fs.is_file(upd_target + ".bak"), "rollback backup created")
+nox.test.assert_true(store.rollback_update(upd_target), "rollback executed")
+nox.test.assert_eq_str(nox.fs.read_to_string(upd_target), "v0.9.0-old", "previous binary restored atomically")
+nox.fs.remove_file(upd_target)
+
+# 8. Revoked signing key rejected
 store.revoke_key("release-2026-q4")
 rev_err: bool = False
 try:
