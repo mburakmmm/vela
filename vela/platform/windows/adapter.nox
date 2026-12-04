@@ -1,0 +1,141 @@
+# Vela Windows platform adapter wrapping build/vela_windows.dll via stable C ABI v1.
+
+import nox.ffi
+import nox.strings
+from vela.core.errors import ERR_PLATFORM, ERR_UNSUPPORTED, VelaError
+from vela.platform.adapter import PlatformEvent
+
+extern def vela_platform_abi_version() -> i32 from "build/vela_windows.dll"
+extern def vela_platform_probe_capabilities_u32() -> i32 from "build/vela_windows.dll"
+extern def vela_last_error_code() -> i32 from "build/vela_windows.dll"
+extern def vela_last_error_message() -> ptr from "build/vela_windows.dll"
+
+extern def vela_platform_create(expected_abi_version: i32) -> int from "build/vela_windows.dll"
+extern def vela_platform_destroy(host_handle: int) -> i32 from "build/vela_windows.dll"
+
+extern def vela_window_create(host_handle: int, title: str, width: i32, height: i32, flags: i32) -> int from "build/vela_windows.dll"
+extern def vela_window_destroy(host_handle: int, window_id: int) -> i32 from "build/vela_windows.dll"
+extern def vela_window_set_title(host_handle: int, window_id: int, title: str) -> i32 from "build/vela_windows.dll"
+extern def vela_window_set_bounds(host_handle: int, window_id: int, x: i32, y: i32, w: i32, h: i32) -> i32 from "build/vela_windows.dll"
+
+extern def vela_webview_load_url(host_handle: int, window_id: int, url: str) -> i32 from "build/vela_windows.dll"
+extern def vela_webview_eval_bridge_event(host_handle: int, window_id: int, expected_nav_gen: int, json_payload: str) -> i32 from "build/vela_windows.dll"
+extern def vela_webview_message_reply(host_handle: int, request_id: int, expected_nav_gen: int, json_reply: str) -> i32 from "build/vela_windows.dll"
+extern def vela_webview_resource_reply(host_handle: int, request_id: int, status_code: i32, mime_type: str, csp_header: str, body: str, body_len: int) -> i32 from "build/vela_windows.dll"
+extern def vela_webview_resource_reply_file(host_handle: int, request_id: int, status_code: i32, mime_type: str, csp_header: str, file_path: str) -> i32 from "build/vela_windows.dll"
+extern def vela_webview_snapshot_png(host_handle: int, window_id: int, png_path: str) -> i32 from "build/vela_windows.dll"
+
+extern def vela_platform_pump_once(host_handle: int, timeout_ms: i32) -> i32 from "build/vela_windows.dll"
+extern def vela_platform_poll_event(host_handle: int) -> i32 from "build/vela_windows.dll"
+extern def vela_event_kind(host_handle: int) -> i32 from "build/vela_windows.dll"
+extern def vela_event_window_id(host_handle: int) -> int from "build/vela_windows.dll"
+extern def vela_event_request_id(host_handle: int) -> int from "build/vela_windows.dll"
+extern def vela_event_nav_gen(host_handle: int) -> int from "build/vela_windows.dll"
+extern def vela_event_is_main_frame(host_handle: int) -> i32 from "build/vela_windows.dll"
+extern def vela_event_origin(host_handle: int) -> ptr from "build/vela_windows.dll"
+extern def vela_event_payload(host_handle: int) -> ptr from "build/vela_windows.dll"
+extern def vela_event_ack(host_handle: int) -> i32 from "build/vela_windows.dll"
+
+def _raise_win_err(context: str, rc: int) -> None:
+    msg: str = nox.ffi.cstr(vela_last_error_message())
+    if rc == 3:
+        raise VelaError(ERR_UNSUPPORTED, context + " unsupported: " + msg)
+    raise VelaError(ERR_PLATFORM, context + " rc=" + str(rc) + " " + msg)
+
+class WindowsPlatformAdapter:
+    host_handle: int
+
+    def __init__(self) -> None:
+        self.host_handle = 0
+
+    def abi_version(self) -> int:
+        return int(vela_platform_abi_version())
+
+    def probe_capabilities(self) -> int:
+        return int(vela_platform_probe_capabilities_u32())
+
+    def start(self) -> None:
+        if self.host_handle != 0:
+            return
+        h: int = vela_platform_create(i32(1))
+        if h == 0:
+            _raise_win_err("vela_platform_create", int(vela_last_error_code()))
+        self.host_handle = h
+
+    def shutdown(self) -> None:
+        if self.host_handle != 0:
+            rc: int = int(vela_platform_destroy(self.host_handle))
+            self.host_handle = 0
+            if rc != 0:
+                _raise_win_err("vela_platform_destroy", rc)
+
+    def create_window(self, title: str, width: int, height: int, flags: int) -> int:
+        wid: int = vela_window_create(self.host_handle, title, i32(width), i32(height), i32(flags))
+        if wid == 0:
+            _raise_win_err("vela_window_create", int(vela_last_error_code()))
+        return wid
+
+    def destroy_window(self, native_handle: int) -> None:
+        rc: int = int(vela_window_destroy(self.host_handle, native_handle))
+        if rc != 0:
+            _raise_win_err("vela_window_destroy", rc)
+
+    def set_title(self, native_handle: int, title: str) -> None:
+        rc: int = int(vela_window_set_title(self.host_handle, native_handle, title))
+        if rc != 0:
+            _raise_win_err("vela_window_set_title", rc)
+
+    def set_bounds(self, native_handle: int, x: int, y: int, width: int, height: int) -> None:
+        rc: int = int(vela_window_set_bounds(self.host_handle, native_handle, i32(x), i32(y), i32(width), i32(height)))
+        if rc != 0:
+            _raise_win_err("vela_window_set_bounds", rc)
+
+    def load_url(self, native_handle: int, url: str) -> None:
+        rc: int = int(vela_webview_load_url(self.host_handle, native_handle, url))
+        if rc != 0:
+            _raise_win_err("vela_webview_load_url", rc)
+
+    def reply_message(self, request_id: int, expected_nav_gen: int, json_reply: str) -> None:
+        rc: int = int(vela_webview_message_reply(self.host_handle, request_id, expected_nav_gen, json_reply))
+        if rc != 0 and rc != 5:
+            _raise_win_err("vela_webview_message_reply", rc)
+
+    def reply_resource(self, request_id: int, status_code: int, mime_type: str, csp: str, body: str) -> None:
+        nbytes: int = nox.strings.byte_len(body)
+        rc: int = int(vela_webview_resource_reply(self.host_handle, request_id, i32(status_code), mime_type, csp, body, nbytes))
+        if rc != 0:
+            _raise_win_err("vela_webview_resource_reply", rc)
+
+    def reply_resource_file(self, request_id: int, status_code: int, mime_type: str, csp: str, file_path: str) -> None:
+        rc: int = int(vela_webview_resource_reply_file(self.host_handle, request_id, i32(status_code), mime_type, csp, file_path))
+        if rc != 0:
+            _raise_win_err("vela_webview_resource_reply_file", rc)
+
+    def snapshot_png(self, native_handle: int, png_path: str) -> None:
+        rc: int = int(vela_webview_snapshot_png(self.host_handle, native_handle, png_path))
+        if rc != 0:
+            _raise_win_err("vela_webview_snapshot_png", rc)
+
+    def emit_event(self, native_handle: int, expected_nav_gen: int, json_payload: str) -> None:
+        rc: int = int(vela_webview_eval_bridge_event(self.host_handle, native_handle, expected_nav_gen, json_payload))
+        if rc != 0 and rc != 5:
+            _raise_win_err("vela_webview_eval_bridge_event", rc)
+
+    def pump_once(self, timeout_ms: int) -> None:
+        rc: int = int(vela_platform_pump_once(self.host_handle, i32(timeout_ms)))
+        if rc != 0:
+            _raise_win_err("vela_platform_pump_once", rc)
+
+    def poll_event(self) -> PlatformEvent | None:
+        has_ev: int = int(vela_platform_poll_event(self.host_handle))
+        if has_ev == 0:
+            return None
+        kind: int = int(vela_event_kind(self.host_handle))
+        wid: int = vela_event_window_id(self.host_handle)
+        rid: int = vela_event_request_id(self.host_handle)
+        ng: int = vela_event_nav_gen(self.host_handle)
+        is_main: bool = int(vela_event_is_main_frame(self.host_handle)) != 0
+        origin: str = nox.ffi.cstr(vela_event_origin(self.host_handle))
+        payload: str = nox.ffi.cstr(vela_event_payload(self.host_handle))
+        vela_event_ack(self.host_handle)
+        return PlatformEvent(kind, wid, rid, ng, is_main, origin, payload)

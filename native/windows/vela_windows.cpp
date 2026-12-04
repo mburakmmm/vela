@@ -1,0 +1,900 @@
+/*
+ * Vela Windows Leaf Platform Shim (Win32 HWND + COM STA + WebView2) — ABI v1
+ *
+ * Strictly OS/ABI adaptation only (AGENTS.md §2, §6):
+ * - Zero permission checks, zero JSON parsing, zero IPC routing, zero business logic.
+ * - Reports host-observed navigation source URI/origin and monotonic nav_gen.
+ * - Fails closed on non-vela:// / non-vela.app navigation requests.
+ * - Uses official WebView2.h + dynamic WebView2Loader.dll lookup.
+ */
+#define VELA_BUILDING_DLL 1
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <objbase.h>
+#include <shlwapi.h>
+#include "vela_platform.h"
+
+#ifdef VELA_HAS_WEBVIEW2
+#include "WebView2.h"
+#endif
+
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+
+#pragma comment(lib, "user32.lib")
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "shlwapi.lib")
+
+#define VELA_EVENT_QUEUE_CAP 1024u
+#define VELA_MAX_WINDOWS 128u
+#define VELA_MAX_PENDING_REQS 512u
+#define VELA_HOST_MAGIC 0x56454C4157494E31ULL
+#define VELA_WM_WAKEUP (WM_APP + 17)
+
+static int32_t g_last_err_code = VELA_OK;
+static char g_last_err_msg[256] = "";
+static INIT_ONCE g_host_init_once = INIT_ONCE_STATIC_INIT;
+static CRITICAL_SECTION g_host_lock;
+static uint64_t g_next_host_id = 1;
+
+static BOOL CALLBACK init_host_cs(PINIT_ONCE, PVOID, PVOID *) {
+    InitializeCriticalSection(&g_host_lock);
+    return TRUE;
+}
+
+static void lock_global(void) {
+    InitOnceExecuteOnce(&g_host_init_once, init_host_cs, NULL, NULL);
+    EnterCriticalSection(&g_host_lock);
+}
+
+static int32_t fail_err(int32_t code, const char *msg) {
+    g_last_err_code = code;
+    snprintf(g_last_err_msg, sizeof(g_last_err_msg), "%s", msg ? msg : "");
+    return code;
+}
+
+static std::wstring utf8_to_wide(const char *s) {
+    if (!s || !s[0]) return L"";
+    int needed = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
+    if (needed <= 0) return L"";
+    std::wstring out((size_t)needed, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s, -1, &out[0], needed);
+    if (!out.empty() && out.back() == L'\0') out.pop_back();
+    return out;
+}
+
+static std::string wide_to_utf8(const wchar_t *w) {
+    if (!w || !w[0]) return "";
+    int needed = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+    if (needed <= 0) return "";
+    std::string out((size_t)needed, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w, -1, &out[0], needed, NULL, NULL);
+    if (!out.empty() && out.back() == '\0') out.pop_back();
+    return out;
+}
+
+typedef struct {
+    int32_t kind, is_main_frame;
+    uint64_t window_id, request_id, nav_gen;
+    char *origin, *payload;
+} VelaQueuedEvent;
+
+typedef struct {
+    uint64_t request_id, window_id, nav_gen;
+    int32_t is_resource;
+    void *obj_ref;
+} VelaPendingReq;
+
+struct VelaHostState;
+
+typedef struct {
+    uint64_t window_id, nav_gen;
+    int32_t active;
+    HWND hwnd;
+    struct VelaHostState *host;
+#ifdef VELA_HAS_WEBVIEW2
+    ICoreWebView2Controller *controller;
+    ICoreWebView2 *webview;
+    ICoreWebView2Environment *env;
+    ICoreWebView2Deferral *pending_res_deferrals[VELA_MAX_PENDING_REQS];
+#endif
+    char pending_url[1024];
+} VelaWinSlot;
+
+typedef struct VelaHostState {
+    uint64_t magic, handle_id, next_window_id, next_request_id;
+    int32_t closed, has_current, com_inited;
+    DWORD main_thread_id;
+    CRITICAL_SECTION lock;
+    HMODULE wv2_loader;
+    VelaWinSlot windows[VELA_MAX_WINDOWS];
+    VelaPendingReq pending[VELA_MAX_PENDING_REQS];
+    VelaQueuedEvent queue[VELA_EVENT_QUEUE_CAP], current_event;
+    uint32_t q_head, q_tail, q_count;
+} VelaHostState;
+
+static VelaHostState *g_host = NULL;
+
+static VelaHostState *lookup_host(uint64_t h) {
+    if (!h) return NULL;
+    lock_global();
+    VelaHostState *res = (g_host && g_host->magic == VELA_HOST_MAGIC && g_host->handle_id == h && !g_host->closed) ? g_host : NULL;
+    LeaveCriticalSection(&g_host_lock);
+    return res;
+}
+
+static void free_ev(VelaQueuedEvent *ev) {
+    free(ev->origin);
+    free(ev->payload);
+    memset(ev, 0, sizeof(*ev));
+}
+
+static int32_t is_main_thread(const VelaHostState *host) {
+    return GetCurrentThreadId() == host->main_thread_id;
+}
+
+static int32_t push_ev(VelaHostState *host, int32_t kind, uint64_t wid, uint64_t rid, uint64_t ng, int32_t main_f, const char *orig, const char *pay) {
+    EnterCriticalSection(&host->lock);
+    if (host->q_count >= VELA_EVENT_QUEUE_CAP) {
+        LeaveCriticalSection(&host->lock);
+        return VELA_ERR_QUEUE_FULL;
+    }
+    VelaQueuedEvent *s = &host->queue[host->q_tail];
+    s->kind = kind;
+    s->window_id = wid;
+    s->request_id = rid;
+    s->nav_gen = ng;
+    s->is_main_frame = main_f;
+    s->origin = _strdup(orig ? orig : "");
+    s->payload = _strdup(pay ? pay : "");
+    host->q_tail = (host->q_tail + 1u) % VELA_EVENT_QUEUE_CAP;
+    host->q_count++;
+    DWORD tid = host->main_thread_id;
+    LeaveCriticalSection(&host->lock);
+    PostThreadMessageW(tid, VELA_WM_WAKEUP, 0, 0);
+    return VELA_OK;
+}
+
+static VelaWinSlot *find_win_locked(VelaHostState *host, uint64_t wid) {
+    for (uint32_t i = 0; i < VELA_MAX_WINDOWS; i++) {
+        if (host->windows[i].active && host->windows[i].window_id == wid) return &host->windows[i];
+    }
+    return NULL;
+}
+
+static uint64_t add_pending_locked(VelaHostState *host, uint64_t wid, uint64_t ng, int32_t is_res, void *obj) {
+    for (uint32_t i = 0; i < VELA_MAX_PENDING_REQS; i++) {
+        if (host->pending[i].request_id == 0) {
+            uint64_t rid = host->next_request_id++;
+            host->pending[i].request_id = rid;
+            host->pending[i].window_id = wid;
+            host->pending[i].nav_gen = ng;
+            host->pending[i].is_resource = is_res;
+            host->pending[i].obj_ref = obj;
+            return rid;
+        }
+    }
+    return 0;
+}
+
+static void *pop_pending(VelaHostState *host, uint64_t rid, int32_t is_res, uint64_t *out_ng, uint64_t *out_wid) {
+    EnterCriticalSection(&host->lock);
+    for (uint32_t i = 0; i < VELA_MAX_PENDING_REQS; i++) {
+        VelaPendingReq *r = &host->pending[i];
+        if (r->request_id == rid && r->is_resource == is_res) {
+            if (out_ng) {
+                VelaWinSlot *slot = find_win_locked(host, r->window_id);
+                *out_ng = slot ? slot->nav_gen : 0;
+            }
+            if (out_wid) *out_wid = r->window_id;
+            void *ret = r->obj_ref;
+            memset(r, 0, sizeof(*r));
+            LeaveCriticalSection(&host->lock);
+            return ret;
+        }
+    }
+    LeaveCriticalSection(&host->lock);
+    return NULL;
+}
+
+static void extract_origin(const std::string &uri, char *buf, size_t cap) {
+    size_t pos = uri.find("://");
+    if (pos == std::string::npos) {
+        snprintf(buf, cap, "%s", uri.c_str());
+        return;
+    }
+    size_t slash = uri.find('/', pos + 3);
+    std::string orig = (slash == std::string::npos) ? uri : uri.substr(0, slash);
+    snprintf(buf, cap, "%s", orig.c_str());
+}
+
+#ifdef VELA_HAS_WEBVIEW2
+struct VelaPendingWebRes {
+    ICoreWebView2WebResourceRequestedEventArgs *args;
+    ICoreWebView2Deferral *deferral;
+    ICoreWebView2Environment *env;
+};
+
+static void release_pending_res(VelaPendingWebRes *pr) {
+    if (!pr) return;
+    if (pr->deferral) { pr->deferral->Complete(); pr->deferral->Release(); }
+    if (pr->args) pr->args->Release();
+    if (pr->env) pr->env->Release();
+    delete pr;
+}
+#endif
+
+static void destroy_slot_locked(VelaHostState *host, VelaWinSlot *slot) {
+    if (!slot || !slot->active) return;
+    uint64_t wid = slot->window_id;
+    slot->active = 0;
+    for (uint32_t i = 0; i < VELA_MAX_PENDING_REQS; i++) {
+        VelaPendingReq *p = &host->pending[i];
+        if (p->request_id != 0 && p->window_id == wid) {
+#ifdef VELA_HAS_WEBVIEW2
+            if (p->is_resource && p->obj_ref) {
+                release_pending_res((VelaPendingWebRes *)p->obj_ref);
+            }
+#endif
+            memset(p, 0, sizeof(*p));
+        }
+    }
+#ifdef VELA_HAS_WEBVIEW2
+    if (slot->webview) { slot->webview->Release(); slot->webview = NULL; }
+    if (slot->controller) { slot->controller->Close(); slot->controller->Release(); slot->controller = NULL; }
+    if (slot->env) { slot->env->Release(); slot->env = NULL; }
+#endif
+    HWND hwnd = slot->hwnd;
+    slot->hwnd = NULL;
+    if (hwnd) {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        DestroyWindow(hwnd);
+    }
+}
+
+static LRESULT CALLBACK vela_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    VelaWinSlot *slot = (VelaWinSlot *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    switch (msg) {
+        case WM_CLOSE:
+            if (slot && slot->active && slot->host) {
+                push_ev(slot->host, VELA_EVENT_WINDOW_CLOSE_REQUESTED, slot->window_id, 0, slot->nav_gen, 1, "", "");
+                return 0;
+            }
+            break;
+        case WM_SIZE:
+#ifdef VELA_HAS_WEBVIEW2
+            if (slot && slot->controller) {
+                RECT rc;
+                GetClientRect(hwnd, &rc);
+                slot->controller->put_Bounds(rc);
+            }
+#endif
+            break;
+        default:
+            break;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+#ifdef VELA_HAS_WEBVIEW2
+typedef HRESULT (STDAPICALLTYPE *PFN_CreateCoreWebView2EnvironmentWithOptions)(
+    PCWSTR browserExecutableFolder,
+    PCWSTR userDataFolder,
+    ICoreWebView2EnvironmentOptions *environmentOptions,
+    ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler *environmentCreatedHandler);
+
+class VelaNavigationStartingHandler : public ICoreWebView2NavigationStartingEventHandler {
+    std::atomic<ULONG> ref_{1};
+    VelaWinSlot *slot_;
+public:
+    explicit VelaNavigationStartingHandler(VelaWinSlot *s) : slot_(s) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_ICoreWebView2NavigationStartingEventHandler) { *ppv = this; AddRef(); return S_OK; }
+        *ppv = NULL; return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++ref_; }
+    ULONG STDMETHODCALLTYPE Release() override { ULONG r = --ref_; if (r == 0) delete this; return r; }
+    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2 *, ICoreWebView2NavigationStartingEventArgs *args) override {
+        LPWSTR uri_w = NULL;
+        if (SUCCEEDED(args->get_Uri(&uri_w)) && uri_w) {
+            std::string uri = wide_to_utf8(uri_w);
+            CoTaskMemFree(uri_w);
+            if (uri.rfind("vela://", 0) != 0 && uri.rfind("https://vela.app/", 0) != 0) {
+                args->put_Cancel(TRUE);
+            }
+        } else {
+            args->put_Cancel(TRUE);
+        }
+        return S_OK;
+    }
+};
+
+class VelaNavigationCompletedHandler : public ICoreWebView2NavigationCompletedEventHandler {
+    std::atomic<ULONG> ref_{1};
+    VelaWinSlot *slot_;
+public:
+    explicit VelaNavigationCompletedHandler(VelaWinSlot *s) : slot_(s) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_ICoreWebView2NavigationCompletedEventHandler) { *ppv = this; AddRef(); return S_OK; }
+        *ppv = NULL; return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++ref_; }
+    ULONG STDMETHODCALLTYPE Release() override { ULONG r = --ref_; if (r == 0) delete this; return r; }
+    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2 *sender, ICoreWebView2NavigationCompletedEventArgs *) override {
+        if (!slot_ || !slot_->active || !slot_->host) return S_OK;
+        EnterCriticalSection(&slot_->host->lock);
+        uint64_t ng = ++slot_->nav_gen;
+        uint64_t wid = slot_->window_id;
+        LeaveCriticalSection(&slot_->host->lock);
+        char orig[256] = "";
+        LPWSTR src_w = NULL;
+        if (sender && SUCCEEDED(sender->get_Source(&src_w)) && src_w) {
+            extract_origin(wide_to_utf8(src_w), orig, sizeof(orig));
+            CoTaskMemFree(src_w);
+        }
+        push_ev(slot_->host, VELA_EVENT_NAV_COMMITTED, wid, 0, ng, 1, orig, "");
+        return S_OK;
+    }
+};
+
+class VelaProcessFailedHandler : public ICoreWebView2ProcessFailedEventHandler {
+    std::atomic<ULONG> ref_{1};
+    VelaWinSlot *slot_;
+public:
+    explicit VelaProcessFailedHandler(VelaWinSlot *s) : slot_(s) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_ICoreWebView2ProcessFailedEventHandler) { *ppv = this; AddRef(); return S_OK; }
+        *ppv = NULL; return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++ref_; }
+    ULONG STDMETHODCALLTYPE Release() override { ULONG r = --ref_; if (r == 0) delete this; return r; }
+    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2 *, ICoreWebView2ProcessFailedEventArgs *) override {
+        if (slot_ && slot_->active && slot_->host) {
+            push_ev(slot_->host, VELA_EVENT_RENDERER_CRASHED, slot_->window_id, 0, slot_->nav_gen, 1, "", "renderer crashed");
+        }
+        return S_OK;
+    }
+};
+
+class VelaWebMessageHandler : public ICoreWebView2WebMessageReceivedEventHandler {
+    std::atomic<ULONG> ref_{1};
+    VelaWinSlot *slot_;
+public:
+    explicit VelaWebMessageHandler(VelaWinSlot *s) : slot_(s) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_ICoreWebView2WebMessageReceivedEventHandler) { *ppv = this; AddRef(); return S_OK; }
+        *ppv = NULL; return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++ref_; }
+    ULONG STDMETHODCALLTYPE Release() override { ULONG r = --ref_; if (r == 0) delete this; return r; }
+    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2 *, ICoreWebView2WebMessageReceivedEventArgs *args) override {
+        if (!slot_ || !slot_->active || !slot_->host) return S_OK;
+        LPWSTR src_w = NULL, msg_w = NULL;
+        char orig[256] = "";
+        if (SUCCEEDED(args->get_Source(&src_w)) && src_w) {
+            extract_origin(wide_to_utf8(src_w), orig, sizeof(orig));
+            CoTaskMemFree(src_w);
+        }
+        std::string payload;
+        if (SUCCEEDED(args->TryGetWebMessageAsString(&msg_w)) && msg_w) {
+            payload = wide_to_utf8(msg_w);
+            CoTaskMemFree(msg_w);
+        }
+        int32_t main_f = (strncmp(orig, "vela://", 7) == 0 || strcmp(orig, "https://vela.app") == 0) ? 1 : 0;
+        EnterCriticalSection(&slot_->host->lock);
+        uint64_t wid = slot_->window_id;
+        uint64_t ng = slot_->nav_gen;
+        uint64_t rid = add_pending_locked(slot_->host, wid, ng, 0, (void *)(uintptr_t)1);
+        LeaveCriticalSection(&slot_->host->lock);
+        if (rid) {
+            push_ev(slot_->host, VELA_EVENT_IPC_MESSAGE, wid, rid, ng, main_f, orig, payload.c_str());
+        }
+        return S_OK;
+    }
+};
+
+class VelaWebResourceHandler : public ICoreWebView2WebResourceRequestedEventHandler {
+    std::atomic<ULONG> ref_{1};
+    VelaWinSlot *slot_;
+public:
+    explicit VelaWebResourceHandler(VelaWinSlot *s) : slot_(s) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_ICoreWebView2WebResourceRequestedEventHandler) { *ppv = this; AddRef(); return S_OK; }
+        *ppv = NULL; return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++ref_; }
+    ULONG STDMETHODCALLTYPE Release() override { ULONG r = --ref_; if (r == 0) delete this; return r; }
+    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2 *, ICoreWebView2WebResourceRequestedEventArgs *args) override {
+        if (!slot_ || !slot_->active || !slot_->host || !slot_->env) return S_OK;
+        ICoreWebView2WebResourceRequest *req = NULL;
+        if (FAILED(args->get_Request(&req)) || !req) return S_OK;
+        LPWSTR uri_w = NULL;
+        std::string path = "/";
+        char orig[256] = "https://vela.app";
+        if (SUCCEEDED(req->get_Uri(&uri_w)) && uri_w) {
+            std::string uri = wide_to_utf8(uri_w);
+            CoTaskMemFree(uri_w);
+            extract_origin(uri, orig, sizeof(orig));
+            size_t pos = uri.find("://");
+            if (pos != std::string::npos) {
+                size_t slash = uri.find('/', pos + 3);
+                if (slash != std::string::npos) path = uri.substr(slash);
+            }
+        }
+        req->Release();
+
+        ICoreWebView2Deferral *def = NULL;
+        if (FAILED(args->GetDeferral(&def)) || !def) return S_OK;
+        VelaPendingWebRes *pr = new VelaPendingWebRes{args, def, slot_->env};
+        args->AddRef();
+        slot_->env->AddRef();
+
+        EnterCriticalSection(&slot_->host->lock);
+        uint64_t wid = slot_->window_id;
+        uint64_t ng = slot_->nav_gen;
+        uint64_t rid = add_pending_locked(slot_->host, wid, ng, 1, pr);
+        LeaveCriticalSection(&slot_->host->lock);
+        if (!rid) {
+            release_pending_res(pr);
+            return S_OK;
+        }
+        if (push_ev(slot_->host, VELA_EVENT_RESOURCE_REQUEST, wid, rid, ng, 1, orig, path.c_str()) != VELA_OK) {
+            pop_pending(slot_->host, rid, 1, NULL, NULL);
+            release_pending_res(pr);
+        }
+        return S_OK;
+    }
+};
+
+class VelaControllerCompletedHandler : public ICoreWebView2CreateCoreWebView2ControllerCompletedHandler {
+    std::atomic<ULONG> ref_{1};
+    VelaWinSlot *slot_;
+    ICoreWebView2Environment *env_;
+public:
+    VelaControllerCompletedHandler(VelaWinSlot *s, ICoreWebView2Environment *e) : slot_(s), env_(e) { if (env_) env_->AddRef(); }
+    ~VelaControllerCompletedHandler() { if (env_) env_->Release(); }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_ICoreWebView2CreateCoreWebView2ControllerCompletedHandler) { *ppv = this; AddRef(); return S_OK; }
+        *ppv = NULL; return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++ref_; }
+    ULONG STDMETHODCALLTYPE Release() override { ULONG r = --ref_; if (r == 0) delete this; return r; }
+    HRESULT STDMETHODCALLTYPE Invoke(HRESULT res, ICoreWebView2Controller *controller) override {
+        if (FAILED(res) || !controller || !slot_ || !slot_->active) return S_OK;
+        ICoreWebView2 *wv = NULL;
+        if (FAILED(controller->get_CoreWebView2(&wv)) || !wv) return S_OK;
+
+        controller->AddRef();
+        slot_->controller = controller;
+        slot_->webview = wv;
+        if (env_) { env_->AddRef(); slot_->env = env_; }
+
+        RECT rc;
+        GetClientRect(slot_->hwnd, &rc);
+        controller->put_Bounds(rc);
+
+        EventRegistrationToken tok{};
+        auto *ns = new VelaNavigationStartingHandler(slot_);
+        wv->add_NavigationStarting(ns, &tok); ns->Release();
+        auto *nc = new VelaNavigationCompletedHandler(slot_);
+        wv->add_NavigationCompleted(nc, &tok); nc->Release();
+        auto *pf = new VelaProcessFailedHandler(slot_);
+        wv->add_ProcessFailed(pf, &tok); pf->Release();
+        auto *wm = new VelaWebMessageHandler(slot_);
+        wv->add_WebMessageReceived(wm, &tok); wm->Release();
+        wv->AddWebResourceRequestedFilter(L"https://vela.app/*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+        auto *wr = new VelaWebResourceHandler(slot_);
+        wv->add_WebResourceRequested(wr, &tok); wr->Release();
+
+        if (slot_->pending_url[0]) {
+            std::wstring wurl = utf8_to_wide(slot_->pending_url);
+            wv->Navigate(wurl.c_str());
+        }
+        return S_OK;
+    }
+};
+
+class VelaEnvironmentCompletedHandler : public ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler {
+    std::atomic<ULONG> ref_{1};
+    VelaWinSlot *slot_;
+public:
+    explicit VelaEnvironmentCompletedHandler(VelaWinSlot *s) : slot_(s) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler) { *ppv = this; AddRef(); return S_OK; }
+        *ppv = NULL; return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++ref_; }
+    ULONG STDMETHODCALLTYPE Release() override { ULONG r = --ref_; if (r == 0) delete this; return r; }
+    HRESULT STDMETHODCALLTYPE Invoke(HRESULT res, ICoreWebView2Environment *env) override {
+        if (FAILED(res) || !env || !slot_ || !slot_->active) return S_OK;
+        auto *ch = new VelaControllerCompletedHandler(slot_, env);
+        env->CreateCoreWebView2Controller(slot_->hwnd, ch);
+        ch->Release();
+        return S_OK;
+    }
+};
+#endif
+
+extern "C" {
+
+VELA_API uint32_t vela_platform_abi_version(void) { return VELA_PLATFORM_ABI_VERSION; }
+
+VELA_API uint32_t vela_platform_probe_capabilities_u32(void) {
+    return VELA_CAP_CUSTOM_SCHEME | VELA_CAP_SCRIPT_MESSAGE_REPLY | VELA_CAP_CUSTOM_CHROME | VELA_CAP_MULTI_WINDOW | VELA_CAP_HI_DPI;
+}
+
+VELA_API int32_t vela_platform_probe_capabilities(uint32_t *out) {
+    if (!out) return fail_err(VELA_ERR_INVALID_ARG, "out_flags is NULL");
+    *out = vela_platform_probe_capabilities_u32();
+    return fail_err(VELA_OK, "");
+}
+
+VELA_API int32_t vela_last_error_code(void) { return g_last_err_code; }
+VELA_API const char *vela_last_error_message(void) { return g_last_err_msg; }
+
+VELA_API uint64_t vela_platform_create(uint32_t expected_abi) {
+    if (expected_abi != VELA_PLATFORM_ABI_VERSION) {
+        fail_err(VELA_ERR_ABI_MISMATCH, "ABI mismatch");
+        return 0;
+    }
+    lock_global();
+    if (g_host && !g_host->closed) {
+        LeaveCriticalSection(&g_host_lock);
+        fail_err(VELA_ERR_INVALID_ARG, "host active");
+        return 0;
+    }
+    if (g_host) {
+        DeleteCriticalSection(&g_host->lock);
+        free(g_host);
+        g_host = NULL;
+    }
+    g_host = (VelaHostState *)calloc(1, sizeof(VelaHostState));
+    if (!g_host) {
+        LeaveCriticalSection(&g_host_lock);
+        fail_err(VELA_ERR_PLATFORM, "oom");
+        return 0;
+    }
+    HRESULT hr_com = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    g_host->com_inited = (hr_com == S_OK || hr_com == S_FALSE) ? 1 : 0;
+    g_host->magic = VELA_HOST_MAGIC;
+    g_host->handle_id = g_next_host_id++;
+    g_host->next_window_id = 1;
+    g_host->next_request_id = 1;
+    g_host->main_thread_id = GetCurrentThreadId();
+    InitializeCriticalSection(&g_host->lock);
+    uint64_t id = g_host->handle_id;
+    LeaveCriticalSection(&g_host_lock);
+    fail_err(VELA_OK, "");
+    return id;
+}
+
+VELA_API int32_t vela_platform_destroy(uint64_t h) {
+    if (!h) return fail_err(VELA_ERR_INVALID_HANDLE, "null host");
+    lock_global();
+    if (!g_host || g_host->magic != VELA_HOST_MAGIC || g_host->handle_id != h) {
+        LeaveCriticalSection(&g_host_lock);
+        return fail_err(VELA_ERR_INVALID_HANDLE, "unknown host");
+    }
+    if (g_host->closed) {
+        LeaveCriticalSection(&g_host_lock);
+        return fail_err(VELA_OK, "");
+    }
+    g_host->closed = 1;
+    VelaHostState *host = g_host;
+    LeaveCriticalSection(&g_host_lock);
+
+    EnterCriticalSection(&host->lock);
+    for (uint32_t i = 0; i < VELA_MAX_WINDOWS; i++) destroy_slot_locked(host, &host->windows[i]);
+    while (host->q_count > 0) {
+        free_ev(&host->queue[host->q_head]);
+        host->q_head = (host->q_head + 1u) % VELA_EVENT_QUEUE_CAP;
+        host->q_count--;
+    }
+    if (host->has_current) {
+        free_ev(&host->current_event);
+        host->has_current = 0;
+    }
+    if (host->wv2_loader) { FreeLibrary(host->wv2_loader); host->wv2_loader = NULL; }
+    LeaveCriticalSection(&host->lock);
+    if (host->com_inited) { CoUninitialize(); host->com_inited = 0; }
+    return fail_err(VELA_OK, "");
+}
+
+VELA_API uint64_t vela_window_create(uint64_t h, const char *title, int32_t w, int32_t ht, uint32_t flags) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return 0; }
+    if (!is_main_thread(host)) { fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required"); return 0; }
+    if (w <= 0 || ht <= 0) { fail_err(VELA_ERR_INVALID_ARG, "dimensions <= 0"); return 0; }
+
+#ifdef VELA_HAS_WEBVIEW2
+    if (!host->wv2_loader) host->wv2_loader = LoadLibraryW(L"WebView2Loader.dll");
+    PFN_CreateCoreWebView2EnvironmentWithOptions pfn_create_env =
+        host->wv2_loader ? (PFN_CreateCoreWebView2EnvironmentWithOptions)GetProcAddress(host->wv2_loader, "CreateCoreWebView2EnvironmentWithOptions") : NULL;
+    if (!pfn_create_env) {
+        fail_err(VELA_ERR_UNSUPPORTED, "WebView2Loader.dll / WebView2 Runtime unavailable");
+        return 0;
+    }
+
+    static const wchar_t *kClass = L"VelaWindowClass";
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = vela_wnd_proc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = kClass;
+    RegisterClassExW(&wc);
+
+    EnterCriticalSection(&host->lock);
+    VelaWinSlot *slot = NULL;
+    for (uint32_t i = 0; i < VELA_MAX_WINDOWS; i++) {
+        if (!host->windows[i].active) { slot = &host->windows[i]; break; }
+    }
+    if (!slot) { LeaveCriticalSection(&host->lock); fail_err(VELA_ERR_PLATFORM, "max windows"); return 0; }
+    uint64_t wid = host->next_window_id++;
+    memset(slot, 0, sizeof(*slot));
+    slot->window_id = wid;
+    slot->nav_gen = 1;
+    slot->active = 1;
+    slot->host = host;
+    LeaveCriticalSection(&host->lock);
+
+    DWORD style = (flags & VELA_WIN_CUSTOM_CHROME) ? WS_POPUP : WS_OVERLAPPEDWINDOW;
+    if (!(flags & VELA_WIN_RESIZABLE) && style == WS_OVERLAPPEDWINDOW) style &= ~(WS_THICKFRAME | WS_MAXIMIZEBOX);
+    std::wstring wtitle = utf8_to_wide(title ? title : "Vela");
+    HWND hwnd = CreateWindowExW(0, kClass, wtitle.c_str(), style, CW_USEDEFAULT, CW_USEDEFAULT, w, ht, NULL, NULL, wc.hInstance, NULL);
+    if (!hwnd) { slot->active = 0; fail_err(VELA_ERR_PLATFORM, "CreateWindowExW failed"); return 0; }
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)slot);
+    slot->hwnd = hwnd;
+    if (!(flags & VELA_WIN_HIDDEN)) ShowWindow(hwnd, SW_SHOW);
+
+    auto *eh = new VelaEnvironmentCompletedHandler(slot);
+    HRESULT hr = pfn_create_env(NULL, NULL, NULL, eh);
+    eh->Release();
+    if (FAILED(hr)) {
+        EnterCriticalSection(&host->lock);
+        destroy_slot_locked(host, slot);
+        LeaveCriticalSection(&host->lock);
+        fail_err(VELA_ERR_PLATFORM, "CreateCoreWebView2EnvironmentWithOptions failed");
+        return 0;
+    }
+    fail_err(VELA_OK, "");
+    return wid;
+#else
+    (void)title; (void)flags;
+    fail_err(VELA_ERR_UNSUPPORTED, "built without VELA_HAS_WEBVIEW2");
+    return 0;
+#endif
+}
+
+VELA_API int32_t vela_window_destroy(uint64_t h, uint64_t wid) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread");
+    EnterCriticalSection(&host->lock);
+    VelaWinSlot *s = find_win_locked(host, wid);
+    if (!s) { LeaveCriticalSection(&host->lock); return fail_err(VELA_ERR_INVALID_HANDLE, "unknown window"); }
+    destroy_slot_locked(host, s);
+    LeaveCriticalSection(&host->lock);
+    return fail_err(VELA_OK, "");
+}
+
+VELA_API int32_t vela_window_set_title(uint64_t h, uint64_t wid, const char *title) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return VELA_ERR_INVALID_HANDLE;
+    if (!is_main_thread(host)) return VELA_ERR_NOT_MAIN_THREAD;
+    if (!title) return VELA_ERR_INVALID_ARG;
+    EnterCriticalSection(&host->lock);
+    VelaWinSlot *s = find_win_locked(host, wid);
+    HWND hwnd = s ? s->hwnd : NULL;
+    LeaveCriticalSection(&host->lock);
+    if (!hwnd) return VELA_ERR_INVALID_HANDLE;
+    SetWindowTextW(hwnd, utf8_to_wide(title).c_str());
+    return VELA_OK;
+}
+
+VELA_API int32_t vela_window_set_bounds(uint64_t h, uint64_t wid, int32_t x, int32_t y, int32_t w, int32_t ht) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return VELA_ERR_INVALID_HANDLE;
+    if (!is_main_thread(host)) return VELA_ERR_NOT_MAIN_THREAD;
+    if (w <= 0 || ht <= 0) return VELA_ERR_INVALID_ARG;
+    EnterCriticalSection(&host->lock);
+    VelaWinSlot *s = find_win_locked(host, wid);
+    HWND hwnd = s ? s->hwnd : NULL;
+    LeaveCriticalSection(&host->lock);
+    if (!hwnd) return VELA_ERR_INVALID_HANDLE;
+    SetWindowPos(hwnd, NULL, x, y, w, ht, SWP_NOZORDER | SWP_NOACTIVATE);
+    return VELA_OK;
+}
+
+VELA_API uint64_t vela_window_nav_generation(uint64_t h, uint64_t wid) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return 0;
+    EnterCriticalSection(&host->lock);
+    VelaWinSlot *s = find_win_locked(host, wid);
+    uint64_t ng = s ? s->nav_gen : 0;
+    LeaveCriticalSection(&host->lock);
+    return ng;
+}
+
+VELA_API int32_t vela_webview_load_url(uint64_t h, uint64_t wid, const char *url) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return VELA_ERR_INVALID_HANDLE;
+    if (!is_main_thread(host)) return VELA_ERR_NOT_MAIN_THREAD;
+    if (!url) return VELA_ERR_INVALID_ARG;
+#ifdef VELA_HAS_WEBVIEW2
+    EnterCriticalSection(&host->lock);
+    VelaWinSlot *s = find_win_locked(host, wid);
+    if (!s) { LeaveCriticalSection(&host->lock); return VELA_ERR_INVALID_HANDLE; }
+    std::string mapped = url;
+    if (mapped.rfind("vela://", 0) == 0) mapped = "https://vela.app/" + mapped.substr(7);
+    snprintf(s->pending_url, sizeof(s->pending_url), "%s", mapped.c_str());
+    ICoreWebView2 *wv = s->webview;
+    LeaveCriticalSection(&host->lock);
+    if (wv) wv->Navigate(utf8_to_wide(mapped.c_str()).c_str());
+    return VELA_OK;
+#else
+    (void)wid;
+    return fail_err(VELA_ERR_UNSUPPORTED, "built without VELA_HAS_WEBVIEW2");
+#endif
+}
+
+VELA_API int32_t vela_webview_eval_bridge_event(uint64_t h, uint64_t wid, uint64_t expected_ng, const char *json) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return VELA_ERR_INVALID_HANDLE;
+    if (!is_main_thread(host)) return VELA_ERR_NOT_MAIN_THREAD;
+    if (!json) return VELA_ERR_INVALID_ARG;
+#ifdef VELA_HAS_WEBVIEW2
+    EnterCriticalSection(&host->lock);
+    VelaWinSlot *s = find_win_locked(host, wid);
+    if (!s) { LeaveCriticalSection(&host->lock); return VELA_ERR_INVALID_HANDLE; }
+    if (s->nav_gen != expected_ng) { LeaveCriticalSection(&host->lock); return VELA_ERR_STALE_GENERATION; }
+    ICoreWebView2 *wv = s->webview;
+    LeaveCriticalSection(&host->lock);
+    if (!wv) return VELA_ERR_INVALID_HANDLE;
+    wv->PostWebMessageAsString(utf8_to_wide(json).c_str());
+    return VELA_OK;
+#else
+    (void)wid; (void)expected_ng;
+    return fail_err(VELA_ERR_UNSUPPORTED, "built without VELA_HAS_WEBVIEW2");
+#endif
+}
+
+VELA_API int32_t vela_webview_message_reply(uint64_t h, uint64_t rid, uint64_t expected_ng, const char *reply) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return VELA_ERR_INVALID_HANDLE;
+    if (!is_main_thread(host)) return VELA_ERR_NOT_MAIN_THREAD;
+    if (!reply) return VELA_ERR_INVALID_ARG;
+#ifdef VELA_HAS_WEBVIEW2
+    uint64_t cur_ng = 0, wid = 0;
+    void *tok = pop_pending(host, rid, 0, &cur_ng, &wid);
+    if (!tok) return VELA_ERR_INVALID_HANDLE;
+    if (cur_ng != expected_ng) return VELA_ERR_STALE_GENERATION;
+    EnterCriticalSection(&host->lock);
+    VelaWinSlot *s = find_win_locked(host, wid);
+    ICoreWebView2 *wv = s ? s->webview : NULL;
+    LeaveCriticalSection(&host->lock);
+    if (!wv) return VELA_ERR_INVALID_HANDLE;
+    wv->PostWebMessageAsString(utf8_to_wide(reply).c_str());
+    return VELA_OK;
+#else
+    (void)rid; (void)expected_ng;
+    return fail_err(VELA_ERR_UNSUPPORTED, "built without VELA_HAS_WEBVIEW2");
+#endif
+}
+
+VELA_API int32_t vela_webview_resource_reply(uint64_t h, uint64_t rid, int32_t status, const char *mime, const char *csp, const uint8_t *body, uint64_t len) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return VELA_ERR_INVALID_HANDLE;
+    if (!is_main_thread(host)) return VELA_ERR_NOT_MAIN_THREAD;
+#ifdef VELA_HAS_WEBVIEW2
+    VelaPendingWebRes *pr = (VelaPendingWebRes *)pop_pending(host, rid, 1, NULL, NULL);
+    if (!pr) return VELA_ERR_INVALID_HANDLE;
+    IStream *stream = SHCreateMemStream(body, (UINT)len);
+    std::string headers = "Content-Type: " + std::string(mime ? mime : "application/octet-stream") + "\r\nCache-Control: no-store";
+    if (csp && csp[0]) headers += "\r\nContent-Security-Policy: " + std::string(csp);
+    ICoreWebView2WebResourceResponse *resp = NULL;
+    HRESULT hr = pr->env->CreateWebResourceResponse(stream, status > 0 ? status : 200, L"OK", utf8_to_wide(headers.c_str()).c_str(), &resp);
+    if (SUCCEEDED(hr) && resp) {
+        pr->args->put_Response(resp);
+        resp->Release();
+    }
+    if (stream) stream->Release();
+    release_pending_res(pr);
+    return SUCCEEDED(hr) ? VELA_OK : fail_err(VELA_ERR_PLATFORM, "CreateWebResourceResponse failed");
+#else
+    (void)rid; (void)status; (void)mime; (void)csp; (void)body; (void)len;
+    return fail_err(VELA_ERR_UNSUPPORTED, "built without VELA_HAS_WEBVIEW2");
+#endif
+}
+
+VELA_API int32_t vela_webview_resource_reply_file(uint64_t h, uint64_t rid, int32_t status, const char *mime, const char *csp, const char *path) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return VELA_ERR_INVALID_HANDLE;
+    if (!is_main_thread(host)) return VELA_ERR_NOT_MAIN_THREAD;
+    if (!path) return VELA_ERR_INVALID_ARG;
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        static const uint8_t nf[] = "Not Found";
+        return vela_webview_resource_reply(h, rid, 404, "text/plain; charset=utf-8", csp, nf, sizeof(nf) - 1);
+    }
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *buf = (sz > 0) ? (uint8_t *)malloc((size_t)sz) : NULL;
+    size_t got = (buf && sz > 0) ? fread(buf, 1, (size_t)sz, f) : 0;
+    fclose(f);
+    int32_t rc = vela_webview_resource_reply(h, rid, status, mime, csp, buf, (uint64_t)got);
+    free(buf);
+    return rc;
+}
+
+VELA_API int32_t vela_webview_snapshot_png(uint64_t h, uint64_t wid, const char *png_path) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return VELA_ERR_INVALID_HANDLE;
+    if (!png_path || !png_path[0]) return VELA_ERR_INVALID_ARG;
+    EnterCriticalSection(&host->lock);
+    VelaWinSlot *s = find_win_locked(host, wid);
+    LeaveCriticalSection(&host->lock);
+    if (!s) return VELA_ERR_INVALID_HANDLE;
+    return fail_err(VELA_ERR_UNSUPPORTED, "snapshot_png not implemented on Windows leaf shim");
+}
+
+VELA_API int32_t vela_platform_pump_once(uint64_t h, int32_t timeout_ms) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return VELA_ERR_INVALID_HANDLE;
+    if (!is_main_thread(host)) return VELA_ERR_NOT_MAIN_THREAD;
+    if (timeout_ms > 0) MsgWaitForMultipleObjects(0, NULL, FALSE, (DWORD)timeout_ms, QS_ALLINPUT);
+    MSG msg;
+    while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
+        if (msg.message != VELA_WM_WAKEUP) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    return VELA_OK;
+}
+
+VELA_API int32_t vela_platform_poll_event(uint64_t h) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return 0;
+    EnterCriticalSection(&host->lock);
+    if (host->has_current) { free_ev(&host->current_event); host->has_current = 0; }
+    if (host->q_count == 0) { LeaveCriticalSection(&host->lock); return 0; }
+    host->current_event = host->queue[host->q_head];
+    memset(&host->queue[host->q_head], 0, sizeof(VelaQueuedEvent));
+    host->q_head = (host->q_head + 1u) % VELA_EVENT_QUEUE_CAP;
+    host->q_count--;
+    host->has_current = 1;
+    LeaveCriticalSection(&host->lock);
+    return 1;
+}
+
+VELA_API int32_t vela_event_kind(uint64_t h) { VelaHostState *s = lookup_host(h); return (s && s->has_current) ? s->current_event.kind : VELA_EVENT_NONE; }
+VELA_API uint64_t vela_event_window_id(uint64_t h) { VelaHostState *s = lookup_host(h); return (s && s->has_current) ? s->current_event.window_id : 0; }
+VELA_API uint64_t vela_event_request_id(uint64_t h) { VelaHostState *s = lookup_host(h); return (s && s->has_current) ? s->current_event.request_id : 0; }
+VELA_API uint64_t vela_event_nav_gen(uint64_t h) { VelaHostState *s = lookup_host(h); return (s && s->has_current) ? s->current_event.nav_gen : 0; }
+VELA_API int32_t vela_event_is_main_frame(uint64_t h) { VelaHostState *s = lookup_host(h); return (s && s->has_current) ? s->current_event.is_main_frame : 0; }
+VELA_API const char *vela_event_origin(uint64_t h) { VelaHostState *s = lookup_host(h); return (s && s->has_current && s->current_event.origin) ? s->current_event.origin : ""; }
+VELA_API const char *vela_event_payload(uint64_t h) { VelaHostState *s = lookup_host(h); return (s && s->has_current && s->current_event.payload) ? s->current_event.payload : ""; }
+
+VELA_API int32_t vela_event_ack(uint64_t h) {
+    VelaHostState *s = lookup_host(h);
+    if (!s) return VELA_ERR_INVALID_HANDLE;
+    EnterCriticalSection(&s->lock);
+    if (s->has_current) { free_ev(&s->current_event); s->has_current = 0; }
+    LeaveCriticalSection(&s->lock);
+    return VELA_OK;
+}
+
+} /* extern "C" */

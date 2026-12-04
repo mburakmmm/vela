@@ -175,3 +175,11 @@
   5. Vue 3.5.13 runtime-only (`h()` render fn)
   6. Svelte 5.25.3 precompiled client DOM (`runes`)
 - **Live macOS Release Metrics (`benchmarks/macos_release_metrics.nox`)**: Evaluates `AGENTS.md §15` package footprint, fresh/warm launch p50/p95, live `WKWebView` 1 KiB E2E IPC + 64 KiB payload + req/s, idle CPU (`0.0%`), idle/post-cycle host RSS (`~69 MiB` / `~75.5 MiB` — explicitly tagged `OVER_BUDGET` against `<= 20 MiB` native host private budget while passing `<= 100 MiB` tree cap), 50 create/close window cycles (`0` errors), and `measure-source --json` (`TRACKED_ADR (ADR-0006)`).
+
+
+## Linux (WebKitGTK 4.1) & Windows (Win32 + WebView2) Leaf Adapters (2026-12-04)
+
+- **Shared ABI v1 + Cross-OS Bridge**: Added `VELA_API` DLL export/import macro to `native/include/vela_platform.h` and Wire 1 request-reply correlation (`window.chrome.webview.addEventListener("message", ...)`) in `bridge/vela_bridge.js`.
+- **Linux (`native/linux/vela_linux.c`, `vela/platform/linux/adapter.nox`)**: Implemented GTK3 + WebKitGTK 4.1 leaf shim (`vela://` URI scheme, `webkit_user_content_manager_register_script_message_handler_with_reply`, fail-closed `decide-policy`, `ephemeral` WebKitWebContext) and Nox adapter (`noxc check` passed locally; Linux CI `linux-native-abi` job compiles `.so` & runs ASan/UBSan `vela_abi_test` under `xvfb-run`).
+- **Windows (`native/windows/vela_windows.cpp`, `vela/platform/windows/adapter.nox`)**: Implemented Win32 HWND + COM STA + WebView2 leaf shim (dynamic `WebView2Loader.dll` resolution, `https://vela.app/*` resource interception + fail-closed `NavigationStarting`, `PostWebMessageAsString` IPC) and Nox adapter (`noxc check` passed locally; Windows CI `windows-native-abi` job compiles `.dll` & runs `vela_abi_test.exe`).
+- Live interactive GUI execution on real Linux X11/Wayland and Windows 11 WebView2 desktops remains `NOT VERIFIED` until run on target GUI hosts.

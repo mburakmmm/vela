@@ -15,10 +15,10 @@
 
 | Target | WebView Engine | Minimum OS Candidate | Build / ABI | Unit / Contract | Live GUI / Package | Status |
 |---|---|---|---|---|---|---|
-| `macos-arm64` | `WKWebView` (System) | macOS 13+ | Probed in P0 | Probed in P1 | Pending GUI host | Tier 1 (Primary P0/P1) |
-| `macos-x64` | `WKWebView` (System) | macOS 13+ | `NOT VERIFIED` | `NOT VERIFIED` | `NOT VERIFIED` | Requires x64 runner |
-| `windows-x64` | `WebView2` (Evergreen) | Windows 11 | `NOT VERIFIED` | `NOT VERIFIED` | `NOT VERIFIED` | Requires Windows host |
-| `linux-x64` | `WebKitGTK 4.1` (GTK3/libsoup3) | Ubuntu 24.04 LTS | `NOT VERIFIED` | `NOT VERIFIED` | `NOT VERIFIED` | Requires Linux X11/Wayland |
+| `macos-arm64` | `WKWebView` (System) | macOS 13+ | Verified (clang + ASan/UBSan) | `22/22` passed | Verified (6-stack showcase + bench) | Tier 1 (Verified on Apple M4) |
+| `macos-x64` | `WKWebView` (System) | macOS 13+ | CI `macos-latest` | Unit tests pass | `NOT VERIFIED` | Tier 1 candidate |
+| `windows-x64` | `WebView2` (Evergreen) | Windows 11 | `native/windows/vela_windows.cpp` added (CI pending) | `vela/platform/windows/adapter.nox` (`noxc check`) | `NOT VERIFIED` | Pending Windows GUI run |
+| `linux-x64` | `WebKitGTK 4.1` (GTK3/libsoup3) | Ubuntu 24.04 LTS | `native/linux/vela_linux.c` added (CI pending) | `vela/platform/linux/adapter.nox` (`noxc check`) | `NOT VERIFIED` | Pending Linux X11/Wayland GUI run |
 | `linux-arm64` | `WebKitGTK 4.1` | Ubuntu 24.04 LTS | `NOT VERIFIED` | `NOT VERIFIED` | `NOT VERIFIED` | Requires Linux arm64 |
 
 ## 3. Nox 2.2.183 FFI & Feature Findings

@@ -74,6 +74,8 @@ jobs:
             vela/window/registry.nox \
             vela/window/profile.nox \
             vela/platform/adapter.nox \
+            vela/platform/linux/adapter.nox \
+            vela/platform/windows/adapter.nox \
             vela/services/fs.nox \
             vela/services/storage.nox \
             vela/services/shell.nox \
@@ -101,8 +103,10 @@ jobs:
             vela/codegen/generator.nox \
             vela/cli/source_stats.nox \
             vela/cli/scaffold.nox \
+            vela/cli/release_gate.nox \
             vela/cli/main.nox \
             examples/multiwindow/generated/vela_bindings_gen.nox \
+            scripts/release_gate.nox \
             scripts/measure_source.nox; do
             noxc check "$f"
           done
@@ -205,3 +209,79 @@ jobs:
           path: |
             build/source-ratio.json
             build/build-sizes.txt
+
+  linux-native-abi:
+    name: Linux Leaf Shim (WebKitGTK 4.1) & ASan/UBSan ABI
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux GTK3 / WebKitGTK 4.1 & Xvfb
+        run: sudo apt-get update && sudo apt-get install -y build-essential curl pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev xvfb
+
+      - name: Install Nox
+        run: |
+          curl -fsSL https://noxlang.com/install.sh | NOX_VERSION="${{ env.NOX_VERSION }}" bash
+          echo "$HOME/.nox-lang/bin" >> "$GITHUB_PATH"
+
+      - name: Compile Linux WebKitGTK 4.1 leaf shim
+        run: |
+          mkdir -p build
+          gcc -shared -fPIC -Wall -Wextra -Werror \
+            -I native/include $(pkg-config --cflags webkit2gtk-4.1 gtk+-3.0) \
+            native/linux/vela_linux.c \
+            $(pkg-config --libs webkit2gtk-4.1 gtk+-3.0) -lpthread \
+            -o build/libvela_linux.so
+          ls -lh build/libvela_linux.so
+
+      - name: Run C ABI conformance & sanitizer suite (ASan + UBSan)
+        run: |
+          gcc -Wall -Wextra -Werror -fsanitize=address,undefined \
+            -I native/include tests/abi/vela_abi_test.c build/libvela_linux.so \
+            -Wl,-rpath,'$ORIGIN' -o build/vela_abi_test
+          ASAN_OPTIONS=detect_leaks=0 xvfb-run -a ./build/vela_abi_test
+
+      - name: Type-check Linux Nox adapter
+        run: noxc check vela/platform/linux/adapter.nox
+
+  windows-native-abi:
+    name: Windows Leaf Shim (Win32 + WebView2) & C ABI
+    runs-on: windows-latest
+
+    steps:
+      - name: Configure Git line endings
+        run: git config --global core.autocrlf false
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC x64 Developer Environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install Nox (Windows)
+        shell: powershell
+        run: |
+          $env:NOX_VERSION = "${{ env.NOX_VERSION }}"
+          irm https://noxlang.com/install.ps1 | iex
+          echo "$env:USERPROFILE\.nox-lang\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Download pinned WebView2 SDK headers (1.0.2903.40)
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force -Path build/wv2 | Out-Null
+          Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.2903.40" -OutFile "build/wv2.zip"
+          Expand-Archive -Path "build/wv2.zip" -DestinationPath "build/wv2" -Force
+
+      - name: Compile Windows Win32/WebView2 leaf shim & run C ABI test
+        shell: cmd
+        run: |
+          cl.exe /nologo /LD /EHsc /W3 /DVELA_BUILDING_DLL /DVELA_HAS_WEBVIEW2 /I native\include /I build\wv2\build\native\include native\windows\vela_windows.cpp /link /OUT:build\vela_windows.dll /IMPLIB:build\vela_windows.lib
+          cl.exe /nologo /W3 /I native\include tests\abi\vela_abi_test.c build\vela_windows.lib /Fe:build\vela_abi_test.exe
+          build\vela_abi_test.exe
+
+      - name: Type-check Windows Nox adapter
+        run: noxc check vela/platform/windows/adapter.nox

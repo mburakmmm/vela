@@ -9,8 +9,48 @@
   const DEFAULT_TIMEOUT_MS = 30000;
   let nextSeq = 1;
   const listeners = new Map();
+  const pendingReplies = new Map();
 
-  function sendNative(rawWire) {
+  function dispatchEventMsg(msg) {
+    if (!msg || msg.v !== WIRE_VERSION || msg.kind !== "event") return;
+    const set = listeners.get(msg.event);
+    if (!set) return;
+    for (const fn of set) {
+      try {
+        fn(msg.data);
+      } catch (_) {
+        /* isolate listener errors */
+      }
+    }
+  }
+
+  function handleWebView2Incoming(raw) {
+    const str = typeof raw === "string" ? raw : JSON.stringify(raw);
+    try {
+      const msg = typeof raw === "string" ? JSON.parse(raw) : raw;
+      if (msg && msg.v === WIRE_VERSION && msg.kind === "res" && pendingReplies.has(msg.id)) {
+        const resolveFn = pendingReplies.get(msg.id);
+        pendingReplies.delete(msg.id);
+        resolveFn(str);
+        return;
+      }
+      dispatchEventMsg(msg);
+    } catch (_) {
+      /* ignore malformed frame */
+    }
+  }
+
+  if (
+    window.chrome &&
+    window.chrome.webview &&
+    typeof window.chrome.webview.addEventListener === "function"
+  ) {
+    window.chrome.webview.addEventListener("message", (ev) => {
+      handleWebView2Incoming(ev && ev.data);
+    });
+  }
+
+  function sendNative(reqId, rawWire) {
     if (
       window.webkit &&
       window.webkit.messageHandlers &&
@@ -24,8 +64,10 @@
       window.chrome.webview &&
       typeof window.chrome.webview.postMessage === "function"
     ) {
-      window.chrome.webview.postMessage(rawWire);
-      return Promise.resolve(null);
+      return new Promise((resolve) => {
+        pendingReplies.set(reqId, resolve);
+        window.chrome.webview.postMessage(rawWire);
+      });
     }
     return Promise.reject(new Error("ERR_UNSUPPORTED: native Vela transport unavailable"));
   }
@@ -84,8 +126,9 @@
         signal.addEventListener("abort", onAbort, { once: true });
       }
 
-      sendNative(payload).then(
+      sendNative(reqId, payload).then(
         (rawReply) => {
+          pendingReplies.delete(reqId);
           if (settled) return;
           if (typeof rawReply !== "string") {
             finishErr(new Error("ERR_WIRE_INVALID: non-string native reply"));
@@ -108,7 +151,10 @@
             finishErr(e);
           }
         },
-        (err) => finishErr(err)
+        (err) => {
+          pendingReplies.delete(reqId);
+          finishErr(err);
+        }
       );
     });
   }
@@ -136,17 +182,7 @@
     value: (rawJson) => {
       if (typeof rawJson !== "string") return;
       try {
-        const msg = JSON.parse(rawJson);
-        if (!msg || msg.v !== WIRE_VERSION || msg.kind !== "event") return;
-        const set = listeners.get(msg.event);
-        if (!set) return;
-        for (const fn of set) {
-          try {
-            fn(msg.data);
-          } catch (_) {
-            /* isolate listener errors */
-          }
-        }
+        dispatchEventMsg(JSON.parse(rawJson));
       } catch (_) {
         /* ignore malformed event frames */
       }

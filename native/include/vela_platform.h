@@ -19,6 +19,16 @@ extern "C" {
 
 #define VELA_PLATFORM_ABI_VERSION 1u
 
+#ifdef _WIN32
+#  ifdef VELA_BUILDING_DLL
+#    define VELA_API __declspec(dllexport)
+#  else
+#    define VELA_API __declspec(dllimport)
+#  endif
+#else
+#  define VELA_API
+#endif
+
 /* Result codes returned by all C ABI calls. */
 enum VelaResult {
     VELA_OK = 0,
@@ -65,41 +75,41 @@ enum VelaEventKind {
 };
 
 /* ABI & diagnostics (caller thread: any). */
-uint32_t vela_platform_abi_version(void);
-int32_t vela_platform_probe_capabilities(uint32_t *out_flags);
-uint32_t vela_platform_probe_capabilities_u32(void);
-int32_t vela_last_error_code(void);
-const char *vela_last_error_message(void);
+VELA_API uint32_t vela_platform_abi_version(void);
+VELA_API int32_t vela_platform_probe_capabilities(uint32_t *out_flags);
+VELA_API uint32_t vela_platform_probe_capabilities_u32(void);
+VELA_API int32_t vela_last_error_code(void);
+VELA_API const char *vela_last_error_message(void);
 
 /* Platform lifecycle (caller thread: OS main thread for GUI operations). */
-uint64_t vela_platform_create(uint32_t expected_abi_version);
-int32_t vela_platform_destroy(uint64_t host_handle);
+VELA_API uint64_t vela_platform_create(uint32_t expected_abi_version);
+VELA_API int32_t vela_platform_destroy(uint64_t host_handle);
 
 /* Window & WebView lifecycle (caller thread: OS main thread). */
-uint64_t vela_window_create(uint64_t host_handle, const char *title, int32_t width, int32_t height, uint32_t flags);
-int32_t vela_window_destroy(uint64_t host_handle, uint64_t window_id);
-int32_t vela_window_set_title(uint64_t host_handle, uint64_t window_id, const char *title);
-int32_t vela_window_set_bounds(uint64_t host_handle, uint64_t window_id, int32_t x, int32_t y, int32_t w, int32_t h);
-uint64_t vela_window_nav_generation(uint64_t host_handle, uint64_t window_id);
+VELA_API uint64_t vela_window_create(uint64_t host_handle, const char *title, int32_t width, int32_t height, uint32_t flags);
+VELA_API int32_t vela_window_destroy(uint64_t host_handle, uint64_t window_id);
+VELA_API int32_t vela_window_set_title(uint64_t host_handle, uint64_t window_id, const char *title);
+VELA_API int32_t vela_window_set_bounds(uint64_t host_handle, uint64_t window_id, int32_t x, int32_t y, int32_t w, int32_t h);
+VELA_API uint64_t vela_window_nav_generation(uint64_t host_handle, uint64_t window_id);
 
-int32_t vela_webview_load_url(uint64_t host_handle, uint64_t window_id, const char *url);
-int32_t vela_webview_eval_bridge_event(uint64_t host_handle, uint64_t window_id, uint64_t expected_nav_gen, const char *json_payload);
-int32_t vela_webview_message_reply(uint64_t host_handle, uint64_t request_id, uint64_t expected_nav_gen, const char *json_reply);
-int32_t vela_webview_resource_reply(uint64_t host_handle, uint64_t request_id, int32_t status_code, const char *mime_type, const char *csp_header, const uint8_t *body, uint64_t body_len);
-int32_t vela_webview_resource_reply_file(uint64_t host_handle, uint64_t request_id, int32_t status_code, const char *mime_type, const char *csp_header, const char *canonical_file_path);
-int32_t vela_webview_snapshot_png(uint64_t host_handle, uint64_t window_id, const char *png_path);
+VELA_API int32_t vela_webview_load_url(uint64_t host_handle, uint64_t window_id, const char *url);
+VELA_API int32_t vela_webview_eval_bridge_event(uint64_t host_handle, uint64_t window_id, uint64_t expected_nav_gen, const char *json_payload);
+VELA_API int32_t vela_webview_message_reply(uint64_t host_handle, uint64_t request_id, uint64_t expected_nav_gen, const char *json_reply);
+VELA_API int32_t vela_webview_resource_reply(uint64_t host_handle, uint64_t request_id, int32_t status_code, const char *mime_type, const char *csp_header, const uint8_t *body, uint64_t body_len);
+VELA_API int32_t vela_webview_resource_reply_file(uint64_t host_handle, uint64_t request_id, int32_t status_code, const char *mime_type, const char *csp_header, const char *canonical_file_path);
+VELA_API int32_t vela_webview_snapshot_png(uint64_t host_handle, uint64_t window_id, const char *png_path);
 
 /* Event loop & main-thread event queue draining (caller thread: OS main thread). */
-int32_t vela_platform_pump_once(uint64_t host_handle, int32_t timeout_ms);
-int32_t vela_platform_poll_event(uint64_t host_handle);
-int32_t vela_event_kind(uint64_t host_handle);
-uint64_t vela_event_window_id(uint64_t host_handle);
-uint64_t vela_event_request_id(uint64_t host_handle);
-uint64_t vela_event_nav_gen(uint64_t host_handle);
-int32_t vela_event_is_main_frame(uint64_t host_handle);
-const char *vela_event_origin(uint64_t host_handle);
-const char *vela_event_payload(uint64_t host_handle);
-int32_t vela_event_ack(uint64_t host_handle);
+VELA_API int32_t vela_platform_pump_once(uint64_t host_handle, int32_t timeout_ms);
+VELA_API int32_t vela_platform_poll_event(uint64_t host_handle);
+VELA_API int32_t vela_event_kind(uint64_t host_handle);
+VELA_API uint64_t vela_event_window_id(uint64_t host_handle);
+VELA_API uint64_t vela_event_request_id(uint64_t host_handle);
+VELA_API uint64_t vela_event_nav_gen(uint64_t host_handle);
+VELA_API int32_t vela_event_is_main_frame(uint64_t host_handle);
+VELA_API const char *vela_event_origin(uint64_t host_handle);
+VELA_API const char *vela_event_payload(uint64_t host_handle);
+VELA_API int32_t vela_event_ack(uint64_t host_handle);
 
 #ifdef __cplusplus
 }
