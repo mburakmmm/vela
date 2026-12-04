@@ -1,0 +1,174 @@
+# Vela Wire 1 typed IPC envelope parser, validator, and encoder.
+
+import nox.json
+import nox.strings
+from nox.json import JsonError, JsonValue
+from vela.core.errors import ERR_PAYLOAD_TOO_LARGE, ERR_WIRE_INVALID, VelaError
+
+WIRE_VERSION: int = 1
+MAX_REQUEST_BYTES: int = 1048576
+MAX_RESPONSE_BYTES: int = 1048576
+MAX_NESTING_DEPTH: int = 32
+MAX_IN_FLIGHT_PER_VIEW: int = 128
+
+class WireRequest:
+    version: int
+    id: str
+    command: str
+    args_json: str
+
+    def __init__(self, version: int, id: str, command: str, args_json: str) -> None:
+        self.version = version
+        self.id = id
+        self.command = command
+        self.args_json = args_json
+
+class WireResponse:
+    version: int
+    id: str
+    ok: bool
+    result_json: str
+    error_code: str
+    error_message: str
+
+    def __init__(self, version: int, id: str, ok: bool, result_json: str, error_code: str, error_message: str) -> None:
+        self.version = version
+        self.id = id
+        self.ok = ok
+        self.result_json = result_json
+        self.error_code = error_code
+        self.error_message = error_message
+
+def _has_nul_byte(s: str) -> bool:
+    n: int = nox.strings.byte_len(s)
+    i: int = 0
+    while i < n:
+        if nox.strings.byte_at(s, i) == 0:
+            return True
+        i = i + 1
+    return False
+
+def _nesting_exceeds(s: str, max_depth: int) -> bool:
+    n: int = nox.strings.byte_len(s)
+    depth: int = 0
+    in_string: bool = False
+    escaped: bool = False
+    i: int = 0
+    while i < n:
+        c: int = nox.strings.byte_at(s, i)
+        i = i + 1
+        if in_string:
+            if escaped:
+                escaped = False
+            elif c == 92:
+                escaped = True
+            elif c == 34:
+                in_string = False
+        elif c == 34:
+            in_string = True
+        elif c == 91 or c == 123:
+            depth = depth + 1
+            if depth > max_depth:
+                return True
+        elif c == 93 or c == 125:
+            if depth > 0:
+                depth = depth - 1
+    return False
+
+def _is_forbidden_key(k: str) -> bool:
+    return k == "__proto__" or k == "constructor" or k == "prototype"
+
+def _validate_json_tree(v: JsonValue, depth: int) -> None:
+    if depth > MAX_NESTING_DEPTH:
+        raise VelaError(ERR_WIRE_INVALID, "JSON nesting exceeds limit 32")
+    if nox.json.is_number(v):
+        num_txt: str = nox.strings.lower(nox.json.number_text(v))
+        if nox.strings.contains(num_txt, "nan") or nox.strings.contains(num_txt, "inf"):
+            raise VelaError(ERR_WIRE_INVALID, "non-finite JSON number rejected")
+        return
+    if nox.json.is_array(v):
+        n: int = nox.json.array_len(v)
+        i: int = 0
+        while i < n:
+            _validate_json_tree(nox.json.array_get(v, i), depth + 1)
+            i = i + 1
+        return
+    if nox.json.is_object(v):
+        n: int = nox.json.object_len(v)
+        i: int = 0
+        while i < n:
+            k: str = nox.json.object_key(v, i)
+            if _is_forbidden_key(k):
+                raise VelaError(ERR_WIRE_INVALID, "forbidden prototype-pollution key: " + k)
+            _validate_json_tree(nox.json.object_value(v, i), depth + 1)
+            i = i + 1
+
+def _is_known_wire_key(k: str) -> bool:
+    return k == "v" or k == "kind" or k == "id" or k == "cmd" or k == "args"
+
+def parse_wire_request(raw: str, max_bytes: int = 1048576) -> WireRequest:
+    if nox.strings.byte_len(raw) == 0:
+        raise VelaError(ERR_WIRE_INVALID, "empty wire message")
+    if nox.strings.byte_len(raw) > max_bytes:
+        raise VelaError(ERR_PAYLOAD_TOO_LARGE, "wire request exceeds max_request_bytes")
+    if _has_nul_byte(raw):
+        raise VelaError(ERR_WIRE_INVALID, "NUL byte rejected in wire payload")
+    if _nesting_exceeds(raw, MAX_NESTING_DEPTH):
+        raise VelaError(ERR_WIRE_INVALID, "wire JSON nesting exceeds 32")
+
+    root: JsonValue = nox.json.parse("null")
+    try:
+        root = nox.json.parse(raw)
+    except JsonError as e:
+        raise VelaError(ERR_WIRE_INVALID, "malformed wire JSON: " + str(e))
+
+    if not nox.json.is_object(root):
+        raise VelaError(ERR_WIRE_INVALID, "wire message root must be an object")
+
+    _validate_json_tree(root, 1)
+
+    n: int = nox.json.object_len(root)
+    i: int = 0
+    while i < n:
+        k: str = nox.json.object_key(root, i)
+        if not _is_known_wire_key(k):
+            raise VelaError(ERR_WIRE_INVALID, "unknown or untrusted wire envelope key: " + k)
+        i = i + 1
+
+    try:
+        v_ver: int = nox.json.read_int(nox.json.get(root, "v"))
+        if v_ver != WIRE_VERSION:
+            raise VelaError(ERR_WIRE_INVALID, "unsupported wire version: " + str(v_ver))
+        kind: str = nox.json.read_str(nox.json.get(root, "kind"))
+        if kind != "req":
+            raise VelaError(ERR_WIRE_INVALID, "expected kind='req', got: " + kind)
+        req_id: str = nox.json.read_str(nox.json.get(root, "id"))
+        if len(nox.strings.trim(req_id)) == 0 or len(req_id) > 128:
+            raise VelaError(ERR_WIRE_INVALID, "invalid request correlation id")
+        cmd: str = nox.json.read_str(nox.json.get(root, "cmd"))
+        if len(nox.strings.trim(cmd)) == 0 or len(cmd) > 128:
+            raise VelaError(ERR_WIRE_INVALID, "invalid command name")
+        v_args: JsonValue = nox.json.get_or_null(root, "args")
+        args_json: str = "{}"
+        if not nox.json.is_null(v_args):
+            if not nox.json.is_object(v_args):
+                raise VelaError(ERR_WIRE_INVALID, "wire args must be an object or null")
+            args_json = nox.json.dump(v_args)
+        return WireRequest(v_ver, req_id, cmd, args_json)
+    except JsonError as e:
+        raise VelaError(ERR_WIRE_INVALID, "missing or invalid wire field: " + str(e))
+
+def encode_wire_ok(req_id: str, result_json: str) -> str:
+    payload: str = result_json
+    if len(nox.strings.trim(payload)) == 0:
+        payload = "null"
+    return "{\"v\":" + str(WIRE_VERSION) + ",\"kind\":\"res\",\"id\":" + nox.json.dump_string(req_id) + ",\"ok\":true,\"result\":" + payload + "}"
+
+def encode_wire_error(req_id: str, code: str, message: str) -> str:
+    return "{\"v\":" + str(WIRE_VERSION) + ",\"kind\":\"res\",\"id\":" + nox.json.dump_string(req_id) + ",\"ok\":false,\"error\":{\"code\":" + nox.json.dump_string(code) + ",\"message\":" + nox.json.dump_string(message) + "}}"
+
+def encode_wire_event(event_name: str, payload_json: str) -> str:
+    payload: str = payload_json
+    if len(nox.strings.trim(payload)) == 0:
+        payload = "null"
+    return "{\"v\":" + str(WIRE_VERSION) + ",\"kind\":\"event\",\"event\":" + nox.json.dump_string(event_name) + ",\"data\":" + payload + "}"

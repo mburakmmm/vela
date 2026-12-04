@@ -1,0 +1,58 @@
+import nox.test
+from vela.core.errors import ERR_INVALID_STATE, VelaError
+from vela.core.lifecycle import APP_CLOSED, APP_CREATED, APP_FAILED, APP_RUNNING, APP_STARTING, AppLifecycle, WIN_CLOSED, WIN_CRASHED, WIN_CREATED, WIN_OPEN, WindowLifecycle
+
+# 1. Valid App lifecycle transitions
+app: AppLifecycle = AppLifecycle()
+nox.test.assert_eq_int(app.state, APP_CREATED, "initial app state")
+app.begin_start()
+nox.test.assert_eq_int(app.state, APP_STARTING, "starting state")
+app.mark_running()
+nox.test.assert_eq_int(app.state, APP_RUNNING, "running state")
+nox.test.assert_true(app.is_running(), "app is running")
+app.begin_close()
+app.mark_closed()
+nox.test.assert_eq_int(app.state, APP_CLOSED, "closed state")
+
+# Double close is idempotent
+app.begin_close()
+app.mark_closed()
+nox.test.assert_eq_int(app.state, APP_CLOSED, "double close idempotent")
+
+# 2. Invalid App transitions fail closed
+bad: AppLifecycle = AppLifecycle()
+threw: bool = False
+try:
+    bad.mark_running()
+except VelaError as e:
+    threw = e.code == ERR_INVALID_STATE
+nox.test.assert_true(threw, "CREATED -> RUNNING must fail")
+
+threw_fail_closed: bool = False
+try:
+    app.mark_failed("late")
+except VelaError as e:
+    threw_fail_closed = e.code == ERR_INVALID_STATE
+nox.test.assert_true(threw_fail_closed, "CLOSED -> FAILED must fail")
+
+# 3. Failed state can still close cleanly
+f_app: AppLifecycle = AppLifecycle()
+f_app.begin_start()
+f_app.mark_failed("init boom")
+nox.test.assert_eq_int(f_app.state, APP_FAILED, "failed state")
+f_app.begin_close()
+f_app.mark_closed()
+nox.test.assert_eq_int(f_app.state, APP_CLOSED, "failed app closes")
+
+# 4. Window lifecycle transitions
+win: WindowLifecycle = WindowLifecycle()
+nox.test.assert_eq_int(win.state, WIN_CREATED, "win created")
+win.mark_open()
+nox.test.assert_eq_int(win.state, WIN_OPEN, "win open")
+win.mark_crashed()
+nox.test.assert_eq_int(win.state, WIN_CRASHED, "win crashed")
+win.begin_close()
+win.mark_closed()
+nox.test.assert_eq_int(win.state, WIN_CLOSED, "win closed")
+
+print("lifecycle_test: PASS")

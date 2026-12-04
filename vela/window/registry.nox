@@ -1,0 +1,87 @@
+# Vela window registry with generation tracking and deterministic cleanup.
+
+from vela.core.errors import ERR_INVALID_STATE, ERR_NOT_FOUND, VelaError
+from vela.core.lifecycle import WIN_CLOSED, WindowLifecycle
+
+class WindowRecord:
+    window_id: str
+    native_handle: int
+    webview_id: int
+    nav_generation: int
+    title: str
+    width: int
+    height: int
+    lifecycle: WindowLifecycle
+    close_veto: bool
+
+    def __init__(self, window_id: str, native_handle: int, webview_id: int, title: str, width: int, height: int) -> None:
+        self.window_id = window_id
+        self.native_handle = native_handle
+        self.webview_id = webview_id
+        self.nav_generation = 1
+        self.title = title
+        self.width = width
+        self.height = height
+        self.lifecycle = WindowLifecycle()
+        self.lifecycle.mark_open()
+        self.close_veto = False
+
+class WindowRegistry:
+    by_id: dict[str, WindowRecord]
+    id_by_handle: dict[int, str]
+    next_webview_id: int
+
+    def __init__(self) -> None:
+        self.by_id = {}
+        self.id_by_handle = {}
+        self.next_webview_id = 1
+
+    def register(self, window_id: str, native_handle: int, title: str, width: int, height: int) -> WindowRecord:
+        if window_id in self.by_id:
+            raise VelaError(ERR_INVALID_STATE, "duplicate window id: " + window_id)
+        if native_handle <= 0:
+            raise VelaError(ERR_INVALID_STATE, "invalid native window handle")
+        wid: int = self.next_webview_id
+        self.next_webview_id = self.next_webview_id + 1
+        rec: WindowRecord = WindowRecord(window_id, native_handle, wid, title, width, height)
+        self.by_id[window_id] = rec
+        self.id_by_handle[native_handle] = window_id
+        return rec
+
+    def get(self, window_id: str) -> WindowRecord:
+        if not window_id in self.by_id:
+            raise VelaError(ERR_NOT_FOUND, "unknown window: " + window_id)
+        return self.by_id[window_id]
+
+    def has_window(self, window_id: str) -> bool:
+        return window_id in self.by_id
+
+    def window_id_for_handle(self, native_handle: int) -> str:
+        if not native_handle in self.id_by_handle:
+            return ""
+        return self.id_by_handle[native_handle]
+
+    def bump_nav_generation(self, window_id: str) -> int:
+        rec: WindowRecord = self.get(window_id)
+        rec.nav_generation = rec.nav_generation + 1
+        return rec.nav_generation
+
+    def close_and_remove(self, window_id: str) -> int:
+        rec: WindowRecord = self.get(window_id)
+        if rec.lifecycle.state != WIN_CLOSED:
+            rec.lifecycle.begin_close()
+            rec.lifecycle.mark_closed()
+        nh: int = rec.native_handle
+        del self.by_id[window_id]
+        if nh in self.id_by_handle:
+            del self.id_by_handle[nh]
+        return nh
+
+    def count(self) -> int:
+        return len(self.by_id)
+
+    def all_window_ids(self) -> list[str]:
+        ids: list[str] = []
+        for k in self.by_id:
+            ids.append(k)
+        return ids

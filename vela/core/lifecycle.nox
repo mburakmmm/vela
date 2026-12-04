@@ -1,0 +1,118 @@
+# Vela App and Window deterministic lifecycle state machines.
+
+from vela.core.errors import ERR_INVALID_STATE, VelaError
+
+APP_CREATED: int = 0
+APP_STARTING: int = 1
+APP_RUNNING: int = 2
+APP_CLOSING: int = 3
+APP_CLOSED: int = 4
+APP_FAILED: int = 5
+
+WIN_CREATED: int = 0
+WIN_OPEN: int = 1
+WIN_CLOSING: int = 2
+WIN_CLOSED: int = 3
+WIN_CRASHED: int = 4
+
+def app_state_name(state: int) -> str:
+    if state == APP_CREATED:
+        return "CREATED"
+    if state == APP_STARTING:
+        return "STARTING"
+    if state == APP_RUNNING:
+        return "RUNNING"
+    if state == APP_CLOSING:
+        return "CLOSING"
+    if state == APP_CLOSED:
+        return "CLOSED"
+    if state == APP_FAILED:
+        return "FAILED"
+    return "UNKNOWN"
+
+def window_state_name(state: int) -> str:
+    if state == WIN_CREATED:
+        return "CREATED"
+    if state == WIN_OPEN:
+        return "OPEN"
+    if state == WIN_CLOSING:
+        return "CLOSING"
+    if state == WIN_CLOSED:
+        return "CLOSED"
+    if state == WIN_CRASHED:
+        return "CRASHED"
+    return "UNKNOWN"
+
+class AppLifecycle:
+    state: int
+    failure_reason: str
+
+    def __init__(self) -> None:
+        self.state = APP_CREATED
+        self.failure_reason = ""
+
+    def begin_start(self) -> None:
+        if self.state != APP_CREATED:
+            raise VelaError(ERR_INVALID_STATE, "cannot start app from " + app_state_name(self.state))
+        self.state = APP_STARTING
+
+    def mark_running(self) -> None:
+        if self.state != APP_STARTING:
+            raise VelaError(ERR_INVALID_STATE, "cannot enter RUNNING from " + app_state_name(self.state))
+        self.state = APP_RUNNING
+
+    def begin_close(self) -> None:
+        if self.state == APP_CLOSING or self.state == APP_CLOSED:
+            return
+        if self.state != APP_STARTING and self.state != APP_RUNNING and self.state != APP_FAILED:
+            raise VelaError(ERR_INVALID_STATE, "cannot close app from " + app_state_name(self.state))
+        self.state = APP_CLOSING
+
+    def mark_closed(self) -> None:
+        if self.state == APP_CLOSED:
+            return
+        if self.state != APP_CLOSING:
+            raise VelaError(ERR_INVALID_STATE, "cannot mark CLOSED from " + app_state_name(self.state))
+        self.state = APP_CLOSED
+
+    def mark_failed(self, reason: str) -> None:
+        if self.state == APP_CLOSED:
+            raise VelaError(ERR_INVALID_STATE, "cannot fail already CLOSED app")
+        self.state = APP_FAILED
+        self.failure_reason = reason
+
+    def is_running(self) -> bool:
+        return self.state == APP_RUNNING
+
+class WindowLifecycle:
+    state: int
+
+    def __init__(self) -> None:
+        self.state = WIN_CREATED
+
+    def mark_open(self) -> None:
+        if self.state != WIN_CREATED:
+            raise VelaError(ERR_INVALID_STATE, "cannot open window from " + window_state_name(self.state))
+        self.state = WIN_OPEN
+
+    def begin_close(self) -> None:
+        if self.state == WIN_CLOSING or self.state == WIN_CLOSED:
+            return
+        if self.state != WIN_OPEN and self.state != WIN_CRASHED and self.state != WIN_CREATED:
+            raise VelaError(ERR_INVALID_STATE, "cannot close window from " + window_state_name(self.state))
+        self.state = WIN_CLOSING
+
+    def mark_closed(self) -> None:
+        if self.state == WIN_CLOSED:
+            return
+        if self.state != WIN_CLOSING and self.state != WIN_CREATED:
+            raise VelaError(ERR_INVALID_STATE, "cannot finish close from " + window_state_name(self.state))
+        self.state = WIN_CLOSED
+
+    def mark_crashed(self) -> None:
+        if self.state == WIN_CLOSED:
+            raise VelaError(ERR_INVALID_STATE, "cannot crash CLOSED window")
+        self.state = WIN_CRASHED
+
+    def is_open(self) -> bool:
+        return self.state == WIN_OPEN

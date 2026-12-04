@@ -1,0 +1,106 @@
+# Vela deterministic asset manifest and custom-origin resource provider.
+
+import nox.crypto
+import nox.path
+import nox.strings
+from vela.core.errors import ERR_INVALID_STATE, VelaError
+from vela.security.path import validate_asset_path
+
+def mime_for_path(path: str) -> str:
+    ext: str = nox.strings.lower(nox.path.extension(path))
+    if ext == ".html" or ext == ".htm":
+        return "text/html; charset=utf-8"
+    if ext == ".css":
+        return "text/css; charset=utf-8"
+    if ext == ".js" or ext == ".mjs":
+        return "application/javascript; charset=utf-8"
+    if ext == ".json":
+        return "application/json; charset=utf-8"
+    if ext == ".svg":
+        return "image/svg+xml"
+    if ext == ".png":
+        return "image/png"
+    if ext == ".wasm":
+        return "application/wasm"
+    if ext == ".txt":
+        return "text/plain; charset=utf-8"
+    if ext == ".ico":
+        return "image/x-icon"
+    if ext == ".woff2":
+        return "font/woff2"
+    return "application/octet-stream"
+
+class AssetEntry:
+    path: str
+    mime_type: str
+    body: str
+    sha256_hex: str
+    byte_len: int
+
+    def __init__(self, path: str, mime_type: str, body: str, sha256_hex: str, byte_len: int) -> None:
+        self.path = path
+        self.mime_type = mime_type
+        self.body = body
+        self.sha256_hex = sha256_hex
+        self.byte_len = byte_len
+
+class AssetResponse:
+    status_code: int
+    mime_type: str
+    body: str
+    csp: str
+
+    def __init__(self, status_code: int, mime_type: str, body: str, csp: str) -> None:
+        self.status_code = status_code
+        self.mime_type = mime_type
+        self.body = body
+        self.csp = csp
+
+class AssetProvider:
+    entries: dict[str, AssetEntry]
+    spa_fallback_path: str
+    frozen: bool
+
+    def __init__(self, spa_fallback_path: str = "") -> None:
+        self.entries = {}
+        self.spa_fallback_path = ""
+        if len(spa_fallback_path) > 0:
+            self.spa_fallback_path = validate_asset_path(spa_fallback_path)
+        self.frozen = False
+
+    def register(self, raw_path: str, body: str, mime_override: str = "") -> None:
+        if self.frozen:
+            raise VelaError(ERR_INVALID_STATE, "cannot register asset on frozen provider")
+        canonical: str = validate_asset_path(raw_path)
+        mime: str = mime_override
+        if len(mime) == 0:
+            mime = mime_for_path(canonical)
+        digest: str = nox.crypto.sha256(body)
+        nbytes: int = nox.strings.byte_len(body)
+        self.entries[canonical] = AssetEntry(canonical, mime, body, digest, nbytes)
+
+    def freeze(self) -> None:
+        self.frozen = True
+
+    def has_asset(self, raw_path: str) -> bool:
+        canonical: str = validate_asset_path(raw_path)
+        return canonical in self.entries
+
+    def resolve(self, raw_path: str, csp: str) -> AssetResponse:
+        canonical: str = ""
+        try:
+            canonical = validate_asset_path(raw_path)
+        except VelaError:
+            return AssetResponse(404, "text/plain; charset=utf-8", "Not Found", csp)
+
+        if canonical in self.entries:
+            entry: AssetEntry = self.entries[canonical]
+            return AssetResponse(200, entry.mime_type, entry.body, csp)
+
+        # Only use SPA fallback for extensionless navigation routes, never missing .js/.wasm/etc.
+        if len(self.spa_fallback_path) > 0 and len(nox.path.extension(canonical)) == 0:
+            if self.spa_fallback_path in self.entries:
+                fb: AssetEntry = self.entries[self.spa_fallback_path]
+                return AssetResponse(200, fb.mime_type, fb.body, csp)
+
+        return AssetResponse(404, "text/plain; charset=utf-8", "Not Found", csp)

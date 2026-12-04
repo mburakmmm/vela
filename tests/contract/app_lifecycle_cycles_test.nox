@@ -1,0 +1,150 @@
+import nox.json
+import nox.strings
+import nox.test
+from vela.core.app import App
+from vela.core.config import AppConfig, WindowSpec
+from vela.core.lifecycle import APP_CLOSED, APP_RUNNING
+from vela.ipc.dispatcher import CMD_READ, CommandContext, CommandSpec
+from vela.platform.adapter import EVENT_IPC_MESSAGE, EVENT_NAV_COMMITTED, EVENT_RESOURCE_REQUEST, PlatformEvent
+from vela.platform.macos.adapter import MacOSPlatformAdapter
+from vela.window.registry import WindowRecord
+
+class EchoHandler:
+    def handle(self, ctx: CommandContext) -> str:
+        return "{\"ok\":true,\"args\":" + ctx.args_json + "}"
+
+class FakePlatformAdapter:
+    started: bool
+    next_handle: int
+    active_handles: dict[int, bool]
+    queue: list[PlatformEvent]
+    last_reply: str
+    last_resource_status: int
+    last_resource_mime: str
+    destroy_calls: int
+
+    def __init__(self) -> None:
+        self.started = False
+        self.next_handle = 100
+        self.active_handles = {}
+        self.queue = []
+        self.last_reply = ""
+        self.last_resource_status = 0
+        self.last_resource_mime = ""
+        self.destroy_calls = 0
+
+    def abi_version(self) -> int:
+        return 1
+
+    def probe_capabilities(self) -> int:
+        return 255
+
+    def start(self) -> None:
+        self.started = True
+
+    def shutdown(self) -> None:
+        self.started = False
+
+    def create_window(self, title: str, width: int, height: int, flags: int) -> int:
+        h: int = self.next_handle
+        self.next_handle = self.next_handle + 1
+        self.active_handles[h] = True
+        return h
+
+    def destroy_window(self, native_handle: int) -> None:
+        self.destroy_calls = self.destroy_calls + 1
+        if native_handle in self.active_handles:
+            del self.active_handles[native_handle]
+
+    def set_title(self, native_handle: int, title: str) -> None:
+        return
+
+    def set_bounds(self, native_handle: int, x: int, y: int, width: int, height: int) -> None:
+        return
+
+    def load_url(self, native_handle: int, url: str) -> None:
+        return
+
+    def reply_message(self, request_id: int, expected_nav_gen: int, json_reply: str) -> None:
+        self.last_reply = json_reply
+
+    def reply_resource(self, request_id: int, status_code: int, mime_type: str, csp: str, body: str) -> None:
+        self.last_resource_status = status_code
+        self.last_resource_mime = mime_type
+
+    def emit_event(self, native_handle: int, expected_nav_gen: int, json_payload: str) -> None:
+        return
+
+    def pump_once(self, timeout_ms: int) -> None:
+        return
+
+    def push_test_event(self, ev: PlatformEvent) -> None:
+        q: list[PlatformEvent] = self.queue
+        q.append(ev)
+        self.queue = q
+
+    def poll_event(self) -> PlatformEvent | None:
+        if len(self.queue) == 0:
+            return None
+        ev: PlatformEvent = self.queue[0]
+        rest: list[PlatformEvent] = []
+        i: int = 1
+        while i < len(self.queue):
+            rest.append(self.queue[i])
+            i = i + 1
+        self.queue = rest
+        return ev
+
+# 1. Verify real MacOSPlatformAdapter FFI ABI version & capability probe
+mac: MacOSPlatformAdapter = MacOSPlatformAdapter()
+nox.test.assert_eq_int(mac.abi_version(), 1, "real macOS dylib ABI version")
+nox.test.assert_true(mac.probe_capabilities() > 0, "real macOS dylib capabilities")
+
+# 2. Full App contract test with FakePlatformAdapter: open -> asset -> IPC -> nav -> 100 create-close cycles
+fake: FakePlatformAdapter = FakePlatformAdapter()
+win_spec: WindowSpec = WindowSpec("main", "Contract Test", 800, 600)
+cfg: AppConfig = AppConfig("dev.vela.contract", "0.1.0", win_spec)
+app: App = App(cfg, fake)
+app.register_command(CommandSpec("app.echo", CMD_READ), EchoHandler())
+app.grant_command("app.echo", "main")
+app.register_asset("/index.html", "<h1>Vela</h1>")
+app.start()
+nox.test.assert_eq_int(app.lifecycle.state, APP_RUNNING, "app running")
+
+rec: WindowRecord = app.create_window(win_spec)
+fake.push_test_event(PlatformEvent(EVENT_RESOURCE_REQUEST, rec.native_handle, 1, 1, True, "vela://app", "/index.html"))
+fake.push_test_event(PlatformEvent(EVENT_IPC_MESSAGE, rec.native_handle, 2, 1, True, "vela://app", "{\"v\":1,\"kind\":\"req\",\"id\":\"c1\",\"cmd\":\"app.echo\",\"args\":{\"x\":42}}"))
+app.process_pending_events(10)
+
+nox.test.assert_eq_int(fake.last_resource_status, 200, "resource 200")
+nox.test.assert_eq_str(fake.last_resource_mime, "text/html; charset=utf-8", "resource mime")
+nox.test.assert_true(nox.strings.contains(fake.last_reply, "\"x\":42"), "IPC echo roundtrip")
+
+# Navigation increments generation and rejects stale generation 1
+fake.push_test_event(PlatformEvent(EVENT_NAV_COMMITTED, rec.native_handle, 0, 1, True, "vela://app", ""))
+fake.push_test_event(PlatformEvent(EVENT_IPC_MESSAGE, rec.native_handle, 3, 1, True, "vela://app", "{\"v\":1,\"kind\":\"req\",\"id\":\"c2\",\"cmd\":\"app.echo\",\"args\":{}}"))
+app.process_pending_events(10)
+nox.test.assert_true(nox.strings.contains(fake.last_reply, "ERR_STALE_GENERATION"), "stale nav generation denied after navigation")
+
+app.close_window("main")
+nox.test.assert_eq_int(app.windows.count(), 0, "main window closed")
+
+# 3. 100 create-close window cycles
+cycle: int = 0
+while cycle < 100:
+    wid: str = "win-" + str(cycle)
+    spec_i: WindowSpec = WindowSpec(wid, "Cycle " + str(cycle), 640, 480)
+    r_i: WindowRecord = app.create_window(spec_i)
+    nox.test.assert_true(r_i.native_handle > 0, "cycle handle valid")
+    app.close_window(wid)
+    cycle = cycle + 1
+
+nox.test.assert_eq_int(app.windows.count(), 0, "zero leaked windows after 100 cycles")
+nox.test.assert_eq_int(len(fake.active_handles), 0, "zero leaked native handles")
+nox.test.assert_eq_int(fake.destroy_calls, 101, "101 total destroys executed")
+nox.test.assert_eq_int(app.events.active_count(), 0, "zero leaked event subscriptions")
+
+app.shutdown()
+nox.test.assert_eq_int(app.lifecycle.state, APP_CLOSED, "clean shutdown")
+
+print("app_lifecycle_cycles_test: PASS")

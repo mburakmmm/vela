@@ -1,0 +1,164 @@
+# Vela typed command registry, rate limiter, and IPC dispatcher.
+
+import nox.strings
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_INVALID_STATE, ERR_PAYLOAD_TOO_LARGE, ERR_RATE_LIMITED, ERR_UNKNOWN_COMMAND, VelaError, make_public_error_message
+from vela.ipc.wire import MAX_IN_FLIGHT_PER_VIEW, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, WireRequest, encode_wire_error, encode_wire_ok, parse_wire_request
+from vela.security.policy import PolicyEngine, Provenance
+
+CMD_READ: int = 0
+CMD_MUTATE: int = 1
+CMD_STREAM: int = 2
+CMD_UI_ONLY: int = 3
+
+class CommandContext:
+    window_id: str
+    webview_id: int
+    nav_generation: int
+    origin: str
+    request_id: str
+    command: str
+    args_json: str
+
+    def __init__(self, window_id: str, webview_id: int, nav_generation: int, origin: str, request_id: str, command: str, args_json: str) -> None:
+        self.window_id = window_id
+        self.webview_id = webview_id
+        self.nav_generation = nav_generation
+        self.origin = origin
+        self.request_id = request_id
+        self.command = command
+        self.args_json = args_json
+
+protocol CommandHandler:
+    def handle(self, ctx: CommandContext) -> str:
+        pass
+
+class CommandSpec:
+    name: str
+    cmd_class: int
+    max_payload_bytes: int
+    timeout_ms: int
+
+    def __init__(self, name: str, cmd_class: int = 0, max_payload_bytes: int = 1048576, timeout_ms: int = 30000) -> None:
+        if len(nox.strings.trim(name)) == 0:
+            raise VelaError(ERR_INVALID_CONFIG, "command name must not be empty")
+        if cmd_class < CMD_READ or cmd_class > CMD_UI_ONLY:
+            raise VelaError(ERR_INVALID_CONFIG, "unknown command class")
+        if max_payload_bytes <= 0 or max_payload_bytes > MAX_REQUEST_BYTES:
+            raise VelaError(ERR_INVALID_CONFIG, "command max_payload_bytes out of bounds")
+        if timeout_ms <= 0:
+            raise VelaError(ERR_INVALID_CONFIG, "command timeout_ms must be positive")
+        self.name = name
+        self.cmd_class = cmd_class
+        self.max_payload_bytes = max_payload_bytes
+        self.timeout_ms = timeout_ms
+
+class _RegisteredCommand:
+    spec: CommandSpec
+    handler: CommandHandler
+
+    def __init__(self, spec: CommandSpec, handler: CommandHandler) -> None:
+        self.spec = spec
+        self.handler = handler
+
+class _ViewBucket:
+    tokens_milli: int
+    last_ms: int
+    in_flight: int
+
+    def __init__(self, tokens_milli: int, last_ms: int) -> None:
+        self.tokens_milli = tokens_milli
+        self.last_ms = last_ms
+        self.in_flight = 0
+
+class CommandDispatcher:
+    commands: dict[str, _RegisteredCommand]
+    buckets: dict[int, _ViewBucket]
+    frozen: bool
+    max_request_bytes: int
+    max_response_bytes: int
+    max_in_flight: int
+    rate_per_sec: int
+    rate_burst: int
+
+    def __init__(self, max_request_bytes: int = 1048576, max_response_bytes: int = 1048576, max_in_flight: int = 128, rate_per_sec: int = 200, rate_burst: int = 50) -> None:
+        self.commands = {}
+        self.buckets = {}
+        self.frozen = False
+        self.max_request_bytes = max_request_bytes
+        self.max_response_bytes = max_response_bytes
+        self.max_in_flight = max_in_flight
+        self.rate_per_sec = rate_per_sec
+        self.rate_burst = rate_burst
+
+    def register(self, spec: CommandSpec, handler: CommandHandler) -> None:
+        if self.frozen:
+            raise VelaError(ERR_INVALID_STATE, "cannot register command after freeze")
+        if spec.name in self.commands:
+            raise VelaError(ERR_INVALID_CONFIG, "duplicate command registration: " + spec.name)
+        self.commands[spec.name] = _RegisteredCommand(spec, handler)
+
+    def freeze(self) -> None:
+        self.frozen = True
+
+    def clear_view_limits(self, webview_id: int) -> None:
+        if webview_id in self.buckets:
+            b: _ViewBucket = self.buckets[webview_id]
+            b.in_flight = 0
+
+    def _consume_rate_limit(self, webview_id: int, now_ms: int) -> bool:
+        max_tokens: int = self.rate_burst * 1000
+        if not webview_id in self.buckets:
+            self.buckets[webview_id] = _ViewBucket(max_tokens, now_ms)
+        bucket: _ViewBucket = self.buckets[webview_id]
+        if now_ms > bucket.last_ms:
+            elapsed: int = now_ms - bucket.last_ms
+            refill: int = elapsed * self.rate_per_sec
+            bucket.tokens_milli = bucket.tokens_milli + refill
+            if bucket.tokens_milli > max_tokens:
+                bucket.tokens_milli = max_tokens
+            bucket.last_ms = now_ms
+        if bucket.tokens_milli < 1000:
+            return False
+        if bucket.in_flight >= self.max_in_flight:
+            return False
+        bucket.tokens_milli = bucket.tokens_milli - 1000
+        return True
+
+    def dispatch(self, raw_wire: str, prov: Provenance, expected_origin: str, expected_nav_gen: int, policy: PolicyEngine, now_ms: int, dev_mode: bool) -> str:
+        req_id: str = ""
+        try:
+            # Verify provenance before or right alongside parse so hostile frames fail immediately.
+            policy.verify_provenance(prov, expected_origin, expected_nav_gen)
+
+            if not self._consume_rate_limit(prov.webview_id, now_ms):
+                raise VelaError(ERR_RATE_LIMITED, "view rate or concurrency quota exceeded")
+
+            req: WireRequest = parse_wire_request(raw_wire, self.max_request_bytes)
+            req_id = req.id
+
+            if not req.command in self.commands:
+                raise VelaError(ERR_UNKNOWN_COMMAND, "unknown command: " + req.command)
+
+            entry: _RegisteredCommand = self.commands[req.command]
+            if nox.strings.byte_len(req.args_json) > entry.spec.max_payload_bytes:
+                raise VelaError(ERR_PAYLOAD_TOO_LARGE, "command args exceed max_payload_bytes")
+
+            policy.authorize(req.command, prov, expected_origin, expected_nav_gen)
+
+            bucket: _ViewBucket = self.buckets[prov.webview_id]
+            bucket.in_flight = bucket.in_flight + 1
+            result_json: str = "null"
+            try:
+                ctx: CommandContext = CommandContext(prov.window_id, prov.webview_id, prov.nav_generation, prov.origin, req.id, req.command, req.args_json)
+                result_json = entry.handler.handle(ctx)
+            finally:
+                if bucket.in_flight > 0:
+                    bucket.in_flight = bucket.in_flight - 1
+
+            if nox.strings.byte_len(result_json) > self.max_response_bytes:
+                raise VelaError(ERR_PAYLOAD_TOO_LARGE, "response exceeds max_response_bytes")
+
+            return encode_wire_ok(req.id, result_json)
+        except VelaError as ve:
+            msg: str = make_public_error_message(ve.code, ve.detail, dev_mode)
+            return encode_wire_error(req_id, ve.code, msg)

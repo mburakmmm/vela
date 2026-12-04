@@ -1,0 +1,76 @@
+import nox.test
+from vela.core.errors import ERR_INVALID_ORIGIN, ERR_INVALID_STATE, ERR_PERMISSION_DENIED, ERR_STALE_GENERATION, VelaError
+from vela.security.policy import PolicyEngine, Provenance
+
+origin: str = "vela://app"
+p: PolicyEngine = PolicyEngine()
+
+# 1. Default deny before any grants
+prov_ok: Provenance = Provenance("main", 1, 2, origin, True)
+denied_default: bool = False
+try:
+    p.authorize("app.echo", prov_ok, origin, 2)
+except VelaError as e:
+    denied_default = e.code == ERR_PERMISSION_DENIED
+nox.test.assert_true(denied_default, "default capability set is empty")
+
+# 2. Explicit allow works for exact main-frame + origin + generation
+p.add_allow("app.echo", "main", origin)
+p.add_allow("fs.read", "*", origin)
+p.add_deny("fs.read", "main", origin)
+p.freeze()
+
+p.authorize("app.echo", prov_ok, origin, 2)
+
+# 3. Explicit deny overrides wildcard allow
+deny_wins: bool = False
+try:
+    p.authorize("fs.read", prov_ok, origin, 2)
+except VelaError as e:
+    deny_wins = e.code == ERR_PERMISSION_DENIED
+nox.test.assert_true(deny_wins, "explicit deny overrides allow")
+
+# 4. Mutating frozen policy fails
+mutate_frozen: bool = False
+try:
+    p.add_allow("shell.exec", "main", origin)
+except VelaError as e:
+    mutate_frozen = e.code == ERR_INVALID_STATE
+nox.test.assert_true(mutate_frozen, "frozen policy rejects new grants")
+
+# 5. Subframe / iframe rejected
+iframe_prov: Provenance = Provenance("main", 1, 2, origin, False)
+iframe_err: bool = False
+try:
+    p.authorize("app.echo", iframe_prov, origin, 2)
+except VelaError as e:
+    iframe_err = e.code == ERR_INVALID_ORIGIN
+nox.test.assert_true(iframe_err, "subframe IPC rejected")
+
+# 6. Remote or opaque null origin rejected
+remote_prov: Provenance = Provenance("main", 1, 2, "https://evil.example", True)
+remote_err: bool = False
+try:
+    p.authorize("app.echo", remote_prov, origin, 2)
+except VelaError as e:
+    remote_err = e.code == ERR_INVALID_ORIGIN
+nox.test.assert_true(remote_err, "remote origin rejected")
+
+null_prov: Provenance = Provenance("main", 1, 2, "null", True)
+null_err: bool = False
+try:
+    p.authorize("app.echo", null_prov, origin, 2)
+except VelaError as e:
+    null_err = e.code == ERR_INVALID_ORIGIN
+nox.test.assert_true(null_err, "opaque null origin rejected")
+
+# 7. Stale navigation generation rejected
+stale_prov: Provenance = Provenance("main", 1, 1, origin, True)
+stale_err: bool = False
+try:
+    p.authorize("app.echo", stale_prov, origin, 2)
+except VelaError as e:
+    stale_err = e.code == ERR_STALE_GENERATION
+nox.test.assert_true(stale_err, "stale navigation generation rejected")
+
+print("security_policy_test: PASS")

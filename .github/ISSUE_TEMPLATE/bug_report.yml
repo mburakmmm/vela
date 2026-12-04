@@ -1,0 +1,26 @@
+name: Bug Report
+description: Report a bug, build failure, or platform issue in Vela
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: Clear description of the bug and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment (`vela doctor --json` / `noxc --version`)
+      description: OS, architecture, WebView version, and Nox compiler version.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal Reproduction
+      description: Exact commands and minimal `.nox` or C/JS snippet to reproduce.
+    validations:
+      required: true

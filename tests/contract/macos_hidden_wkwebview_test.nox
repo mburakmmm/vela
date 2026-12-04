@@ -1,0 +1,84 @@
+# Live macOS arm64 WKWebView integration test:
+# Creates hidden NSWindow+WKWebView, serves /index.html + /vela_bridge.js via WKURLSchemeHandler,
+# invokes window.vela.invoke("app.echo", ...) from WKWebView JS, verifies real host provenance
+# (is_main_frame=True, origin="vela://app", nav_gen=1), replies via Wire 1, and destroys cleanly.
+
+import nox.fs
+import nox.json
+import nox.strings
+import nox.test
+from vela.core.app import App
+from vela.core.config import AppConfig, WindowSpec
+from vela.ipc.dispatcher import CMD_READ, CommandContext, CommandSpec
+from vela.platform.adapter import EVENT_IPC_MESSAGE, EVENT_NAV_COMMITTED, EVENT_RESOURCE_REQUEST, PlatformEvent, WIN_FLAG_HIDDEN
+from vela.platform.macos.adapter import MacOSPlatformAdapter
+from vela.window.registry import WindowRecord
+
+class LiveEchoHandler:
+    seen_origin: str
+    seen_nav_gen: int
+    calls: int
+
+    def __init__(self) -> None:
+        self.seen_origin = ""
+        self.seen_nav_gen = 0
+        self.calls = 0
+
+    def handle(self, ctx: CommandContext) -> str:
+        self.seen_origin = ctx.origin
+        self.seen_nav_gen = ctx.nav_generation
+        self.calls = self.calls + 1
+        return "{\"echo\":" + ctx.args_json + "}"
+
+html: str = "<!DOCTYPE html><html><head><meta charset='utf-8'></head><body>" + "<script src='/vela_bridge.js'></script>" + "<script src='/app.js'></script>" + "</body></html>"
+app_js: str = "window.vela.invoke('app.echo', {msg: 'live-wk'}).then(" + "r => window.vela.invoke('app.done', {ok: true, echo: r.echo}), " + "e => window.vela.invoke('app.done', {ok: false, err: String(e)}));"
+
+class DoneHandler:
+    done: bool
+    ok: bool
+
+    def __init__(self) -> None:
+        self.done = False
+        self.ok = False
+
+    def handle(self, ctx: CommandContext) -> str:
+        self.done = True
+        if nox.strings.contains(ctx.args_json, "live-wk"):
+            self.ok = True
+        return "{\"ack\":true}"
+
+win: WindowSpec = WindowSpec("main", "Live Probe", 400, 300)
+cfg: AppConfig = AppConfig("dev.vela.liveprobe", "0.1.0", win)
+mac: MacOSPlatformAdapter = MacOSPlatformAdapter()
+app: App = App(cfg, mac)
+
+echo_h: LiveEchoHandler = LiveEchoHandler()
+done_h: DoneHandler = DoneHandler()
+app.register_command(CommandSpec("app.echo", CMD_READ), echo_h)
+app.register_command(CommandSpec("app.done", CMD_READ), done_h)
+app.grant_command("app.echo", "main")
+app.grant_command("app.done", "main")
+
+app.register_asset("/index.html", html)
+app.register_asset("/vela_bridge.js", nox.fs.read_to_string("bridge/vela_bridge.js"))
+app.register_asset("/app.js", app_js)
+
+app.start()
+rec: WindowRecord = app.create_window(win, WIN_FLAG_HIDDEN)
+nox.test.assert_true(rec.native_handle > 0, "real NSWindow/WKWebView handle")
+
+# Pump AppKit runloop up to ~3s until live WKWebView finishes round-trip echo + done callback
+step: int = 0
+while step < 200 and not done_h.done:
+    app.platform.pump_once(15)
+    app.process_pending_events(32)
+    step = step + 1
+
+nox.test.assert_true(done_h.done, "WKWebView live JS roundtrip completed")
+nox.test.assert_true(done_h.ok, "WKWebView received valid Wire 1 echo from Nox")
+nox.test.assert_eq_int(echo_h.calls, 1, "app.echo called once")
+nox.test.assert_eq_str(echo_h.seen_origin, "vela://app", "platform-verified WKSecurityOrigin")
+nox.test.assert_true(echo_h.seen_nav_gen >= 1, "platform-verified nav generation")
+
+app.shutdown()
+print("macos_hidden_wkwebview_test: PASS (origin=" + echo_h.seen_origin + ", nav_gen=" + str(echo_h.seen_nav_gen) + ")")

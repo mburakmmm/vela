@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Vela Hello</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="hero">
+      <p class="badge">Vela 0.1.0-dev · Nox AOT</p>
+      <h1>Native power. Web freedom.</h1>
+      <p class="subtitle">Offline-first system WebView shell with Wire 1 typed IPC.</p>
+    </header>
+    <section class="card" aria-labelledby="echo-heading">
+      <h2 id="echo-heading">IPC Echo Probe</h2>
+      <form id="echo-form" class="row">
+        <label class="sr-only" for="msg-input">Message</label>
+        <input id="msg-input" type="text" value="Merhaba Vela!" maxlength="256" required>
+        <button type="submit">Send via Wire 1</button>
+      </form>
+      <output id="echo-output" class="output" aria-live="polite">Ready.</output>
+    </section>
+  </main>
+  <script src="/vela_bridge.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Vela Counter</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main class="shell">
+    <section class="card" aria-labelledby="counter-heading">
+      <p class="badge">Vela P1 · State in Nox</p>
+      <h1 id="counter-heading">Counter: <span id="count-val">0</span></h1>
+      <div class="row">
+        <button id="dec-btn" type="button">-1</button>
+        <button id="inc-btn" type="button">+1</button>
+      </div>
+      <output id="status" class="output" aria-live="polite">Ready.</output>
+    </section>
+  </main>
+  <script src="/vela_bridge.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

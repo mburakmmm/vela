@@ -1,0 +1,6 @@
+{
+  "name": "vela",
+  "version": "0.1.0-dev",
+  "entry": "vela/cli/main.nox",
+  "requires": []
+}

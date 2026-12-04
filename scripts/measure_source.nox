@@ -1,0 +1,14 @@
+# Wrapper script invoking shared Nox source ratio accounting.
+
+import nox.os
+from vela.cli.source_stats import measure_repo_sources
+
+as_json: bool = False
+argc: int = nox.os.arg_count()
+idx: int = 1
+while idx < argc:
+    if nox.os.arg(idx) == "--json":
+        as_json = True
+    idx = idx + 1
+
+measure_repo_sources(nox.os.current_dir(), as_json)

@@ -1,0 +1,160 @@
+# Shared source ratio measurement module (AGENTS.md §3).
+
+import nox.fs
+import nox.path
+import nox.strings
+
+class SourceStats:
+    prod_nox: int
+    prod_native: int
+    prod_js: int
+    test_nox: int
+    test_native: int
+    example_nox: int
+    example_web: int
+    script_nox: int
+    docs_and_config: int
+
+    def __init__(self) -> None:
+        self.prod_nox = 0
+        self.prod_native = 0
+        self.prod_js = 0
+        self.test_nox = 0
+        self.test_native = 0
+        self.example_nox = 0
+        self.example_web = 0
+        self.script_nox = 0
+        self.docs_and_config = 0
+
+def _count_hash_comments(content: str) -> int:
+    lines: list[str] = nox.strings.split(content, "\n")
+    count: int = 0
+    i: int = 0
+    while i < len(lines):
+        t: str = nox.strings.trim(lines[i])
+        if len(t) > 0 and not nox.strings.starts_with(t, "#"):
+            count = count + 1
+        i = i + 1
+    return count
+
+def _count_c_style(content: str) -> int:
+    lines: list[str] = nox.strings.split(content, "\n")
+    count: int = 0
+    in_block: bool = False
+    i: int = 0
+    while i < len(lines):
+        t: str = nox.strings.trim(lines[i])
+        if len(t) > 0:
+            if in_block:
+                if nox.strings.contains(t, "*/"):
+                    in_block = False
+            elif nox.strings.starts_with(t, "/*"):
+                if not nox.strings.contains(t, "*/"):
+                    in_block = True
+            elif not nox.strings.starts_with(t, "//") and not nox.strings.starts_with(t, "*"):
+                count = count + 1
+        i = i + 1
+    return count
+
+def _count_nonempty(content: str) -> int:
+    lines: list[str] = nox.strings.split(content, "\n")
+    count: int = 0
+    i: int = 0
+    while i < len(lines):
+        if len(nox.strings.trim(lines[i])) > 0:
+            count = count + 1
+        i = i + 1
+    return count
+
+def _is_native_ext(ext: str) -> bool:
+    return ext == ".c" or ext == ".h" or ext == ".m" or ext == ".mm" or ext == ".cpp" or ext == ".hpp"
+
+def _is_js_ext(ext: str) -> bool:
+    return ext == ".js" or ext == ".mjs" or ext == ".ts"
+
+def _scan_dir(root: str, bucket: str, stats: SourceStats) -> None:
+    if not nox.fs.is_dir(root):
+        return
+    entries: list[str] = nox.fs.read_dir(root)
+    i: int = 0
+    while i < len(entries):
+        name: str = entries[i]
+        i = i + 1
+        if name == "build" or name == ".git" or name == ".nox-cache" or name == "node_modules":
+            continue
+        full: str = nox.path.join(root, name)
+        if nox.fs.is_dir(full):
+            _scan_dir(full, bucket, stats)
+        elif nox.fs.is_file(full):
+            ext: str = nox.strings.lower(nox.path.extension(name))
+            content: str = nox.fs.read_to_string(full)
+            if ext == ".nox":
+                loc: int = _count_hash_comments(content)
+                if bucket == "vela":
+                    stats.prod_nox = stats.prod_nox + loc
+                elif bucket == "tests":
+                    stats.test_nox = stats.test_nox + loc
+                elif bucket == "examples":
+                    stats.example_nox = stats.example_nox + loc
+                elif bucket == "scripts":
+                    stats.script_nox = stats.script_nox + loc
+            elif _is_native_ext(ext):
+                loc: int = _count_c_style(content)
+                if bucket == "native":
+                    stats.prod_native = stats.prod_native + loc
+                elif bucket == "tests":
+                    stats.test_native = stats.test_native + loc
+            elif _is_js_ext(ext):
+                loc: int = _count_c_style(content)
+                if bucket == "bridge":
+                    stats.prod_js = stats.prod_js + loc
+                elif bucket == "examples":
+                    stats.example_web = stats.example_web + loc
+            else:
+                stats.docs_and_config = stats.docs_and_config + _count_nonempty(content)
+
+def _pct_x100(num: int, den: int) -> int:
+    if den <= 0:
+        return 0
+    return num * 10000 // den
+
+def _format_pct(pct_x100: int) -> str:
+    whole: int = pct_x100 // 100
+    frac: int = pct_x100 % 100
+    frac_str: str = str(frac)
+    if frac < 10:
+        frac_str = "0" + frac_str
+    return str(whole) + "." + frac_str + "%"
+
+def measure_repo_sources(root: str, as_json: bool) -> None:
+    stats: SourceStats = SourceStats()
+    _scan_dir(nox.path.join(root, "vela"), "vela", stats)
+    _scan_dir(nox.path.join(root, "native"), "native", stats)
+    _scan_dir(nox.path.join(root, "bridge"), "bridge", stats)
+    _scan_dir(nox.path.join(root, "tests"), "tests", stats)
+    _scan_dir(nox.path.join(root, "examples"), "examples", stats)
+    _scan_dir(nox.path.join(root, "scripts"), "scripts", stats)
+
+    prod_total: int = stats.prod_nox + stats.prod_native + stats.prod_js
+    prod_ratio: int = _pct_x100(stats.prod_nox, prod_total)
+
+    all_nox: int = stats.prod_nox + stats.test_nox + stats.example_nox + stats.script_nox
+    all_exec: int = prod_total + stats.test_nox + stats.test_native + stats.example_nox + stats.example_web + stats.script_nox
+    all_ratio: int = _pct_x100(all_nox, all_exec)
+
+    if as_json:
+        out: str = "{\"prod_nox_loc\":" + str(stats.prod_nox) + ",\"prod_native_loc\":" + str(stats.prod_native) + ",\"prod_js_loc\":" + str(stats.prod_js) + ",\"prod_total_loc\":" + str(prod_total) + ",\"prod_nox_pct\":\"" + _format_pct(prod_ratio) + "\",\"all_nox_loc\":" + str(all_nox) + ",\"all_exec_loc\":" + str(all_exec) + ",\"all_nox_pct\":\"" + _format_pct(all_ratio) + "\",\"test_nox_loc\":" + str(stats.test_nox) + ",\"test_native_loc\":" + str(stats.test_native) + ",\"example_nox_loc\":" + str(stats.example_nox) + ",\"example_web_loc\":" + str(stats.example_web) + ",\"script_nox_loc\":" + str(stats.script_nox) + ",\"docs_and_config_lines\":" + str(stats.docs_and_config) + "}"
+        print(out)
+        return
+
+    print("Vela Source Ratio Report (executable non-empty, non-comment LOC)")
+    print("  Production Nox (vela/):          " + str(stats.prod_nox))
+    print("  Production Native (native/):     " + str(stats.prod_native))
+    print("  Production JS Bridge (bridge/):  " + str(stats.prod_js))
+    print("  Production Total Executable:     " + str(prod_total))
+    print("  Production Nox Ratio:            " + _format_pct(prod_ratio))
+    print("  Tests (Nox / Native):            " + str(stats.test_nox) + " / " + str(stats.test_native))
+    print("  Examples (Nox / Web JS):         " + str(stats.example_nox) + " / " + str(stats.example_web))
+    print("  Scripts (Nox):                   " + str(stats.script_nox))
+    print("  All Hand-Written Exec Nox Ratio: " + _format_pct(all_ratio))
+    print("  Markup/CSS/Docs/Config Lines:    " + str(stats.docs_and_config))

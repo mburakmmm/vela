@@ -1,0 +1,60 @@
+# Vela P1 Offline Counter Example (typed state in Nox, zero Node.js)
+
+import nox.fs
+import nox.json
+from nox.json import JsonValue
+from vela.core.app import App
+from vela.core.config import AppConfig, WindowSpec
+from vela.ipc.dispatcher import CMD_MUTATE, CMD_READ, CommandContext, CommandSpec
+from vela.platform.macos.adapter import MacOSPlatformAdapter
+
+class CounterState:
+    value: int
+
+    def __init__(self) -> None:
+        self.value = 0
+
+class GetHandler:
+    state: CounterState
+
+    def __init__(self, state: CounterState) -> None:
+        self.state = state
+
+    def handle(self, ctx: CommandContext) -> str:
+        return "{\"count\":" + str(self.state.value) + "}"
+
+class IncrementHandler:
+    state: CounterState
+
+    def __init__(self, state: CounterState) -> None:
+        self.state = state
+
+    def handle(self, ctx: CommandContext) -> str:
+        delta: int = 1
+        v: JsonValue = nox.json.parse(ctx.args_json)
+        if nox.json.is_object(v):
+            v_delta: JsonValue = nox.json.get_or_null(v, "delta")
+            if nox.json.is_number(v_delta):
+                delta = nox.json.read_int(v_delta)
+        self.state.value = self.state.value + delta
+        return "{\"count\":" + str(self.state.value) + "}"
+
+win: WindowSpec = WindowSpec("main", "Vela Counter", 640, 480)
+cfg: AppConfig = AppConfig("dev.vela.counter", "0.1.0", win)
+platform: MacOSPlatformAdapter = MacOSPlatformAdapter()
+app: App = App(cfg, platform)
+
+state: CounterState = CounterState()
+app.register_command(CommandSpec("counter.get", CMD_READ), GetHandler(state))
+app.register_command(CommandSpec("counter.increment", CMD_MUTATE), IncrementHandler(state))
+app.grant_command("counter.get", "main")
+app.grant_command("counter.increment", "main")
+
+app.register_asset("/index.html", nox.fs.read_to_string("examples/counter/assets/index.html"))
+app.register_asset("/style.css", nox.fs.read_to_string("examples/hello/assets/style.css"))
+app.register_asset("/vela_bridge.js", nox.fs.read_to_string("bridge/vela_bridge.js"))
+app.register_asset("/app.js", nox.fs.read_to_string("examples/counter/assets/app.js"))
+
+app.start()
+app.create_window(win)
+app.run()

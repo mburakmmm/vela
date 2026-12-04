@@ -1,0 +1,13 @@
+{
+  "app_id": "dev.vela.hello",
+  "version": "0.1.0",
+  "dev_mode": false,
+  "asset_scheme": "vela",
+  "asset_host": "app",
+  "window": {
+    "id": "main",
+    "title": "Vela Hello",
+    "width": 900,
+    "height": 620
+  }
+}

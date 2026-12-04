@@ -1,0 +1,169 @@
+# Vela AppContext: main-thread orchestrator owning lifecycle, policy, assets, IPC, events, and windows.
+
+import nox.time
+from vela.assets.provider import AssetProvider, AssetResponse
+from vela.core.config import AppConfig, WindowSpec
+from vela.core.errors import ERR_INVALID_STATE, VelaError
+from vela.core.lifecycle import APP_CREATED, APP_RUNNING, AppLifecycle
+from vela.events.bus import EventBus, EventDelivery
+from vela.ipc.dispatcher import CommandDispatcher, CommandHandler, CommandSpec
+from vela.platform.adapter import EVENT_IPC_MESSAGE, EVENT_NAV_COMMITTED, EVENT_RENDERER_CRASHED, EVENT_RESOURCE_REQUEST, EVENT_WINDOW_CLOSE_REQUESTED, PlatformAdapter, PlatformEvent, WIN_FLAG_CUSTOM_CHROME, WIN_FLAG_RESIZABLE
+from vela.security.csp import build_default_csp
+from vela.security.policy import PolicyEngine, Provenance
+from vela.window.registry import WindowRecord, WindowRegistry
+
+class App:
+    config: AppConfig
+    lifecycle: AppLifecycle
+    platform: PlatformAdapter
+    windows: WindowRegistry
+    policy: PolicyEngine
+    assets: AssetProvider
+    dispatcher: CommandDispatcher
+    events: EventBus
+    csp_header: str
+
+    def __init__(self, config: AppConfig, platform: PlatformAdapter, spa_fallback_path: str = "") -> None:
+        self.config = config
+        self.lifecycle = AppLifecycle()
+        self.platform = platform
+        self.windows = WindowRegistry()
+        self.policy = PolicyEngine()
+        self.assets = AssetProvider(spa_fallback_path)
+        self.dispatcher = CommandDispatcher(config.max_request_bytes, config.max_response_bytes, config.max_in_flight, config.rate_limit_per_sec, config.rate_limit_burst)
+        self.events = EventBus()
+        self.csp_header = build_default_csp(config.asset_scheme, config.asset_host, config.csp_allow_wasm, config.dev_mode)
+
+    def register_command(self, spec: CommandSpec, handler: CommandHandler) -> None:
+        if self.lifecycle.state != APP_CREATED:
+            raise VelaError(ERR_INVALID_STATE, "commands must be registered before start")
+        self.dispatcher.register(spec, handler)
+
+    def grant_command(self, command: str, window_id: str = "*") -> None:
+        if self.lifecycle.state != APP_CREATED:
+            raise VelaError(ERR_INVALID_STATE, "grants must be added before start")
+        self.policy.add_allow(command, window_id, self.config.trusted_origin())
+
+    def deny_command(self, command: str, window_id: str = "*") -> None:
+        if self.lifecycle.state != APP_CREATED:
+            raise VelaError(ERR_INVALID_STATE, "denies must be added before start")
+        self.policy.add_deny(command, window_id, self.config.trusted_origin())
+
+    def register_asset(self, path: str, body: str, mime_override: str = "") -> None:
+        if self.lifecycle.state != APP_CREATED:
+            raise VelaError(ERR_INVALID_STATE, "assets must be registered before start")
+        self.assets.register(path, body, mime_override)
+
+    def start(self) -> None:
+        self.lifecycle.begin_start()
+        self.policy.freeze()
+        self.dispatcher.freeze()
+        self.assets.freeze()
+        self.platform.start()
+        self.lifecycle.mark_running()
+
+    def create_window(self, spec: WindowSpec, extra_flags: int = 0) -> WindowRecord:
+        if self.lifecycle.state != APP_RUNNING:
+            raise VelaError(ERR_INVALID_STATE, "app must be RUNNING to create windows")
+        flags: int = extra_flags
+        if spec.resizable:
+            flags = flags + WIN_FLAG_RESIZABLE
+        if not spec.native_chrome:
+            flags = flags + WIN_FLAG_CUSTOM_CHROME
+        nh: int = self.platform.create_window(spec.title, spec.width, spec.height, flags)
+        rec: WindowRecord = self.windows.register(spec.id, nh, spec.title, spec.width, spec.height)
+        url: str = self.config.trusted_origin() + spec.initial_path
+        self.platform.load_url(nh, url)
+        return rec
+
+    def close_window(self, window_id: str) -> None:
+        if not self.windows.has_window(window_id):
+            return
+        rec: WindowRecord = self.windows.get(window_id)
+        if rec.close_veto:
+            return
+        wv_id: int = rec.webview_id
+        nh: int = self.windows.close_and_remove(window_id)
+        self.events.unsubscribe_window(window_id)
+        self.dispatcher.clear_view_limits(wv_id)
+        self.platform.destroy_window(nh)
+
+    def handle_navigation(self, window_id: str) -> int:
+        ng: int = self.windows.bump_nav_generation(window_id)
+        self.events.unsubscribe_stale_generations(window_id, ng)
+        return ng
+
+    def handle_resource_request(self, raw_path: str) -> AssetResponse:
+        return self.assets.resolve(raw_path, self.csp_header)
+
+    def handle_ipc_message(self, window_id: str, raw_wire: str, origin: str, is_main_frame: bool, msg_nav_gen: int, now_ms: int = 0) -> str:
+        rec: WindowRecord = self.windows.get(window_id)
+        ts: int = now_ms
+        if ts <= 0:
+            ts = nox.time.now_ms()
+        prov: Provenance = Provenance(window_id, rec.webview_id, msg_nav_gen, origin, is_main_frame)
+        return self.dispatcher.dispatch(raw_wire, prov, self.config.trusted_origin(), rec.nav_generation, self.policy, ts, self.config.dev_mode)
+
+    def emit_event(self, event_name: str, payload_json: str) -> int:
+        deliveries: list[EventDelivery] = self.events.publish(event_name, payload_json, self.policy, self.config.trusted_origin())
+        sent: int = 0
+        i: int = 0
+        while i < len(deliveries):
+            d: EventDelivery = deliveries[i]
+            i = i + 1
+            if self.windows.has_window(d.window_id):
+                rec: WindowRecord = self.windows.get(d.window_id)
+                if rec.nav_generation == d.nav_generation:
+                    self.platform.emit_event(rec.native_handle, d.nav_generation, d.wire_json)
+                    sent = sent + 1
+        return sent
+
+    def process_pending_events(self, max_events: int = 32) -> int:
+        processed: int = 0
+        while processed < max_events:
+            ev: PlatformEvent | None = self.platform.poll_event()
+            if ev is None:
+                break
+            processed = processed + 1
+            wid: str = self.windows.window_id_for_handle(ev.native_window_handle)
+            if len(wid) == 0:
+                continue
+            if ev.kind == EVENT_RESOURCE_REQUEST:
+                resp: AssetResponse = self.handle_resource_request(ev.payload)
+                self.platform.reply_resource(ev.request_id, resp.status_code, resp.mime_type, resp.csp, resp.body)
+            elif ev.kind == EVENT_IPC_MESSAGE:
+                reply: str = self.handle_ipc_message(wid, ev.payload, ev.origin, ev.is_main_frame, ev.nav_generation)
+                rec: WindowRecord = self.windows.get(wid)
+                self.platform.reply_message(ev.request_id, rec.nav_generation, reply)
+            elif ev.kind == EVENT_NAV_COMMITTED:
+                self.handle_navigation(wid)
+            elif ev.kind == EVENT_WINDOW_CLOSE_REQUESTED:
+                self.close_window(wid)
+            elif ev.kind == EVENT_RENDERER_CRASHED:
+                rec_c: WindowRecord = self.windows.get(wid)
+                rec_c.lifecycle.mark_crashed()
+        return processed
+
+    def run_steps(self, max_steps: int, pump_timeout_ms: int = 16) -> None:
+        step: int = 0
+        while step < max_steps and self.windows.count() > 0 and self.lifecycle.is_running():
+            self.platform.pump_once(pump_timeout_ms)
+            self.process_pending_events(32)
+            step = step + 1
+
+    def run(self) -> int:
+        while self.windows.count() > 0 and self.lifecycle.is_running():
+            self.platform.pump_once(16)
+            self.process_pending_events(32)
+        self.shutdown()
+        return 0
+
+    def shutdown(self) -> None:
+        self.lifecycle.begin_close()
+        ids: list[str] = self.windows.all_window_ids()
+        i: int = 0
+        while i < len(ids):
+            self.close_window(ids[i])
+            i = i + 1
+        self.platform.shutdown()
+        self.lifecycle.mark_closed()

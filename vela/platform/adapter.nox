@@ -1,0 +1,82 @@
+# Vela platform-neutral adapter protocol and capability definitions.
+
+EVENT_NONE: int = 0
+EVENT_IPC_MESSAGE: int = 1
+EVENT_RESOURCE_REQUEST: int = 2
+EVENT_NAV_COMMITTED: int = 3
+EVENT_WINDOW_CLOSE_REQUESTED: int = 4
+EVENT_RENDERER_CRASHED: int = 5
+
+CAP_CUSTOM_SCHEME: int = 1
+CAP_SCRIPT_MESSAGE_REPLY: int = 2
+CAP_CONTENT_WORLDS: int = 4
+CAP_VIBRANCY: int = 8
+CAP_CUSTOM_CHROME: int = 16
+CAP_TRAY: int = 32
+CAP_MULTI_WINDOW: int = 64
+CAP_HI_DPI: int = 128
+
+WIN_FLAG_RESIZABLE: int = 1
+WIN_FLAG_CUSTOM_CHROME: int = 2
+WIN_FLAG_HIDDEN: int = 4
+
+class PlatformEvent:
+    kind: int
+    native_window_handle: int
+    request_id: int
+    nav_generation: int
+    is_main_frame: bool
+    origin: str
+    payload: str
+
+    def __init__(self, kind: int, native_window_handle: int, request_id: int, nav_generation: int, is_main_frame: bool, origin: str, payload: str) -> None:
+        self.kind = kind
+        self.native_window_handle = native_window_handle
+        self.request_id = request_id
+        self.nav_generation = nav_generation
+        self.is_main_frame = is_main_frame
+        self.origin = origin
+        self.payload = payload
+
+protocol PlatformAdapter:
+    def abi_version(self) -> int:
+        pass
+
+    def probe_capabilities(self) -> int:
+        pass
+
+    def start(self) -> None:
+        pass
+
+    def shutdown(self) -> None:
+        pass
+
+    def create_window(self, title: str, width: int, height: int, flags: int) -> int:
+        pass
+
+    def destroy_window(self, native_handle: int) -> None:
+        pass
+
+    def set_title(self, native_handle: int, title: str) -> None:
+        pass
+
+    def set_bounds(self, native_handle: int, x: int, y: int, width: int, height: int) -> None:
+        pass
+
+    def load_url(self, native_handle: int, url: str) -> None:
+        pass
+
+    def reply_message(self, request_id: int, expected_nav_gen: int, json_reply: str) -> None:
+        pass
+
+    def reply_resource(self, request_id: int, status_code: int, mime_type: str, csp: str, body: str) -> None:
+        pass
+
+    def emit_event(self, native_handle: int, expected_nav_gen: int, json_payload: str) -> None:
+        pass
+
+    def pump_once(self, timeout_ms: int) -> None:
+        pass
+
+    def poll_event(self) -> PlatformEvent | None:
+        pass

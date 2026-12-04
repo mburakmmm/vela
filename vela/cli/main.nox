@@ -1,0 +1,152 @@
+# Vela CLI (100% Nox): version, doctor, check, measure-source.
+
+import nox.fs
+import nox.json
+import nox.os
+import nox.process
+import nox.strings
+from nox.process import Command, Output, ProcessError
+from vela.cli.source_stats import measure_repo_sources
+from vela.core.config import AppConfig, parse_app_config_json
+from vela.core.errors import VelaError
+
+VELA_CLI_VERSION: str = "0.1.0-dev"
+
+def _resolve_exe(prog: str) -> str:
+    if nox.strings.contains(prog, "/"):
+        return prog
+    try:
+        path_env: str = nox.os.getenv("PATH")
+        dirs: list[str] = nox.strings.split(path_env, ":")
+        i: int = 0
+        while i < len(dirs):
+            d: str = nox.strings.trim(dirs[i])
+            i = i + 1
+            if len(d) > 0:
+                cand: str = d + "/" + prog
+                if nox.fs.is_file(cand):
+                    return cand
+    except nox.os.OsError:
+        return prog
+    return prog
+
+def _run_probe(prog: str, args: list[str]) -> str:
+    exe: str = _resolve_exe(prog)
+    try:
+        cmd: Command = Command(exe)
+        cmd.arg_list(args)
+        out: Output = cmd.run()
+        if out.success():
+            text: str = nox.strings.trim(out.stdout)
+            if len(text) == 0:
+                text = nox.strings.trim(out.stderr)
+            lines: list[str] = nox.strings.split(text, "\n")
+            if len(lines) > 0:
+                return nox.strings.trim(lines[0])
+            return "ok"
+        return ""
+    except ProcessError:
+        return ""
+
+def _print_help() -> None:
+    print("Vela CLI " + VELA_CLI_VERSION + " — Built with Nox")
+    print("")
+    print("Usage:")
+    print("  vela version")
+    print("  vela doctor [--json]")
+    print("  vela check [vela.json]")
+    print("  vela measure-source [--json]")
+
+def _cmd_doctor(as_json: bool) -> int:
+    os_name: str = _run_probe("uname", ["-s"])
+    arch_name: str = _run_probe("uname", ["-m"])
+    noxc_ver: str = _run_probe("noxc", ["--version"])
+    clang_ver: str = _run_probe("clang", ["--version"])
+    shim_path: str = "build/libvela_macos.dylib"
+    shim_ok: bool = nox.fs.is_file(shim_path)
+    all_ok: bool = len(noxc_ver) > 0 and len(clang_ver) > 0 and shim_ok
+
+    if as_json:
+        out: str = "{\"ok\":" + ("true" if all_ok else "false") + ",\"os\":" + nox.json.dump_string(os_name) + ",\"arch\":" + nox.json.dump_string(arch_name) + ",\"noxc\":" + nox.json.dump_string(noxc_ver) + ",\"clang\":" + nox.json.dump_string(clang_ver) + ",\"macos_shim_present\":" + ("true" if shim_ok else "false") + "}"
+        print(out)
+        if all_ok:
+            return 0
+        return 1
+
+    print("Vela Doctor (" + VELA_CLI_VERSION + ")")
+    print("  Host:         " + os_name + " / " + arch_name)
+    print("  noxc:         " + (noxc_ver if len(noxc_ver) > 0 else "MISSING (install noxc 2.2.183+)"))
+    print("  clang:        " + (clang_ver if len(clang_ver) > 0 else "MISSING (install Xcode Command Line Tools)"))
+    if os_name == "Darwin":
+        if shim_ok:
+            print("  macOS shim:   OK (" + shim_path + ")")
+        else:
+            print("  macOS shim:   MISSING (" + shim_path + ")")
+            print("  Remediation:  clang -shared -fobjc-arc -Wall -Wextra -Werror -framework Cocoa -framework WebKit -I native/include native/macos/vela_macos.m -o build/libvela_macos.dylib")
+    else:
+        print("  Platform UI:  NOT VERIFIED on " + os_name)
+
+    if all_ok:
+        return 0
+    return 1
+
+def _cmd_check(config_path: str) -> int:
+    if not nox.fs.is_file(config_path):
+        print("vela check: config file not found: " + config_path)
+        return 1
+    try:
+        raw: str = nox.fs.read_to_string(config_path)
+        cfg: AppConfig = parse_app_config_json(raw)
+        print("vela check: OK (" + cfg.app_id + " " + cfg.version + ", origin=" + cfg.trusted_origin() + ", dev_mode=" + ("true" if cfg.dev_mode else "false") + ")")
+        return 0
+    except VelaError as ve:
+        print("vela check: FAIL [" + ve.code + "] " + ve.detail)
+        return 1
+
+def _main_cli() -> int:
+    argc: int = nox.os.arg_count()
+    if argc < 2:
+        _print_help()
+        return 0
+
+    sub: str = nox.os.arg(1)
+    if sub == "version" or sub == "--version" or sub == "-V":
+        print("vela " + VELA_CLI_VERSION)
+        return 0
+
+    if sub == "help" or sub == "--help" or sub == "-h":
+        _print_help()
+        return 0
+
+    if sub == "doctor":
+        as_json: bool = False
+        i: int = 2
+        while i < argc:
+            if nox.os.arg(i) == "--json":
+                as_json = True
+            i = i + 1
+        return _cmd_doctor(as_json)
+
+    if sub == "check":
+        cfg_path: str = "vela.json"
+        if argc >= 3:
+            cfg_path = nox.os.arg(2)
+        return _cmd_check(cfg_path)
+
+    if sub == "measure-source":
+        as_json: bool = False
+        i: int = 2
+        while i < argc:
+            if nox.os.arg(i) == "--json":
+                as_json = True
+            i = i + 1
+        measure_repo_sources(nox.os.current_dir(), as_json)
+        return 0
+
+    print("vela: unknown subcommand: " + sub)
+    _print_help()
+    return 1
+
+exit_code: int = _main_cli()
+if exit_code != 0:
+    nox.os.exit(exit_code)

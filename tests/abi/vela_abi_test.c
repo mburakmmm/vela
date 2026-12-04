@@ -1,0 +1,51 @@
+/*
+ * C ABI Conformance & Sanitizer Test (tests/abi/vela_abi_test.c)
+ */
+#include "vela_platform.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+int main(void) {
+    /* 1. ABI version check */
+    assert(vela_platform_abi_version() == VELA_PLATFORM_ABI_VERSION);
+
+    /* 2. Capability probe & NULL arg handling */
+    uint32_t caps = 0;
+    assert(vela_platform_probe_capabilities(NULL) == VELA_ERR_INVALID_ARG);
+    assert(vela_last_error_code() == VELA_ERR_INVALID_ARG);
+    assert(vela_platform_probe_capabilities(&caps) == VELA_OK);
+    assert((caps & VELA_CAP_CUSTOM_SCHEME) != 0);
+    assert((caps & VELA_CAP_SCRIPT_MESSAGE_REPLY) != 0);
+    assert(vela_platform_probe_capabilities_u32() == caps);
+
+    /* 3. ABI mismatch rejected */
+    assert(vela_platform_create(999u) == 0);
+    assert(vela_last_error_code() == VELA_ERR_ABI_MISMATCH);
+
+    /* 4. Host create / invalid handle / idempotent destroy */
+    uint64_t host = vela_platform_create(VELA_PLATFORM_ABI_VERSION);
+    assert(host != 0);
+
+    /* Creating a second simultaneous host fails cleanly */
+    assert(vela_platform_create(VELA_PLATFORM_ABI_VERSION) == 0);
+
+    /* Invalid window handles fail cleanly */
+    assert(vela_window_destroy(host, 999999ULL) == VELA_ERR_INVALID_HANDLE);
+    assert(vela_window_set_title(host, 999999ULL, "x") == VELA_ERR_INVALID_HANDLE);
+    assert(vela_window_nav_generation(host, 999999ULL) == 0);
+    assert(vela_platform_poll_event(host) == 0);
+    assert(vela_event_kind(host) == VELA_EVENT_NONE);
+
+    /* Destroy & double-destroy idempotency */
+    assert(vela_platform_destroy(host) == VELA_OK);
+    assert(vela_platform_destroy(host) == VELA_OK);
+    assert(vela_platform_destroy(0) == VELA_ERR_INVALID_HANDLE);
+
+    /* Stale handle after destroy fails cleanly */
+    assert(vela_window_destroy(host, 1ULL) == VELA_ERR_INVALID_HANDLE);
+
+    printf("vela_abi_test: PASS (ABI v%u, caps=0x%x)\n", vela_platform_abi_version(), caps);
+    return 0;
+}

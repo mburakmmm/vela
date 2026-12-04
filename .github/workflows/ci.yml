@@ -1,0 +1,157 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  nox-core-check:
+    name: Core Nox & Unit Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - name: Configure Git line endings
+        run: git config --global core.autocrlf false
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build prerequisites (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y build-essential curl
+
+      - name: Install Nox (Linux / macOS)
+        if: runner.os != 'Windows'
+        run: |
+          curl -fsSL https://noxlang.com/install.sh | bash
+          echo "$HOME/.nox-lang/bin" >> "$GITHUB_PATH"
+
+      - name: Install Nox (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          irm https://noxlang.com/install.ps1 | iex
+          echo "$env:USERPROFILE\.nox-lang\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Verify Nox toolchain
+        run: noxc version
+
+      - name: Type-check platform-neutral Nox core & CLI
+        shell: bash
+        run: |
+          for f in \
+            vela/core/errors.nox \
+            vela/core/lifecycle.nox \
+            vela/core/config.nox \
+            vela/core/app.nox \
+            vela/security/path.nox \
+            vela/security/csp.nox \
+            vela/security/policy.nox \
+            vela/assets/provider.nox \
+            vela/ipc/wire.nox \
+            vela/ipc/dispatcher.nox \
+            vela/events/bus.nox \
+            vela/window/registry.nox \
+            vela/platform/adapter.nox \
+            vela/cli/source_stats.nox \
+            vela/cli/main.nox \
+            scripts/measure_source.nox; do
+            noxc check "$f"
+          done
+
+      - name: Run platform-neutral Nox unit tests
+        run: noxc test tests/unit/
+
+      - name: Build Vela CLI and validate config & source ratio (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          mkdir -p build
+          noxc build -o build/vela vela/cli/main.nox
+          ./build/vela version
+          ./build/vela check examples/hello/vela.json
+          ./build/vela measure-source --json
+
+      - name: Build Vela CLI and validate config & source ratio (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force -Path build | Out-Null
+          noxc build -o build/vela.exe vela/cli/main.nox
+          .\build\vela.exe version
+          .\build\vela.exe check examples/hello/vela.json
+          .\build\vela.exe measure-source --json
+
+  macos-native-abi:
+    name: macOS Leaf Shim, ASan/UBSan ABI & Contract Suite
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Nox
+        run: |
+          curl -fsSL https://noxlang.com/install.sh | bash
+          echo "$HOME/.nox-lang/bin" >> "$GITHUB_PATH"
+
+      - name: Verify Nox & Clang
+        run: |
+          noxc version
+          clang --version
+
+      - name: Compile macOS WKWebView leaf shim
+        run: |
+          mkdir -p build
+          clang -shared -fobjc-arc -Wall -Wextra -Werror \
+            -framework Cocoa -framework WebKit \
+            -I native/include native/macos/vela_macos.m \
+            -o build/libvela_macos.dylib
+
+      - name: Run C ABI conformance & sanitizer suite (ASan + UBSan)
+        run: |
+          clang -Wall -Wextra -Werror -fsanitize=address,undefined \
+            -I native/include tests/abi/vela_abi_test.c build/libvela_macos.dylib \
+            -Wl,-rpath,@loader_path/../../build -o build/vela_abi_test
+          ./build/vela_abi_test
+
+      - name: Type-check macOS adapter & examples
+        run: |
+          noxc check vela/platform/macos/adapter.nox
+          noxc check examples/hello/main.nox
+          noxc check examples/counter/main.nox
+
+      - name: Run full Nox unit & contract test suite
+        run: noxc test tests/
+
+      - name: Build native binaries and verify CLI diagnostics
+        run: |
+          noxc build -o build/vela vela/cli/main.nox
+          noxc build -o build/vela-hello examples/hello/main.nox
+          noxc build -o build/vela-counter examples/counter/main.nox
+          ./build/vela doctor --json
+          ./build/vela check examples/hello/vela.json
+          ./build/vela measure-source --json > build/source-ratio.json
+          cat build/source-ratio.json
+          ls -lh build/libvela_macos.dylib build/vela build/vela-hello build/vela-counter | tee build/build-sizes.txt
+
+      - name: Upload macOS verification artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: vela-ci-macos-reports
+          path: |
+            build/source-ratio.json
+            build/build-sizes.txt

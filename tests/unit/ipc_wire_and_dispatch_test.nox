@@ -1,0 +1,107 @@
+import nox.strings
+import nox.test
+from vela.core.errors import ERR_INTERNAL, ERR_PAYLOAD_TOO_LARGE, ERR_WIRE_INVALID, VelaError
+from vela.events.bus import EventBus, EventDelivery
+from vela.ipc.dispatcher import CMD_READ, CommandContext, CommandDispatcher, CommandSpec
+from vela.ipc.wire import WireRequest, parse_wire_request
+from vela.security.policy import PolicyEngine, Provenance
+
+class EchoOkHandler:
+    def handle(self, ctx: CommandContext) -> str:
+        return "{\"echo\":" + ctx.args_json + "}"
+
+class ExplodingHandler:
+    def handle(self, ctx: CommandContext) -> str:
+        raise VelaError(ERR_INTERNAL, "secret_db_path=/Users/private/db.sqlite")
+
+origin: str = "vela://app"
+
+# 1. Valid Wire 1 parse
+req: WireRequest = parse_wire_request("{\"v\":1,\"kind\":\"req\",\"id\":\"1\",\"cmd\":\"app.echo\",\"args\":{\"x\":1}}")
+nox.test.assert_eq_str(req.command, "app.echo", "wire command")
+
+# 2. Wrong wire version rejected
+bad_ver: bool = False
+try:
+    parse_wire_request("{\"v\":2,\"kind\":\"req\",\"id\":\"1\",\"cmd\":\"app.echo\"}")
+except VelaError as e:
+    bad_ver = e.code == ERR_WIRE_INVALID
+nox.test.assert_true(bad_ver, "wrong wire version rejected")
+
+# 3. Spoofed origin/principal envelope key rejected
+spoof_key: bool = False
+try:
+    parse_wire_request("{\"v\":1,\"kind\":\"req\",\"id\":\"1\",\"cmd\":\"app.echo\",\"origin\":\"https://evil\"}")
+except VelaError as e:
+    spoof_key = e.code == ERR_WIRE_INVALID
+nox.test.assert_true(spoof_key, "untusted envelope origin key rejected")
+
+# 4. Prototype pollution keys rejected (nested)
+proto_poll: bool = False
+try:
+    parse_wire_request("{\"v\":1,\"kind\":\"req\",\"id\":\"1\",\"cmd\":\"app.echo\",\"args\":{\"nested\":{\"__proto__\":{\"admin\":true}}}}")
+except VelaError as e:
+    proto_poll = e.code == ERR_WIRE_INVALID
+nox.test.assert_true(proto_poll, "prototype pollution key rejected")
+
+# 5. Oversized payload rejected before parse
+huge_err: bool = False
+try:
+    parse_wire_request("{\"v\":1}", 4)
+except VelaError as e:
+    huge_err = e.code == ERR_PAYLOAD_TOO_LARGE
+nox.test.assert_true(huge_err, "oversized wire payload rejected")
+
+# 6. Nesting > 32 rejected
+deep: str = nox.strings.repeat("[", 34) + "1" + nox.strings.repeat("]", 34)
+deep_err: bool = False
+try:
+    parse_wire_request("{\"v\":1,\"kind\":\"req\",\"id\":\"1\",\"cmd\":\"app.echo\",\"args\":{\"a\":" + deep + "}}")
+except VelaError as e:
+    deep_err = e.code == ERR_WIRE_INVALID
+nox.test.assert_true(deep_err, "nesting > 32 rejected")
+
+# 7. Dispatcher: valid dispatch, release error redaction, rate limit flood
+policy: PolicyEngine = PolicyEngine()
+policy.add_allow("app.echo", "main", origin)
+policy.add_allow("app.boom", "main", origin)
+policy.add_allow("event:tick", "main", origin)
+policy.freeze()
+
+disp: CommandDispatcher = CommandDispatcher(1048576, 1048576, 128, 10, 3)
+disp.register(CommandSpec("app.echo", CMD_READ), EchoOkHandler())
+disp.register(CommandSpec("app.boom", CMD_READ), ExplodingHandler())
+disp.freeze()
+
+prov: Provenance = Provenance("main", 1, 1, origin, True)
+res_ok: str = disp.dispatch("{\"v\":1,\"kind\":\"req\",\"id\":\"r1\",\"cmd\":\"app.echo\",\"args\":{\"k\":2}}", prov, origin, 1, policy, 1000, False)
+nox.test.assert_true(nox.strings.contains(res_ok, "\"ok\":true"), "valid dispatch ok")
+
+res_boom: str = disp.dispatch("{\"v\":1,\"kind\":\"req\",\"id\":\"r2\",\"cmd\":\"app.boom\",\"args\":{}}", prov, origin, 1, policy, 1000, False)
+nox.test.assert_true(nox.strings.contains(res_boom, "ERR_INTERNAL"), "error code returned")
+nox.test.assert_false(nox.strings.contains(res_boom, "secret_db_path"), "release mode redacts internal path")
+
+res_unk: str = disp.dispatch("{\"v\":1,\"kind\":\"req\",\"id\":\"r3\",\"cmd\":\"missing.cmd\",\"args\":{}}", prov, origin, 1, policy, 1000, False)
+nox.test.assert_true(nox.strings.contains(res_unk, "ERR_UNKNOWN_COMMAND"), "unknown command rejected")
+
+# Burst was 3; 4th call at same timestamp t=1000ms must rate-limit
+res_flood: str = disp.dispatch("{\"v\":1,\"kind\":\"req\",\"id\":\"r4\",\"cmd\":\"app.echo\",\"args\":{}}", prov, origin, 1, policy, 1000, False)
+nox.test.assert_true(nox.strings.contains(res_flood, "ERR_RATE_LIMITED"), "rate limit enforces burst")
+
+# 8. EventBus capability & stale generation pruning
+bus: EventBus = EventBus()
+bus.subscribe("main", 1, 1, "tick")
+bus.subscribe("main", 1, 2, "tick")
+bus.subscribe("main", 1, 2, "secret_event")
+
+d_auth: list[EventDelivery] = bus.publish("tick", "{\"n\":1}", policy, origin)
+nox.test.assert_eq_int(len(d_auth), 2, "authorized event deliveries")
+
+d_denied: list[EventDelivery] = bus.publish("secret_event", "{}", policy, origin)
+nox.test.assert_eq_int(len(d_denied), 0, "unauthorized event not delivered")
+
+bus.unsubscribe_stale_generations("main", 2)
+d_after_nav: list[EventDelivery] = bus.publish("tick", "{\"n\":2}", policy, origin)
+nox.test.assert_eq_int(len(d_after_nav), 1, "stale generation subscription pruned")
+
+print("ipc_wire_and_dispatch_test: PASS")

@@ -1,0 +1,83 @@
+# Vela default-deny Capability Policy Engine & Provenance Verification.
+
+from vela.core.errors import ERR_INVALID_ORIGIN, ERR_INVALID_STATE, ERR_PERMISSION_DENIED, ERR_STALE_GENERATION, VelaError
+
+class Provenance:
+    window_id: str
+    webview_id: int
+    nav_generation: int
+    origin: str
+    is_main_frame: bool
+
+    def __init__(self, window_id: str, webview_id: int, nav_generation: int, origin: str, is_main_frame: bool) -> None:
+        self.window_id = window_id
+        self.webview_id = webview_id
+        self.nav_generation = nav_generation
+        self.origin = origin
+        self.is_main_frame = is_main_frame
+
+class Grant:
+    command: str
+    window_id: str
+    origin: str
+    allow: bool
+
+    def __init__(self, command: str, window_id: str, origin: str, allow: bool) -> None:
+        self.command = command
+        self.window_id = window_id
+        self.origin = origin
+        self.allow = allow
+
+def _matches(pattern: str, value: str) -> bool:
+    return pattern == "*" or pattern == value
+
+class PolicyEngine:
+    grants: list[Grant]
+    frozen: bool
+
+    def __init__(self) -> None:
+        self.grants = []
+        self.frozen = False
+
+    def _add_grant(self, grant: Grant) -> None:
+        if self.frozen:
+            raise VelaError(ERR_INVALID_STATE, "cannot mutate frozen policy engine")
+        gs: list[Grant] = self.grants
+        gs.append(grant)
+        self.grants = gs
+
+    def add_allow(self, command: str, window_id: str, origin: str) -> None:
+        self._add_grant(Grant(command, window_id, origin, True))
+
+    def add_deny(self, command: str, window_id: str, origin: str) -> None:
+        self._add_grant(Grant(command, window_id, origin, False))
+
+    def freeze(self) -> None:
+        self.frozen = True
+
+    def verify_provenance(self, prov: Provenance, expected_origin: str, expected_nav_gen: int) -> None:
+        if not prov.is_main_frame:
+            raise VelaError(ERR_INVALID_ORIGIN, "subframe IPC is denied by default")
+        if len(prov.origin) == 0 or prov.origin == "null":
+            raise VelaError(ERR_INVALID_ORIGIN, "opaque or empty origin rejected")
+        if prov.origin != expected_origin:
+            raise VelaError(ERR_INVALID_ORIGIN, "origin mismatch: " + prov.origin)
+        if prov.nav_generation <= 0 or prov.nav_generation != expected_nav_gen:
+            raise VelaError(ERR_STALE_GENERATION, "stale navigation generation: got " + str(prov.nav_generation) + ", expected " + str(expected_nav_gen))
+
+    def has_capability(self, command: str, window_id: str, origin: str) -> bool:
+        allowed: bool = False
+        i: int = 0
+        while i < len(self.grants):
+            g: Grant = self.grants[i]
+            i = i + 1
+            if _matches(g.command, command) and _matches(g.window_id, window_id) and _matches(g.origin, origin):
+                if not g.allow:
+                    return False
+                allowed = True
+        return allowed
+
+    def authorize(self, command: str, prov: Provenance, expected_origin: str, expected_nav_gen: int) -> None:
+        self.verify_provenance(prov, expected_origin, expected_nav_gen)
+        if not self.has_capability(command, prov.window_id, prov.origin):
+            raise VelaError(ERR_PERMISSION_DENIED, "command denied by policy: " + command)

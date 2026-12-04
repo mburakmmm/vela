@@ -1,0 +1,36 @@
+# Vela P1 Offline Vanilla Hello Example (zero Node.js, WKWebView + Wire 1)
+
+import nox.fs
+import nox.json
+from nox.json import JsonValue
+from vela.core.app import App
+from vela.core.config import AppConfig, WindowSpec
+from vela.ipc.dispatcher import CMD_READ, CommandContext, CommandSpec
+from vela.platform.macos.adapter import MacOSPlatformAdapter
+
+class EchoHandler:
+    def handle(self, ctx: CommandContext) -> str:
+        msg: str = "hello"
+        v: JsonValue = nox.json.parse(ctx.args_json)
+        if nox.json.is_object(v):
+            v_msg: JsonValue = nox.json.get_or_null(v, "message")
+            if nox.json.is_string(v_msg):
+                msg = nox.json.read_str(v_msg)
+        return "{\"echo\":" + nox.json.dump_string(msg) + ",\"runtime\":\"nox-aot\"}"
+
+win: WindowSpec = WindowSpec("main", "Vela Hello", 900, 620)
+cfg: AppConfig = AppConfig("dev.vela.hello", "0.1.0", win)
+platform: MacOSPlatformAdapter = MacOSPlatformAdapter()
+app: App = App(cfg, platform)
+
+app.register_command(CommandSpec("app.echo", CMD_READ), EchoHandler())
+app.grant_command("app.echo", "main")
+
+app.register_asset("/index.html", nox.fs.read_to_string("examples/hello/assets/index.html"))
+app.register_asset("/style.css", nox.fs.read_to_string("examples/hello/assets/style.css"))
+app.register_asset("/vela_bridge.js", nox.fs.read_to_string("bridge/vela_bridge.js"))
+app.register_asset("/app.js", nox.fs.read_to_string("examples/hello/assets/app.js"))
+
+app.start()
+app.create_window(win)
+app.run()

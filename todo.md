@@ -1,0 +1,153 @@
+# Vela Geliştirme ve Faz Takip Planı (`todo.md`)
+
+> **Native power. Web freedom. Built with Nox.**
+>
+> Kaynak sözleşme: [`AGENTS.md`](AGENTS.md)
+>
+> Son güncelleme: 2026-12-04
+>
+> Hedef sürüm başlangıcı: `0.1.0-dev` (Nox compiler sabitlenen sürüm: `noxc 2.2.183`)
+
+Bu dosya Vela framework'ünün tek faz ve teslimat takip listesidir. Her faz ve madde yalnızca gerçek kodu, otomatik testleri, gerekli dokümantasyonu ve çalıştırılmış komut kanıtları birlikte tamamlandığında `[x]` olarak işaretlenir. Çalıştırılamayan kontroller ve doğrulanmayan platformlar açıkça `NOT VERIFIED` veya `BLOCKED` olarak kaydedilir.
+
+---
+
+## 0. Takip Kuralları ve Tamamlanma Kapısı
+
+### Durum İşaretleri
+- `[ ]`: Başlanmadı veya devam ediyor.
+- `[x]`: Tamamlandı ve doğrulama kanıtı `docs/status.md` + bu dosyaya işlendi.
+- `BLOCKED`: Eksik Nox yeteneği, dış karar veya doğrulanmamış teknik kısıt nedeniyle durdu.
+- `NOT VERIFIED`: Kod/tasarım mevcut olabilir; ancak ilgili hedef platformda veya ortamda gerçek komutla doğrulanmadı.
+
+### Her Faz / Alt-İş Tamamlanma Şartları
+- [ ] Davranış yalnızca `.nox` dosyalarında (Nox-first; native shim'lerde iş/izin/IPC mantığı yok).
+- [ ] Tüm kullanıcı-facing API'ler statik tipli; özel/belgelenmemiş runtime ABI yok.
+- [ ] Başarı, hata, sınır, güvenlik (negative) ve yaşam döngüsü testleri yazıldı ve geçti.
+- [ ] Değişen tüm `.nox` dosyaları `noxc fmt` ve `noxc check` ile doğrulandı.
+- [ ] Testler `noxc test` (ve native shim testleri ASan/UBSan) ile çalıştırıldı; skip/gevşetme yok.
+- [ ] Kaynak oranı (`measure-source`) ölçüldü ve raporlandı.
+- [ ] `docs/status.md` çalıştırılan tam komutlar ve gerçek çıktılarla güncellendi.
+
+---
+
+## P0 — Fizibilite ve Mimari (0.0.x)
+
+Hedef: Nox toolchain/FFI/ABI sınırlarını macOS arm64 üzerinde gerçek derleme ve çalıştırma ile kanıtlamak, depo iskeletini ve ADR'leri kurmak, leaf native ABI sözleşmesini (`vela_platform.h`) ve ilk WKWebView yaprak shim'ini doğrulamak.
+
+### P0.1 Toolchain, Ortam ve ABI Probları
+- [x] `noxc 2.2.183` (`check`, `build`, `test`, `fmt`, `run`) ve Apple clang/SDK ortamı macOS arm64 üzerinde doğrulandı (`--backend qbe` dylib FFI probu dahil).
+- [x] `extern def` ile `.dylib` dinamik kütüphane (`-framework Cocoa -framework WebKit -fobjc-arc`) bağlama ve `ptr`/`i32`/`int`/`str` geçişleri test edildi.
+- [x] `docs/compatibility.md` dosyasına macOS arm64 gerçek probe sonuçları işlendi.
+- `NOT VERIFIED` Windows x64 (`WebView2`), Linux x64 (`WebKitGTK 4.1`), macOS x64, Linux arm64 hedefleri bu makinede erişilemediği için doğrulanmadı.
+
+### P0.2 Depo İskeleti, ADR'ler ve Tehdit Modeli
+- [x] `nox.json`, `.gitignore`, `README.md`, `ROADMAP.md`, `CHANGELOG.md`, `SECURITY.md` oluşturuldu.
+- [x] `docs/adr/ADR-0001-platform-abi.md` (Versioned C ABI, opak handle, generation token, leaf shim sınırı).
+- [x] `docs/adr/ADR-0002-scheduler-integration.md` (OS ana döngüsü birincil, main-thread event drain, <=2ms slice).
+- [x] `docs/adr/ADR-0003-ipc-and-origin-security.md` (Vela Wire 1, `vela://app` özel şema, default-deny capability, main-frame + origin + nav_generation).
+- [x] `docs/adr/ADR-0004-packaging-and-nox-ratio.md` (>=95% Nox executable hedefi, `measure-source` kuralları, gömülü engine yok).
+- [x] `docs/adr/ADR-0005-linux-gtk-baseline.md` (WebKitGTK 4.1 / GTK3 / libsoup3 başlangıç tabanı; Linux host `NOT VERIFIED`).
+- [x] `docs/security/threat-model.md` ve `docs/status.md` oluşturuldu.
+
+### P0.3 C ABI Sözleşmesi ve macOS WKWebView Yaprak Shim Prototipi
+- [x] `native/include/vela_platform.h` (`VELA_PLATFORM_ABI_VERSION = 1`, sabit genişlikli tipler, opak `uint64_t` handle'lar, hata kodları, capability bitleri, main-thread event poll/drain API'si).
+- [x] `native/macos/vela_macos.m` (AppKit `NSWindow` + `WKWebView`, `WKURLSchemeHandler` `vela://`, `WKScriptMessageHandlerWithReply`, `WKNavigationDelegate` fail-closed navigation, `nav_gen` takibi, sıfır iş/izin/JSON mantığı).
+- [x] `tests/abi/vela_abi_test.c` ASan + UBSan ile derlendi ve çalıştırıldı (`vela_abi_test: PASS (ABI v1, caps=0xff)`).
+
+### P0.4 Kaynak Oranı ve Temel Ölçüm Aracı
+- [x] `scripts/measure_source.nox` ve `vela/cli/source_stats.nox` (Nox tabanlı kaynak satırı sayacı; `--json` destekli, production/test/example/config ayrımı; ölçülen ilk oran: `60.81%` prod Nox, `65.87%` tüm el yazımı exec — P1 çekirdek küçükken native shim sabit maliyetinden dolayı `>=%95` 1.0 hedefi P2–P5'te Nox modülleri büyüdükçe izlenecektir).
+
+---
+
+## P1 — Native Çekirdek / Güvenli Minimum (0.1.x)
+
+Hedef: Platformdan bağımsız çekirdeği %100 `.nox` olarak kurmak, origin/frame/generation doğrulamalı IPC, katı config ve asset sağlayıcısı, vanilla offline örnekler ve en az 100 create-close döngüsü dahil otomatik testlerle kanıtlamak.
+
+### P1.1 Çekirdek Modüller (`vela/core/`)
+- [x] `vela/core/errors.nox`: Tipli `VelaError`, kararlı hata kodları, release için güvenli `public_message`, `CapabilityState` ve `CapabilityReport`.
+- [x] `vela/core/lifecycle.nox`: `AppState` (`CREATED -> STARTING -> RUNNING -> CLOSING -> CLOSED | FAILED`) ve `WindowState` durum makineleri.
+- [x] `vela/core/config.nox`: `AppConfig`, `WindowSpec`, katı JSON ayrıştırıcı (`parse_app_config_json` bilinmeyen anahtarları ve taşan limitleri reddeder, `dev_mode` varsayılan `False`).
+- [x] `vela/core/app.nox`: `App` / `AppContext` yaşam döngüsü, boot'ta policy ve registry dondurma, IPC/resource/navigation/close/shutdown orkestrasyonu.
+
+### P1.2 Güvenlik ve Asset Katmanı (`vela/security/`, `vela/assets/`)
+- [x] `vela/security/path.nox`: `validate_asset_path` ve `validate_scoped_path` (`..`, `%2e`, `%2f`, `%5c`, `%25`, NUL, `C:`, `//` UNC engelleme).
+- [x] `vela/security/csp.nox`: `build_default_csp` (`default-src 'none'`, `unsafe-inline`/`unsafe-eval` yok).
+- [x] `vela/security/policy.nox`: Default-deny `PolicyEngine`, `Provenance` (`is_main_frame`, `origin`, `nav_generation`), `deny` önceliği, `freeze()` sonrası değişiklik reddi.
+- [x] `vela/assets/provider.nox`: `AssetProvider`, manifest kaydı, katı MIME eşleme, 404 fail-closed, güvenli SPA fallback sınırı.
+
+### P1.3 IPC, Event Bus, Pencere Kaydı ve Platform Adaptörleri
+- [x] `vela/ipc/wire.nox`: Vela Wire 1 ayrıştırıcı/kodlayıcı (1 MiB ön-kontrol, max derinlik 32, `__proto__`/`constructor`/`prototype` reddi, `NaN`/`Infinity` reddi, sahte `origin`/`principal` reddi).
+- [x] `vela/ipc/dispatcher.nox`: `CommandDispatcher`, `CommandSpec`, `CommandHandler` protokolü, pencere bazlı rate limiter (200 req/s, burst 50), in-flight limiti (128), release hata sanitizasyonu.
+- [x] `vela/events/bus.nox`: `EventBus`, pencere/navigasyon nesli bazlı abonelik ve otomatik iptal, capability doğrulamalı yayın.
+- [x] `vela/window/registry.nox`: `WindowRegistry`, monoton `nav_generation` artışı, ID çakışma koruması, temiz kapama/silme.
+- [x] `vela/platform/adapter.nox`: `PlatformAdapter` protokolü + testler için deterministik `FakePlatformAdapter` desteği.
+- [x] `vela/platform/macos/adapter.nox`: `build/libvela_macos.dylib` için gerçek `extern def` Nox adaptörü.
+
+### P1.4 Minimal JS Köprüsü, Nox CLI ve Vanilla Örnekler
+- [x] `bridge/vela_bridge.js`: Küçük, denetlenmiş IIFE (`window.vela = Object.freeze({ invoke, subscribe })`), iş/izin mantığı sıfır.
+- [x] `vela/cli/main.nox`: `vela version`, `vela doctor [--json]`, `vela check [config]`, `vela measure-source [--json]`.
+- [x] `examples/hello/` (`main.nox`, `vela.json`, `assets/index.html`, `assets/style.css`, `assets/app.js` — `build/vela-hello` 562 KiB derlendi).
+- [x] `examples/counter/` (`main.nox`, `assets/index.html`, `assets/app.js` — `build/vela-counter` 562 KiB derlendi).
+
+### P1.5 P1 Test ve Doğrulama Kapısı
+- [x] `tests/unit/lifecycle_test.nox`
+- [x] `tests/unit/config_test.nox`
+- [x] `tests/unit/security_policy_test.nox`
+- [x] `tests/unit/path_and_assets_test.nox`
+- [x] `tests/unit/ipc_wire_and_dispatch_test.nox`
+- [x] `tests/contract/app_lifecycle_cycles_test.nox` (100 create-close döngüsü + navigation revocation + IPC echo)
+- [x] `tests/contract/macos_hidden_wkwebview_test.nox` (gerçek macOS `WKWebView` + `WKURLSchemeHandler` + `WKScriptMessageHandlerWithReply` + Wire 1 echo doğrulandı: `origin=vela://app, nav_gen=2`)
+- [x] Tüm `.nox` dosyaları `noxc fmt`, `noxc check`, `noxc test` (7/7), `noxc build` ile doğrulandı; ikili boyut ve kaynak oranı `docs/status.md`'ye işlendi.
+- `NOT VERIFIED` Windows x64 (`WebView2`), Linux x64 (`WebKitGTK 4.1`), macOS x64, Linux arm64 adaptörleri ve kullanıcı etkileşimli görünür pencere duman testi (`examples/hello` manuel tıklama) bu ortamda doğrulanmadı.
+
+---
+
+## P2 — Geliştirici Platformu ve Tipli IPC (0.2.x–0.3.x)
+
+- [ ] Wire 1 chunked/binary streaming, credit-based flow control ve backpressure (64–256 KiB).
+- [ ] Tek doğruluk kaynağından (IDL/schema) tipli Nox doğrulama stub'ları, JS/TS SDK (`vela.d.ts`) ve Nox WASM istemci üretimi (`vela bindings`).
+- [ ] Async görevler, zaman aşımı (deadline), iptal belirteci (cancellation token) ve bounded executor kuyruğu.
+- [ ] Çoklu pencere ve izole WebView profil/session desteği (`WKWebsiteDataStore`, isolated storage).
+- [ ] CLI genişlemesi: `vela new --template vanilla|nox|nyx|react|vue|svelte`, `vela init`, `vela dev` (izole dev modu), `vela build --release --target`.
+- [ ] Kabul kapısı: 1000-istek yük testi, malformed/flood/cancel/nav/crash dayanıklılık testleri, stale binding kontrolü, release ikilide dev yolu yokluğu, bare engine/Tauri başlangıç ölçüm kıyası.
+
+---
+
+## P3 — Masaüstü Servisleri ve Modern UI (0.4.x–0.5.x)
+
+- [ ] P3 native servisleri (tipli, async, capability manifestli): `dialog`, `fs/path` (scoped + atomic), `menu/tray`, `clipboard`, `notifications`, `shortcuts`, `shell/open`, opsiyonel `storage` (SQLite/ayarlar).
+- [ ] `vela/ui/` tasarım tokenları (renk/yüzey/tipografi/boşluk/radius/motion, auto/light/dark + high contrast + reduced motion) ve opsiyonel modern bileşen kütüphanesi (`vela-ui` ayrı import; hello ikilisinde ağaçtan elenir).
+- [ ] Örnek uygulamalar: `dashboard` (10k sanal liste), `notes`, `settings`, `files` (izin kanıtlı), `multiwindow`.
+- [ ] Kabul kapısı: Gerçek OS capability matrisi, 100/150/200% ölçekleme, WCAG 2.2 AA klavye/ekran okuyucu (VoiceOver/Narrator/Orca), Türkçe Unicode/RTL/CJK/IME testleri, 60Hz/120Hz kare bütçesi ölçümü.
+
+---
+
+## P4 — Nox-First Frontend ve Üretim Paketleme (0.6.x–0.8.x)
+
+- [ ] Nyx UI transport adaptörü (`vela/adapters/nyx/`) ve `nox wasm32-freestanding` frontend şablonu (`vela/adapters/wasm/`), paylaşılan tipli modeller ve Worker fallback.
+- [ ] P4 native servisleri: `keychain` (OS kasa), `deep-link` / `single-instance`, `drag/drop` (scoped), `autostart` / `power`, opsiyonel `http` / `sidecar` (SSRF korumalı).
+- [ ] Paketleyiciler (`vela/packager/`): macOS (`.app`/`.dmg` + entitlements/codesign/notarization akışı), Windows (`.exe`/NSIS veya WiX + WebView2 bootstrapper), Linux (`.deb`/AppImage + `.desktop`/portal).
+- [ ] `vela package`, `vela sign`, `vela verify`, `vela inspect`, `vela clean` komutları; tekrarlanabilir unsigned build girdileri.
+- [ ] Kabul kapısı: JS iş mantığı içermeyen tam yığın Nox+WASM örneği, temiz makinede kurulum/kaldırma testi, kurulu boyut ve bağımlılık raporu.
+
+---
+
+## P5 — Sertleştirilmiş Platform, Ekosistem ve Optimizasyon (0.9.x)
+
+- [ ] Opsiyonel imzalı güncelleyici (`vela/updater/`): Ed25519 imza, replay/rollback koruması, atomik aşamalı uygulama, kurtarma.
+- [ ] Opsiyonel NNI v1 Plugin ABI (`vela/plugin/`): imzalı eklenti manifesti, açık capability onayı, ABI/mimari kontrolü.
+- [ ] Bağımsız güvenlik incelemesi, fuzz/race/leak kapıları (ASan/UBSan/TSan uygulanabilir katmanlarda).
+- [ ] Doğrulanmış FFI ile native shim küçültme, ölü kod eleme (DCE) denetimi, bellek ve IPC gecikme optimizasyonu.
+- [ ] Eşdeğer iş yükünde Electron / Tauri / Wails / Vela benchmark paketi (ham CSV/JSON + p50/p95/p99 + bellek footprint).
+- [ ] Production first-party executable Nox oranının `>= %95` (stretch `>= %98`) olduğunun kanıtlanması (veya ADR istisnası).
+
+---
+
+## P6 — 1.0 Kararlı Sürüm Sertifikasyonu
+
+- [ ] Desteklenen Nox sürüm aralığı, public API, Wire 1, ABI v1, manifest şemaları ve Tier 1 OS matrisinin dondurulması.
+- [ ] İki dilli (EN/TR) hızlı başlangıç, kılavuzlar, API referansı, migration notları, SemVer/deprecation politikası.
+- [ ] `LICENSE`, `NOTICE`, CycloneDX SBOM, SHA256 doğrulama toplamları ve build provenance.
+- [ ] Tüm Tier 1 platformlarda tam sertifikasyon: gerçek GUI, kurulu uygulama, negatif güvenlik matrisi, fuzz, 30dk kesintisiz yük, 1000 yaşam döngüsü, erişilebilirlik ve benchmark kapıları.
+- [ ] Proje sahibinin açık onayı sonrasında yetkili CI release iş akışı ile yayın.

@@ -1,0 +1,71 @@
+# Vela core error types, error codes, and capability reporting.
+
+ERR_INVALID_CONFIG: str = "ERR_INVALID_CONFIG"
+ERR_INVALID_STATE: str = "ERR_INVALID_STATE"
+ERR_UNSUPPORTED: str = "ERR_UNSUPPORTED"
+ERR_PERMISSION_DENIED: str = "ERR_PERMISSION_DENIED"
+ERR_INVALID_ORIGIN: str = "ERR_INVALID_ORIGIN"
+ERR_STALE_GENERATION: str = "ERR_STALE_GENERATION"
+ERR_WIRE_INVALID: str = "ERR_WIRE_INVALID"
+ERR_PAYLOAD_TOO_LARGE: str = "ERR_PAYLOAD_TOO_LARGE"
+ERR_RATE_LIMITED: str = "ERR_RATE_LIMITED"
+ERR_UNKNOWN_COMMAND: str = "ERR_UNKNOWN_COMMAND"
+ERR_NOT_FOUND: str = "ERR_NOT_FOUND"
+ERR_PATH_INVALID: str = "ERR_PATH_INVALID"
+ERR_PLATFORM: str = "ERR_PLATFORM"
+ERR_INTERNAL: str = "ERR_INTERNAL"
+
+CAP_SUPPORTED: int = 0
+CAP_UNSUPPORTED: int = 1
+CAP_DEGRADED: int = 2
+
+class VelaError(Exception):
+    code: str
+    detail: str
+    public_message: str
+
+    def __init__(self, code: str, detail: str, public_message: str = "") -> None:
+        self.code = code
+        self.detail = detail
+        if len(public_message) > 0:
+            self.public_message = public_message
+        else:
+            self.public_message = code + ": " + detail
+
+def make_public_error_message(code: str, detail: str, dev_mode: bool) -> str:
+    if dev_mode:
+        return code + ": " + detail
+    if code == ERR_PERMISSION_DENIED:
+        return "permission denied"
+    if code == ERR_INVALID_ORIGIN:
+        return "invalid origin or frame context"
+    if code == ERR_STALE_GENERATION:
+        return "stale navigation generation"
+    if code == ERR_WIRE_INVALID:
+        return "invalid IPC wire payload"
+    if code == ERR_PAYLOAD_TOO_LARGE:
+        return "payload exceeds limit"
+    if code == ERR_RATE_LIMITED:
+        return "rate limit exceeded"
+    if code == ERR_UNKNOWN_COMMAND:
+        return "unknown command"
+    if code == ERR_NOT_FOUND:
+        return "not found"
+    if code == ERR_PATH_INVALID:
+        return "invalid path"
+    if code == ERR_UNSUPPORTED:
+        return "feature unsupported on this platform"
+    return "internal error"
+
+class CapabilityReport:
+    feature: str
+    state: int
+    reason: str
+
+    def __init__(self, feature: str, state: int, reason: str) -> None:
+        self.feature = feature
+        self.state = state
+        self.reason = reason
+
+    def is_supported(self) -> bool:
+        return self.state == CAP_SUPPORTED

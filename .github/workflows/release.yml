@@ -1,0 +1,133 @@
+name: Release Gate & Publish
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Release tag name (e.g. v0.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release-gate-core:
+    name: Release Gate — Core (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - name: Configure Git line endings
+        run: git config --global core.autocrlf false
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build prerequisites (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y build-essential curl
+
+      - name: Install Nox (Linux / macOS)
+        if: runner.os != 'Windows'
+        run: |
+          curl -fsSL https://noxlang.com/install.sh | bash
+          echo "$HOME/.nox-lang/bin" >> "$GITHUB_PATH"
+
+      - name: Install Nox (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          irm https://noxlang.com/install.ps1 | iex
+          echo "$env:USERPROFILE\.nox-lang\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Verify core check & unit tests
+        run: |
+          noxc version
+          noxc check vela/cli/main.nox
+          noxc test tests/unit/
+
+  release-package-macos:
+    name: Package & Publish (macOS)
+    needs: release-gate-core
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Nox
+        run: |
+          curl -fsSL https://noxlang.com/install.sh | bash
+          echo "$HOME/.nox-lang/bin" >> "$GITHUB_PATH"
+
+      - name: Build & verify macOS artifacts
+        run: |
+          mkdir -p build dist
+          clang -shared -fobjc-arc -Wall -Wextra -Werror \
+            -framework Cocoa -framework WebKit \
+            -I native/include native/macos/vela_macos.m \
+            -o build/libvela_macos.dylib
+          clang -Wall -Wextra -Werror -fsanitize=address,undefined \
+            -I native/include tests/abi/vela_abi_test.c build/libvela_macos.dylib \
+            -Wl,-rpath,@loader_path/../../build -o build/vela_abi_test
+          ./build/vela_abi_test
+          noxc test tests/
+          noxc build -o build/vela vela/cli/main.nox
+          noxc build -o build/vela-hello examples/hello/main.nox
+          noxc build -o build/vela-counter examples/counter/main.nox
+          ./build/vela doctor --json
+          ./build/vela measure-source --json > dist/source-ratio.json
+
+      - name: Assemble release archive & SHA256SUMS
+        env:
+          INPUT_TAG: ${{ inputs.tag_name }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          fi
+          ARCH="$(uname -m)"
+          PKG_DIR="dist/vela-${TAG}-macos-${ARCH}"
+          mkdir -p "$PKG_DIR/build"
+          cp build/vela build/vela-hello build/vela-counter "$PKG_DIR/build/"
+          cp build/libvela_macos.dylib "$PKG_DIR/build/"
+          cp README.md README.tr.md LICENSE SECURITY.md CHANGELOG.md "$PKG_DIR/"
+          tar -czf "dist/vela-${TAG}-macos-${ARCH}.tar.gz" -C dist "vela-${TAG}-macos-${ARCH}"
+          rm -rf "$PKG_DIR"
+          (cd dist && shasum -a 256 "vela-${TAG}-macos-${ARCH}.tar.gz" source-ratio.json > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Determine prerelease flag
+        id: relmeta
+        env:
+          INPUT_TAG: ${{ inputs.tag_name }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          fi
+          IS_PRE="false"
+          if [[ "$TAG" == v0.* ]] || [[ "$TAG" == *-* ]]; then
+            IS_PRE="true"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$IS_PRE" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.relmeta.outputs.tag }}
+          name: Vela ${{ steps.relmeta.outputs.tag }}
+          prerelease: ${{ steps.relmeta.outputs.prerelease }}
+          generate_release_notes: true
+          files: |
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt
+            dist/source-ratio.json

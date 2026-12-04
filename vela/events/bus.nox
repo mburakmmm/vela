@@ -1,0 +1,99 @@
+# Vela capability-checked, navigation-scoped EventBus.
+
+from vela.ipc.wire import encode_wire_event
+from vela.security.policy import PolicyEngine
+
+class EventSubscription:
+    sub_id: int
+    window_id: str
+    webview_id: int
+    nav_generation: int
+    event_name: str
+    active: bool
+
+    def __init__(self, sub_id: int, window_id: str, webview_id: int, nav_generation: int, event_name: str) -> None:
+        self.sub_id = sub_id
+        self.window_id = window_id
+        self.webview_id = webview_id
+        self.nav_generation = nav_generation
+        self.event_name = event_name
+        self.active = True
+
+class EventDelivery:
+    window_id: str
+    webview_id: int
+    nav_generation: int
+    wire_json: str
+
+    def __init__(self, window_id: str, webview_id: int, nav_generation: int, wire_json: str) -> None:
+        self.window_id = window_id
+        self.webview_id = webview_id
+        self.nav_generation = nav_generation
+        self.wire_json = wire_json
+
+class EventBus:
+    subs: list[EventSubscription]
+    next_id: int
+
+    def __init__(self) -> None:
+        self.subs = []
+        self.next_id = 1
+
+    def subscribe(self, window_id: str, webview_id: int, nav_generation: int, event_name: str) -> int:
+        sid: int = self.next_id
+        self.next_id = self.next_id + 1
+        sub: EventSubscription = EventSubscription(sid, window_id, webview_id, nav_generation, event_name)
+        xs: list[EventSubscription] = self.subs
+        xs.append(sub)
+        self.subs = xs
+        return sid
+
+    def unsubscribe(self, sub_id: int) -> None:
+        i: int = 0
+        while i < len(self.subs):
+            if self.subs[i].sub_id == sub_id:
+                self.subs[i].active = False
+            i = i + 1
+        self._compact()
+
+    def unsubscribe_window(self, window_id: str) -> None:
+        i: int = 0
+        while i < len(self.subs):
+            if self.subs[i].window_id == window_id:
+                self.subs[i].active = False
+            i = i + 1
+        self._compact()
+
+    def unsubscribe_stale_generations(self, window_id: str, current_nav_gen: int) -> None:
+        i: int = 0
+        while i < len(self.subs):
+            s: EventSubscription = self.subs[i]
+            if s.window_id == window_id and s.nav_generation != current_nav_gen:
+                s.active = False
+            i = i + 1
+        self._compact()
+
+    def active_count(self) -> int:
+        return len(self.subs)
+
+    def _compact(self) -> None:
+        kept: list[EventSubscription] = []
+        i: int = 0
+        while i < len(self.subs):
+            if self.subs[i].active:
+                kept.append(self.subs[i])
+            i = i + 1
+        self.subs = kept
+
+    def publish(self, event_name: str, payload_json: str, policy: PolicyEngine, expected_origin: str) -> list[EventDelivery]:
+        wire: str = encode_wire_event(event_name, payload_json)
+        deliveries: list[EventDelivery] = []
+        cap_name: str = "event:" + event_name
+        i: int = 0
+        while i < len(self.subs):
+            s: EventSubscription = self.subs[i]
+            i = i + 1
+            if s.active and s.event_name == event_name:
+                if policy.has_capability(cap_name, s.window_id, expected_origin):
+                    deliveries.append(EventDelivery(s.window_id, s.webview_id, s.nav_generation, wire))
+        return deliveries

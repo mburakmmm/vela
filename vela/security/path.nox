@@ -1,0 +1,100 @@
+# Vela canonical path validation for assets and scoped filesystem operations.
+
+import nox.path
+import nox.strings
+from vela.core.errors import ERR_PATH_INVALID, VelaError
+
+def _has_control_or_backslash(s: str) -> bool:
+    n: int = nox.strings.byte_len(s)
+    i: int = 0
+    while i < n:
+        b: int = nox.strings.byte_at(s, i)
+        if b < 32 or b == 127 or b == 92:
+            return True
+        i = i + 1
+    return False
+
+def _has_encoded_tricks(s: str) -> bool:
+    low: str = nox.strings.lower(s)
+    if nox.strings.contains(low, "%2e") or nox.strings.contains(low, "%2f"):
+        return True
+    if nox.strings.contains(low, "%5c") or nox.strings.contains(low, "%00"):
+        return True
+    if nox.strings.contains(low, "%25"):
+        return True
+    return False
+
+def _has_drive_or_unc(s: str) -> bool:
+    if nox.strings.starts_with(s, "//"):
+        return True
+    if nox.strings.byte_len(s) >= 2 and nox.strings.byte_at(s, 1) == 58:
+        return True
+    if nox.strings.byte_len(s) >= 3 and nox.strings.byte_at(s, 0) == 47 and nox.strings.byte_at(s, 2) == 58:
+        return True
+    return False
+
+def validate_asset_path(raw_path: str) -> str:
+    if len(raw_path) == 0:
+        raise VelaError(ERR_PATH_INVALID, "empty asset path")
+    if _has_control_or_backslash(raw_path):
+        raise VelaError(ERR_PATH_INVALID, "control char or backslash in asset path")
+    if _has_encoded_tricks(raw_path):
+        raise VelaError(ERR_PATH_INVALID, "forbidden percent-encoding in asset path")
+
+    # Strip query/fragment if passed from URL path, fail on ambiguous # or ?
+    path_only: str = raw_path
+    q_idx: int = nox.strings.index_of(path_only, "?")
+    if q_idx >= 0:
+        path_only = nox.strings.splitn(path_only, "?", 2)[0]
+    h_idx: int = nox.strings.index_of(path_only, "#")
+    if h_idx >= 0:
+        path_only = nox.strings.splitn(path_only, "#", 2)[0]
+
+    if _has_drive_or_unc(path_only):
+        raise VelaError(ERR_PATH_INVALID, "drive prefix or UNC path rejected")
+
+    if path_only == "/":
+        return "/index.html"
+
+    normalized: str = path_only
+    if not nox.strings.starts_with(normalized, "/"):
+        normalized = "/" + normalized
+
+    parts: list[str] = nox.strings.split(normalized, "/")
+    clean_parts: list[str] = []
+    i: int = 0
+    while i < len(parts):
+        seg: str = parts[i]
+        i = i + 1
+        if len(seg) == 0:
+            if i > 2 and i < len(parts):
+                raise VelaError(ERR_PATH_INVALID, "empty path segment in asset path")
+            continue
+        if seg == "." or seg == "..":
+            raise VelaError(ERR_PATH_INVALID, "dot traversal segment rejected")
+        if nox.strings.contains(seg, ":"):
+            raise VelaError(ERR_PATH_INVALID, "colon in asset segment rejected")
+        clean_parts.append(seg)
+
+    if len(clean_parts) == 0:
+        return "/index.html"
+    return "/" + nox.strings.join(clean_parts, "/")
+
+def validate_scoped_path(root: str, relative: str) -> str:
+    if len(relative) == 0:
+        raise VelaError(ERR_PATH_INVALID, "relative path must not be empty")
+    if _has_control_or_backslash(relative) or _has_encoded_tricks(relative) or _has_drive_or_unc(relative):
+        raise VelaError(ERR_PATH_INVALID, "invalid characters in scoped path")
+    if nox.strings.starts_with(relative, "/"):
+        raise VelaError(ERR_PATH_INVALID, "scoped path must be relative")
+    parts: list[str] = nox.strings.split(relative, "/")
+    i: int = 0
+    while i < len(parts):
+        seg: str = parts[i]
+        i = i + 1
+        if seg == "" or seg == "." or seg == "..":
+            raise VelaError(ERR_PATH_INVALID, "invalid segment in scoped path")
+    try:
+        return nox.path.safe_join(root, relative)
+    except nox.path.PathError as e:
+        raise VelaError(ERR_PATH_INVALID, "path escapes root: " + str(e))

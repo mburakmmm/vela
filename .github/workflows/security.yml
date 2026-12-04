@@ -1,0 +1,76 @@
+name: Security Gates
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  security-static-and-policy:
+    name: Policy, Wire 1, Path & CSP Security Gates
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Static security invariant checks
+        run: |
+          if grep -rnE "unsafe-inline|unsafe-eval" vela/security/csp.nox | grep -v "wasm-unsafe-eval" | grep -v "^.*#"; then
+            echo "ERROR: Forbidden unsafe-inline or unsafe-eval found in CSP builder"
+            exit 1
+          fi
+          if grep -rnE -- "--no-sandbox|--disable-web-security" vela/ native/ bridge/; then
+            echo "ERROR: Forbidden sandbox/security bypass flag found"
+            exit 1
+          fi
+          echo "Static security invariants: PASS"
+
+      - name: Install Nox
+        run: |
+          curl -fsSL https://noxlang.com/install.sh | bash
+          echo "$HOME/.nox-lang/bin" >> "$GITHUB_PATH"
+
+      - name: Run security unit tests
+        run: |
+          noxc test tests/unit/security_policy_test.nox
+          noxc test tests/unit/path_and_assets_test.nox
+          noxc test tests/unit/ipc_wire_and_dispatch_test.nox
+          noxc test tests/unit/config_test.nox
+
+  macos-abi-sanitizer:
+    name: C ABI ASan/UBSan & Provenance Gate (macOS)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Nox
+        run: |
+          curl -fsSL https://noxlang.com/install.sh | bash
+          echo "$HOME/.nox-lang/bin" >> "$GITHUB_PATH"
+
+      - name: Compile macOS shim & run ASan/UBSan ABI test
+        run: |
+          mkdir -p build
+          clang -shared -fobjc-arc -Wall -Wextra -Werror \
+            -framework Cocoa -framework WebKit \
+            -I native/include native/macos/vela_macos.m \
+            -o build/libvela_macos.dylib
+          clang -Wall -Wextra -Werror -fsanitize=address,undefined \
+            -I native/include tests/abi/vela_abi_test.c build/libvela_macos.dylib \
+            -Wl,-rpath,@loader_path/../../build -o build/vela_abi_test
+          ./build/vela_abi_test
+          noxc test tests/contract/app_lifecycle_cycles_test.nox

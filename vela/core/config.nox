@@ -1,0 +1,220 @@
+# Vela strict application configuration and schema validation.
+
+import nox.json
+import nox.strings
+from nox.json import JsonError, JsonValue
+from vela.core.errors import ERR_INVALID_CONFIG, VelaError
+
+CEILING_MAX_REQUEST_BYTES: int = 1048576
+CEILING_MAX_RESPONSE_BYTES: int = 1048576
+CEILING_MAX_IN_FLIGHT: int = 128
+CEILING_MAX_RATE_PER_SEC: int = 1000
+CEILING_MAX_RATE_BURST: int = 200
+
+class WindowSpec:
+    id: str
+    title: str
+    width: int
+    height: int
+    min_width: int
+    min_height: int
+    resizable: bool
+    native_chrome: bool
+    initial_path: str
+
+    def __init__(self, id: str, title: str, width: int = 1024, height: int = 720, min_width: int = 320, min_height: int = 240, resizable: bool = True, native_chrome: bool = True, initial_path: str = "/index.html") -> None:
+        if len(nox.strings.trim(id)) == 0:
+            raise VelaError(ERR_INVALID_CONFIG, "window id must not be empty")
+        if width <= 0 or height <= 0:
+            raise VelaError(ERR_INVALID_CONFIG, "window dimensions must be positive")
+        if min_width < 0 or min_height < 0 or min_width > width or min_height > height:
+            raise VelaError(ERR_INVALID_CONFIG, "window minimum dimensions invalid")
+        self.id = id
+        self.title = title
+        self.width = width
+        self.height = height
+        self.min_width = min_width
+        self.min_height = min_height
+        self.resizable = resizable
+        self.native_chrome = native_chrome
+        self.initial_path = initial_path
+
+class AppConfig:
+    app_id: str
+    version: str
+    dev_mode: bool
+    asset_scheme: str
+    asset_host: str
+    csp_allow_wasm: bool
+    max_request_bytes: int
+    max_response_bytes: int
+    max_in_flight: int
+    rate_limit_per_sec: int
+    rate_limit_burst: int
+    default_window: WindowSpec
+
+    def __init__(self, app_id: str, version: str, default_window: WindowSpec, dev_mode: bool = False, asset_scheme: str = "vela", asset_host: str = "app", csp_allow_wasm: bool = False, max_request_bytes: int = 1048576, max_response_bytes: int = 1048576, max_in_flight: int = 128, rate_limit_per_sec: int = 200, rate_limit_burst: int = 50) -> None:
+        if len(nox.strings.trim(app_id)) == 0:
+            raise VelaError(ERR_INVALID_CONFIG, "app_id must not be empty")
+        if len(nox.strings.trim(version)) == 0:
+            raise VelaError(ERR_INVALID_CONFIG, "version must not be empty")
+        if len(nox.strings.trim(asset_scheme)) == 0 or len(nox.strings.trim(asset_host)) == 0:
+            raise VelaError(ERR_INVALID_CONFIG, "asset_scheme and asset_host must not be empty")
+        if max_request_bytes <= 0 or max_request_bytes > CEILING_MAX_REQUEST_BYTES:
+            raise VelaError(ERR_INVALID_CONFIG, "max_request_bytes out of bounds (1..1048576)")
+        if max_response_bytes <= 0 or max_response_bytes > CEILING_MAX_RESPONSE_BYTES:
+            raise VelaError(ERR_INVALID_CONFIG, "max_response_bytes out of bounds (1..1048576)")
+        if max_in_flight <= 0 or max_in_flight > CEILING_MAX_IN_FLIGHT:
+            raise VelaError(ERR_INVALID_CONFIG, "max_in_flight out of bounds (1..128)")
+        if rate_limit_per_sec <= 0 or rate_limit_per_sec > CEILING_MAX_RATE_PER_SEC:
+            raise VelaError(ERR_INVALID_CONFIG, "rate_limit_per_sec out of bounds")
+        if rate_limit_burst <= 0 or rate_limit_burst > CEILING_MAX_RATE_BURST:
+            raise VelaError(ERR_INVALID_CONFIG, "rate_limit_burst out of bounds")
+
+        self.app_id = app_id
+        self.version = version
+        self.dev_mode = dev_mode
+        self.asset_scheme = asset_scheme
+        self.asset_host = asset_host
+        self.csp_allow_wasm = csp_allow_wasm
+        self.max_request_bytes = max_request_bytes
+        self.max_response_bytes = max_response_bytes
+        self.max_in_flight = max_in_flight
+        self.rate_limit_per_sec = rate_limit_per_sec
+        self.rate_limit_burst = rate_limit_burst
+        self.default_window = default_window
+
+    def trusted_origin(self) -> str:
+        return self.asset_scheme + "://" + self.asset_host
+
+def _is_known_app_key(k: str) -> bool:
+    return k == "app_id" or k == "version" or k == "dev_mode" or k == "asset_scheme" or k == "asset_host" or k == "csp_allow_wasm" or k == "max_request_bytes" or k == "max_response_bytes" or k == "max_in_flight" or k == "rate_limit_per_sec" or k == "rate_limit_burst" or k == "window"
+
+def _is_known_window_key(k: str) -> bool:
+    return k == "id" or k == "title" or k == "width" or k == "height" or k == "min_width" or k == "min_height" or k == "resizable" or k == "native_chrome" or k == "initial_path"
+
+def _parse_window_spec(v: JsonValue) -> WindowSpec:
+    if not nox.json.is_object(v):
+        raise VelaError(ERR_INVALID_CONFIG, "window must be a JSON object")
+    n: int = nox.json.object_len(v)
+    i: int = 0
+    while i < n:
+        k: str = nox.json.object_key(v, i)
+        if not _is_known_window_key(k):
+            raise VelaError(ERR_INVALID_CONFIG, "unknown window config key: " + k)
+        i = i + 1
+
+    win_id: str = "main"
+    title: str = "Vela App"
+    width: int = 1024
+    height: int = 720
+    min_width: int = 320
+    min_height: int = 240
+    resizable: bool = True
+    native_chrome: bool = True
+    initial_path: str = "/index.html"
+
+    try:
+        v_id: JsonValue = nox.json.get_or_null(v, "id")
+        if not nox.json.is_null(v_id):
+            win_id = nox.json.read_str(v_id)
+        v_title: JsonValue = nox.json.get_or_null(v, "title")
+        if not nox.json.is_null(v_title):
+            title = nox.json.read_str(v_title)
+        v_w: JsonValue = nox.json.get_or_null(v, "width")
+        if not nox.json.is_null(v_w):
+            width = nox.json.read_int(v_w)
+        v_h: JsonValue = nox.json.get_or_null(v, "height")
+        if not nox.json.is_null(v_h):
+            height = nox.json.read_int(v_h)
+        v_mw: JsonValue = nox.json.get_or_null(v, "min_width")
+        if not nox.json.is_null(v_mw):
+            min_width = nox.json.read_int(v_mw)
+        v_mh: JsonValue = nox.json.get_or_null(v, "min_height")
+        if not nox.json.is_null(v_mh):
+            min_height = nox.json.read_int(v_mh)
+        v_res: JsonValue = nox.json.get_or_null(v, "resizable")
+        if not nox.json.is_null(v_res):
+            resizable = nox.json.read_bool(v_res)
+        v_chr: JsonValue = nox.json.get_or_null(v, "native_chrome")
+        if not nox.json.is_null(v_chr):
+            native_chrome = nox.json.read_bool(v_chr)
+        v_path: JsonValue = nox.json.get_or_null(v, "initial_path")
+        if not nox.json.is_null(v_path):
+            initial_path = nox.json.read_str(v_path)
+    except JsonError as e:
+        raise VelaError(ERR_INVALID_CONFIG, "invalid window field type: " + str(e))
+
+    return WindowSpec(win_id, title, width, height, min_width, min_height, resizable, native_chrome, initial_path)
+
+def parse_app_config_json(raw: str) -> AppConfig:
+    if len(nox.strings.trim(raw)) == 0:
+        raise VelaError(ERR_INVALID_CONFIG, "config JSON is empty")
+    root: JsonValue = nox.json.parse("null")
+    try:
+        root = nox.json.parse(raw)
+    except JsonError as e:
+        raise VelaError(ERR_INVALID_CONFIG, "invalid config JSON: " + str(e))
+
+    if not nox.json.is_object(root):
+        raise VelaError(ERR_INVALID_CONFIG, "config root must be a JSON object")
+
+    n: int = nox.json.object_len(root)
+    i: int = 0
+    while i < n:
+        k: str = nox.json.object_key(root, i)
+        if not _is_known_app_key(k):
+            raise VelaError(ERR_INVALID_CONFIG, "unknown config key: " + k)
+        i = i + 1
+
+    app_id: str = ""
+    version: str = ""
+    dev_mode: bool = False
+    asset_scheme: str = "vela"
+    asset_host: str = "app"
+    csp_allow_wasm: bool = False
+    max_req: int = 1048576
+    max_resp: int = 1048576
+    max_inflight: int = 128
+    rate_sec: int = 200
+    rate_burst: int = 50
+    win: WindowSpec = WindowSpec("main", "Vela App")
+
+    try:
+        app_id = nox.json.read_str(nox.json.get(root, "app_id"))
+        version = nox.json.read_str(nox.json.get(root, "version"))
+
+        v_dev: JsonValue = nox.json.get_or_null(root, "dev_mode")
+        if not nox.json.is_null(v_dev):
+            dev_mode = nox.json.read_bool(v_dev)
+        v_sch: JsonValue = nox.json.get_or_null(root, "asset_scheme")
+        if not nox.json.is_null(v_sch):
+            asset_scheme = nox.json.read_str(v_sch)
+        v_host: JsonValue = nox.json.get_or_null(root, "asset_host")
+        if not nox.json.is_null(v_host):
+            asset_host = nox.json.read_str(v_host)
+        v_wasm: JsonValue = nox.json.get_or_null(root, "csp_allow_wasm")
+        if not nox.json.is_null(v_wasm):
+            csp_allow_wasm = nox.json.read_bool(v_wasm)
+        v_mreq: JsonValue = nox.json.get_or_null(root, "max_request_bytes")
+        if not nox.json.is_null(v_mreq):
+            max_req = nox.json.read_int(v_mreq)
+        v_mresp: JsonValue = nox.json.get_or_null(root, "max_response_bytes")
+        if not nox.json.is_null(v_mresp):
+            max_resp = nox.json.read_int(v_mresp)
+        v_minf: JsonValue = nox.json.get_or_null(root, "max_in_flight")
+        if not nox.json.is_null(v_minf):
+            max_inflight = nox.json.read_int(v_minf)
+        v_rsec: JsonValue = nox.json.get_or_null(root, "rate_limit_per_sec")
+        if not nox.json.is_null(v_rsec):
+            rate_sec = nox.json.read_int(v_rsec)
+        v_rburst: JsonValue = nox.json.get_or_null(root, "rate_limit_burst")
+        if not nox.json.is_null(v_rburst):
+            rate_burst = nox.json.read_int(v_rburst)
+        v_win: JsonValue = nox.json.get_or_null(root, "window")
+        if not nox.json.is_null(v_win):
+            win = _parse_window_spec(v_win)
+    except JsonError as e:
+        raise VelaError(ERR_INVALID_CONFIG, "config field error: " + str(e))
+
+    return AppConfig(app_id, version, win, dev_mode, asset_scheme, asset_host, csp_allow_wasm, max_req, max_resp, max_inflight, rate_sec, rate_burst)

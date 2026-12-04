@@ -1,0 +1,9 @@
+build/
+dist/
+*.o
+*.a
+*.dylib
+*.so
+*.dll
+.nox-cache/
+.DS_Store

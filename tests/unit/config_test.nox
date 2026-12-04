@@ -1,0 +1,45 @@
+import nox.test
+from vela.core.config import AppConfig, parse_app_config_json
+from vela.core.errors import ERR_INVALID_CONFIG, VelaError
+
+# 1. Valid minimal config uses safe release defaults
+valid_raw: str = "{\"app_id\":\"dev.vela.demo\",\"version\":\"0.1.0\",\"window\":{\"title\":\"Demo\",\"width\":800,\"height\":600}}"
+cfg: AppConfig = parse_app_config_json(valid_raw)
+nox.test.assert_eq_str(cfg.app_id, "dev.vela.demo", "app_id")
+nox.test.assert_false(cfg.dev_mode, "dev_mode defaults to False")
+nox.test.assert_eq_str(cfg.trusted_origin(), "vela://app", "default origin")
+nox.test.assert_eq_int(cfg.default_window.width, 800, "window width")
+
+# 2. Unknown root key rejected
+bad_key: bool = False
+try:
+    parse_app_config_json("{\"app_id\":\"a\",\"version\":\"1\",\"extra_bad\":true}")
+except VelaError as e:
+    bad_key = e.code == ERR_INVALID_CONFIG
+nox.test.assert_true(bad_key, "unknown root key rejected")
+
+# 3. Unknown window key rejected
+bad_wkey: bool = False
+try:
+    parse_app_config_json("{\"app_id\":\"a\",\"version\":\"1\",\"window\":{\"hack\":1}}")
+except VelaError as e:
+    bad_wkey = e.code == ERR_INVALID_CONFIG
+nox.test.assert_true(bad_wkey, "unknown window key rejected")
+
+# 4. Ceiling violation rejected (> 1 MiB)
+bad_cap: bool = False
+try:
+    parse_app_config_json("{\"app_id\":\"a\",\"version\":\"1\",\"max_request_bytes\":2097152}")
+except VelaError as e:
+    bad_cap = e.code == ERR_INVALID_CONFIG
+nox.test.assert_true(bad_cap, "max_request_bytes above 1MiB rejected")
+
+# 5. Missing required field rejected
+missing: bool = False
+try:
+    parse_app_config_json("{\"app_id\":\"a\"}")
+except VelaError as e:
+    missing = e.code == ERR_INVALID_CONFIG
+nox.test.assert_true(missing, "missing version rejected")
+
+print("config_test: PASS")

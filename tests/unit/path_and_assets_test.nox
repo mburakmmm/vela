@@ -1,0 +1,56 @@
+import nox.strings
+import nox.test
+from vela.assets.provider import AssetProvider, AssetResponse
+from vela.core.errors import ERR_PATH_INVALID, VelaError
+from vela.security.csp import build_default_csp
+from vela.security.path import validate_asset_path
+
+# 1. Valid canonicalizations
+nox.test.assert_eq_str(validate_asset_path("/"), "/index.html", "root maps to index.html")
+nox.test.assert_eq_str(validate_asset_path("app.js"), "/app.js", "leading slash added")
+nox.test.assert_eq_str(validate_asset_path("/assets/style.css?v=1"), "/assets/style.css", "query stripped")
+
+# 2. Traversal and encoding attacks fail closed
+bad_paths: list[str] = ["", "/../etc/passwd", "/a/../../b", "/./secret", "/%2e%2e/secret", "/%2fetc/passwd", "/a%5cb", "/%252e%252e/x", "/a\\b", "C:/Windows/win.ini", "//server/share/file"]
+i: int = 0
+while i < len(bad_paths):
+    rejected: bool = False
+    try:
+        validate_asset_path(bad_paths[i])
+    except VelaError as e:
+        rejected = e.code == ERR_PATH_INVALID
+    nox.test.assert_true(rejected, "rejected bad path: " + bad_paths[i])
+    i = i + 1
+
+# 3. AssetProvider strict MIME + 404 + safe SPA fallback
+csp: str = build_default_csp("vela", "app", False, False)
+nox.test.assert_false(nox.strings.contains(csp, "unsafe-inline"), "CSP forbids unsafe-inline")
+nox.test.assert_false(nox.strings.contains(csp, "unsafe-eval"), "CSP forbids unsafe-eval")
+nox.test.assert_true(nox.strings.contains(csp, "object-src 'none'"), "CSP forbids object-src")
+
+csp_wasm: str = build_default_csp("vela", "app", True, False)
+nox.test.assert_true(nox.strings.contains(csp_wasm, "wasm-unsafe-eval"), "WASM CSP adds wasm-unsafe-eval only")
+
+ap: AssetProvider = AssetProvider("/index.html")
+ap.register("/index.html", "<html></html>")
+ap.register("/app.js", "console.log(1);")
+ap.freeze()
+
+r_ok: AssetResponse = ap.resolve("/", csp)
+nox.test.assert_eq_int(r_ok.status_code, 200, "index 200")
+nox.test.assert_eq_str(r_ok.mime_type, "text/html; charset=utf-8", "html mime")
+
+r_js: AssetResponse = ap.resolve("/app.js", csp)
+nox.test.assert_eq_int(r_js.status_code, 200, "js 200")
+nox.test.assert_eq_str(r_js.mime_type, "application/javascript; charset=utf-8", "js mime")
+
+r_missing_js: AssetResponse = ap.resolve("/missing.js", csp)
+nox.test.assert_eq_int(r_missing_js.status_code, 404, "missing .js must NOT fall back to SPA")
+
+r_spa_route: AssetResponse = ap.resolve("/settings/profile", csp)
+nox.test.assert_eq_int(r_spa_route.status_code, 200, "extensionless route uses SPA fallback")
+
+r_trav: AssetResponse = ap.resolve("/%2e%2e/etc/passwd", csp)
+nox.test.assert_eq_int(r_trav.status_code, 404, "traversal resolves to 404")
+
+print("path_and_assets_test: PASS")

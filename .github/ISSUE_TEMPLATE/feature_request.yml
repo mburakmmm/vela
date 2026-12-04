@@ -1,0 +1,17 @@
+name: Feature Request
+description: Propose a new Vela capability, service, or roadmap item
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What capability or API are you proposing, and which phase (P2–P6) does it fit?
+    validations:
+      required: true
+  - type: textarea
+    id: security
+    attributes:
+      label: Security & Platform Implications
+      description: Any capability scope, origin/CSP impact, or OS differences (macOS/Windows/Linux).

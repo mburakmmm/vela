@@ -1,0 +1,105 @@
+/*
+ * Vela Platform C ABI v1 (native/include/vela_platform.h)
+ *
+ * Binding rules (AGENTS.md §6.3):
+ * - Fixed-width scalar types and opaque uint64_t handles only (0 is invalid).
+ * - No Nox internal object/string/list layouts cross this boundary.
+ * - Leaf platform shims implement ONLY OS window/WebView creation, loading,
+ *   replies, and event queuing; zero permission, JSON, or routing logic.
+ * - All window/WebView mutations run on the OS main thread.
+ */
+#ifndef VELA_PLATFORM_H
+#define VELA_PLATFORM_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define VELA_PLATFORM_ABI_VERSION 1u
+
+/* Result codes returned by all C ABI calls. */
+enum VelaResult {
+    VELA_OK = 0,
+    VELA_ERR_INVALID_ARG = 1,
+    VELA_ERR_ABI_MISMATCH = 2,
+    VELA_ERR_UNSUPPORTED = 3,
+    VELA_ERR_INVALID_HANDLE = 4,
+    VELA_ERR_STALE_GENERATION = 5,
+    VELA_ERR_NOT_MAIN_THREAD = 6,
+    VELA_ERR_PLATFORM = 7,
+    VELA_ERR_CLOSED = 8,
+    VELA_ERR_BUFFER_TOO_SMALL = 9,
+    VELA_ERR_QUEUE_FULL = 10
+};
+
+/* Capability bitmask returned by vela_platform_probe_capabilities(). */
+enum VelaCapabilityFlags {
+    VELA_CAP_CUSTOM_SCHEME = 1u << 0,
+    VELA_CAP_SCRIPT_MESSAGE_REPLY = 1u << 1,
+    VELA_CAP_CONTENT_WORLDS = 1u << 2,
+    VELA_CAP_VIBRANCY = 1u << 3,
+    VELA_CAP_CUSTOM_CHROME = 1u << 4,
+    VELA_CAP_TRAY = 1u << 5,
+    VELA_CAP_MULTI_WINDOW = 1u << 6,
+    VELA_CAP_HI_DPI = 1u << 7
+};
+
+/* Window creation flags. */
+enum VelaWindowFlags {
+    VELA_WIN_RESIZABLE = 1u << 0,
+    VELA_WIN_CUSTOM_CHROME = 1u << 1,
+    VELA_WIN_HIDDEN = 1u << 2
+};
+
+/* Event kinds delivered via vela_platform_poll_event(). */
+enum VelaEventKind {
+    VELA_EVENT_NONE = 0,
+    VELA_EVENT_IPC_MESSAGE = 1,
+    VELA_EVENT_RESOURCE_REQUEST = 2,
+    VELA_EVENT_NAV_COMMITTED = 3,
+    VELA_EVENT_WINDOW_CLOSE_REQUESTED = 4,
+    VELA_EVENT_RENDERER_CRASHED = 5
+};
+
+/* ABI & diagnostics (caller thread: any). */
+uint32_t vela_platform_abi_version(void);
+int32_t vela_platform_probe_capabilities(uint32_t *out_flags);
+uint32_t vela_platform_probe_capabilities_u32(void);
+int32_t vela_last_error_code(void);
+const char *vela_last_error_message(void);
+
+/* Platform lifecycle (caller thread: OS main thread for GUI operations). */
+uint64_t vela_platform_create(uint32_t expected_abi_version);
+int32_t vela_platform_destroy(uint64_t host_handle);
+
+/* Window & WebView lifecycle (caller thread: OS main thread). */
+uint64_t vela_window_create(uint64_t host_handle, const char *title, int32_t width, int32_t height, uint32_t flags);
+int32_t vela_window_destroy(uint64_t host_handle, uint64_t window_id);
+int32_t vela_window_set_title(uint64_t host_handle, uint64_t window_id, const char *title);
+int32_t vela_window_set_bounds(uint64_t host_handle, uint64_t window_id, int32_t x, int32_t y, int32_t w, int32_t h);
+uint64_t vela_window_nav_generation(uint64_t host_handle, uint64_t window_id);
+
+int32_t vela_webview_load_url(uint64_t host_handle, uint64_t window_id, const char *url);
+int32_t vela_webview_eval_bridge_event(uint64_t host_handle, uint64_t window_id, uint64_t expected_nav_gen, const char *json_payload);
+int32_t vela_webview_message_reply(uint64_t host_handle, uint64_t request_id, uint64_t expected_nav_gen, const char *json_reply);
+int32_t vela_webview_resource_reply(uint64_t host_handle, uint64_t request_id, int32_t status_code, const char *mime_type, const char *csp_header, const uint8_t *body, uint64_t body_len);
+
+/* Event loop & main-thread event queue draining (caller thread: OS main thread). */
+int32_t vela_platform_pump_once(uint64_t host_handle, int32_t timeout_ms);
+int32_t vela_platform_poll_event(uint64_t host_handle);
+int32_t vela_event_kind(uint64_t host_handle);
+uint64_t vela_event_window_id(uint64_t host_handle);
+uint64_t vela_event_request_id(uint64_t host_handle);
+uint64_t vela_event_nav_gen(uint64_t host_handle);
+int32_t vela_event_is_main_frame(uint64_t host_handle);
+const char *vela_event_origin(uint64_t host_handle);
+const char *vela_event_payload(uint64_t host_handle);
+int32_t vela_event_ack(uint64_t host_handle);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* VELA_PLATFORM_H */
