@@ -3,29 +3,35 @@
 import nox.fs
 import nox.json
 import nox.os
+import nox.path
 import nox.process
 import nox.strings
 from nox.process import Command, Output, ProcessError
+from vela.cli.scaffold import init_existing_project, scaffold_new_project
 from vela.cli.source_stats import measure_repo_sources
+from vela.codegen.generator import write_or_check_bindings
 from vela.core.config import AppConfig, parse_app_config_json
 from vela.core.errors import VelaError
 
-VELA_CLI_VERSION: str = "0.1.0-dev"
+VELA_CLI_VERSION: str = "0.2.0-dev"
 
 def _resolve_exe(prog: str) -> str:
-    if nox.strings.contains(prog, "/"):
+    if nox.strings.contains(prog, "/") or nox.strings.contains(prog, "\\"):
         return prog
     try:
         path_env: str = nox.os.getenv("PATH")
-        dirs: list[str] = nox.strings.split(path_env, ":")
+        sep: str = ";" if nox.strings.contains(path_env, ";") else ":"
+        dirs: list[str] = nox.strings.split(path_env, sep)
         i: int = 0
         while i < len(dirs):
             d: str = nox.strings.trim(dirs[i])
             i = i + 1
             if len(d) > 0:
-                cand: str = d + "/" + prog
+                cand: str = nox.path.join(d, prog)
                 if nox.fs.is_file(cand):
                     return cand
+                if sep == ";" and nox.fs.is_file(cand + ".exe"):
+                    return cand + ".exe"
     except nox.os.OsError:
         return prog
     return prog
@@ -54,7 +60,12 @@ def _print_help() -> None:
     print("Usage:")
     print("  vela version")
     print("  vela doctor [--json]")
-    print("  vela check [vela.json]")
+    print("  vela new <name> [--template vanilla|nox|nyx|react|vue|svelte] [--dir <path>]")
+    print("  vela init [--dir <path>]")
+    print("  vela bindings <schema.json> [--out-dir <dir>] [--check]")
+    print("  vela check [vela.json] [--bindings <schema.json> <out_dir>]")
+    print("  vela build [--release] [--entry <file.nox>] [-o <output>]")
+    print("  vela dev [--entry <file.nox>]")
     print("  vela measure-source [--json]")
 
 def _cmd_doctor(as_json: bool) -> int:
@@ -90,18 +101,174 @@ def _cmd_doctor(as_json: bool) -> int:
         return 0
     return 1
 
-def _cmd_check(config_path: str) -> int:
+def _cmd_check(config_path: str, schema_path: str, out_dir: str) -> int:
     if not nox.fs.is_file(config_path):
         print("vela check: config file not found: " + config_path)
         return 1
     try:
         raw: str = nox.fs.read_to_string(config_path)
         cfg: AppConfig = parse_app_config_json(raw)
+        if len(schema_path) > 0:
+            write_or_check_bindings(schema_path, out_dir, True)
         print("vela check: OK (" + cfg.app_id + " " + cfg.version + ", origin=" + cfg.trusted_origin() + ", dev_mode=" + ("true" if cfg.dev_mode else "false") + ")")
         return 0
     except VelaError as ve:
         print("vela check: FAIL [" + ve.code + "] " + ve.detail)
         return 1
+
+def _cmd_new(argc: int) -> int:
+    if argc < 3:
+        print("vela new: missing project name")
+        return 1
+    name: str = nox.os.arg(2)
+    template: str = "vanilla"
+    base_dir: str = "."
+    i: int = 3
+    while i < argc:
+        a: str = nox.os.arg(i)
+        if a == "--template" and i + 1 < argc:
+            template = nox.os.arg(i + 1)
+            i = i + 2
+        elif a == "--dir" and i + 1 < argc:
+            base_dir = nox.os.arg(i + 1)
+            i = i + 2
+        else:
+            print("vela new: unknown argument: " + a)
+            return 1
+    try:
+        created_dir: str = scaffold_new_project(name, template, base_dir)
+        print("vela new: created " + created_dir + " (template=" + template + ")")
+        return 0
+    except VelaError as ve:
+        print("vela new: FAIL [" + ve.code + "] " + ve.detail)
+        return 1
+
+def _cmd_init(argc: int) -> int:
+    dir_path: str = "."
+    i: int = 2
+    while i < argc:
+        a: str = nox.os.arg(i)
+        if a == "--dir" and i + 1 < argc:
+            dir_path = nox.os.arg(i + 1)
+            i = i + 2
+        else:
+            print("vela init: unknown argument: " + a)
+            return 1
+    try:
+        added: list[str] = init_existing_project(dir_path)
+        if len(added) == 0:
+            print("vela init: already initialized (no files overwritten)")
+        else:
+            print("vela init: created " + nox.strings.join(added, ", "))
+        return 0
+    except VelaError as ve:
+        print("vela init: FAIL [" + ve.code + "] " + ve.detail)
+        return 1
+
+def _cmd_bindings(argc: int) -> int:
+    if argc < 3:
+        print("vela bindings: missing schema path")
+        return 1
+    schema_path: str = nox.os.arg(2)
+    out_dir: str = "generated"
+    check_only: bool = False
+    i: int = 3
+    while i < argc:
+        a: str = nox.os.arg(i)
+        if a == "--out-dir" and i + 1 < argc:
+            out_dir = nox.os.arg(i + 1)
+            i = i + 2
+        elif a == "--check":
+            check_only = True
+            i = i + 1
+        else:
+            print("vela bindings: unknown argument: " + a)
+            return 1
+    try:
+        write_or_check_bindings(schema_path, out_dir, check_only)
+        if check_only:
+            print("vela bindings: OK (no drift in " + out_dir + ")")
+        else:
+            print("vela bindings: generated Nox/TS/JS clients in " + out_dir)
+        return 0
+    except VelaError as ve:
+        print("vela bindings: FAIL [" + ve.code + "] " + ve.detail)
+        return 1
+
+def _run_noxc(args: list[str]) -> int:
+    exe: str = _resolve_exe("noxc")
+    try:
+        cmd: Command = Command(exe)
+        cmd.arg_list(args)
+        out: Output = cmd.run()
+        if len(nox.strings.trim(out.stdout)) > 0:
+            print(nox.strings.trim(out.stdout))
+        if len(nox.strings.trim(out.stderr)) > 0:
+            print(nox.strings.trim(out.stderr))
+        return out.status
+    except ProcessError as e:
+        print("vela: failed to run noxc: " + str(e))
+        return 1
+
+def _cmd_build(argc: int) -> int:
+    entry: str = "main.nox"
+    out_bin: str = "build/app"
+    release_mode: bool = False
+    i: int = 2
+    while i < argc:
+        a: str = nox.os.arg(i)
+        if a == "--release":
+            release_mode = True
+            i = i + 1
+        elif a == "--entry" and i + 1 < argc:
+            entry = nox.os.arg(i + 1)
+            i = i + 2
+        elif a == "-o" and i + 1 < argc:
+            out_bin = nox.os.arg(i + 1)
+            i = i + 2
+        else:
+            print("vela build: unknown argument: " + a)
+            return 1
+
+    if release_mode and nox.fs.is_file("vela.json"):
+        try:
+            cfg: AppConfig = parse_app_config_json(nox.fs.read_to_string("vela.json"))
+            if cfg.dev_mode:
+                print("vela build: FAIL release build refuses vela.json with dev_mode=true")
+                return 1
+        except VelaError as ve:
+            print("vela build: FAIL [" + ve.code + "] " + ve.detail)
+            return 1
+
+    if not nox.fs.is_file(entry):
+        print("vela build: entry file not found: " + entry)
+        return 1
+
+    if not nox.fs.is_dir("build"):
+        nox.fs.create_dir("build")
+    return _run_noxc(["build", "-o", out_bin, entry])
+
+def _cmd_dev(argc: int) -> int:
+    entry: str = "main.nox"
+    i: int = 2
+    while i < argc:
+        a: str = nox.os.arg(i)
+        if a == "--entry" and i + 1 < argc:
+            entry = nox.os.arg(i + 1)
+            i = i + 2
+        else:
+            print("vela dev: unknown argument: " + a)
+            return 1
+
+    if not nox.fs.is_file(entry):
+        print("vela dev: entry file not found: " + entry)
+        return 1
+    rc_chk: int = _run_noxc(["check", entry])
+    if rc_chk != 0:
+        return rc_chk
+    if not nox.fs.is_dir("build"):
+        nox.fs.create_dir("build")
+    return _run_noxc(["build", "-o", "build/vela-dev", entry])
 
 def _main_cli() -> int:
     argc: int = nox.os.arg_count()
@@ -127,11 +294,36 @@ def _main_cli() -> int:
             i = i + 1
         return _cmd_doctor(as_json)
 
+    if sub == "new":
+        return _cmd_new(argc)
+
+    if sub == "init":
+        return _cmd_init(argc)
+
+    if sub == "bindings":
+        return _cmd_bindings(argc)
+
     if sub == "check":
         cfg_path: str = "vela.json"
-        if argc >= 3:
-            cfg_path = nox.os.arg(2)
-        return _cmd_check(cfg_path)
+        schema_path: str = ""
+        out_dir: str = "generated"
+        i_c: int = 2
+        while i_c < argc:
+            arg_c: str = nox.os.arg(i_c)
+            if arg_c == "--bindings" and i_c + 2 < argc:
+                schema_path = nox.os.arg(i_c + 1)
+                out_dir = nox.os.arg(i_c + 2)
+                i_c = i_c + 3
+            else:
+                cfg_path = arg_c
+                i_c = i_c + 1
+        return _cmd_check(cfg_path, schema_path, out_dir)
+
+    if sub == "build":
+        return _cmd_build(argc)
+
+    if sub == "dev":
+        return _cmd_dev(argc)
 
     if sub == "measure-source":
         as_json: bool = False

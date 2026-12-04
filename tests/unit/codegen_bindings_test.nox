@@ -1,0 +1,54 @@
+import nox.fs
+import nox.strings
+import nox.test
+from vela.codegen.generator import generate_js_client, generate_nox_bindings, generate_ts_declarations, write_or_check_bindings
+from vela.codegen.schema import BindingsSchema, parse_bindings_schema_json
+from vela.core.errors import ERR_DRIFT_DETECTED, ERR_INVALID_CONFIG, VelaError
+
+# 1. Valid schema generation (determinism + int64_str mapping)
+raw_schema: str = "{\"schema_version\":1,\"namespace\":\"demo\",\"commands\":[" + "{\"name\":\"item.get\",\"class\":\"read\",\"args\":[{\"name\":\"id\",\"type\":\"int64_str\"}],\"returns\":[{\"name\":\"title\",\"type\":\"str\"},{\"name\":\"tags\",\"type\":\"list[str]\"}]}" + "]}"
+schema: BindingsSchema = parse_bindings_schema_json(raw_schema)
+nox_src: str = generate_nox_bindings(schema)
+ts_src: str = generate_ts_declarations(schema)
+js_src: str = generate_js_client(schema)
+
+nox.test.assert_true(nox.strings.contains(nox_src, "class ItemGetArgs:"), "Nox Args class generated")
+nox.test.assert_true(nox.strings.contains(nox_src, "def parse_item_get_args("), "Nox parser generated")
+nox.test.assert_true(nox.strings.contains(nox_src, "def encode_item_get_result("), "Nox encoder generated")
+nox.test.assert_true(nox.strings.contains(ts_src, "id: string;"), "int64_str mapped to TS string")
+nox.test.assert_true(nox.strings.contains(ts_src, "tags: string[];"), "list[str] mapped to TS string[]")
+nox.test.assert_true(nox.strings.contains(js_src, "window.vela.invoke(\"item.get\""), "JS client invokes item.get")
+
+# 2. Unsupported IDL type rejected
+bad_type: bool = False
+try:
+    parse_bindings_schema_json("{\"schema_version\":1,\"namespace\":\"bad\",\"commands\":[{\"name\":\"a.b\",\"args\":[{\"name\":\"x\",\"type\":\"any_dyn\"}]}]}")
+except VelaError as e:
+    bad_type = e.code == ERR_INVALID_CONFIG
+nox.test.assert_true(bad_type, "unsupported IDL type rejected")
+
+# 3. Check committed multiwindow example bindings have zero drift
+nox.test.assert_true(write_or_check_bindings("examples/multiwindow/commands.json", "examples/multiwindow/generated", True), "multiwindow bindings fresh")
+
+# 4. Drift detection catches tampered/stale file
+tmp_dir: str = "build/tmp_codegen_drift_test"
+if not nox.fs.is_dir("build"):
+    nox.fs.create_dir("build")
+write_or_check_bindings("examples/multiwindow/commands.json", tmp_dir, False)
+nox.test.assert_true(write_or_check_bindings("examples/multiwindow/commands.json", tmp_dir, True), "fresh tmp bindings pass")
+
+nox.fs.write_string_atomic(tmp_dir + "/vela_client.gen.d.ts", "// stale tampered")
+drift_caught: bool = False
+try:
+    write_or_check_bindings("examples/multiwindow/commands.json", tmp_dir, True)
+except VelaError as e:
+    drift_caught = e.code == ERR_DRIFT_DETECTED
+nox.test.assert_true(drift_caught, "stale binding drift detected")
+
+# Cleanup temp test directory
+nox.fs.remove_file(tmp_dir + "/vela_bindings_gen.nox")
+nox.fs.remove_file(tmp_dir + "/vela_client.gen.d.ts")
+nox.fs.remove_file(tmp_dir + "/vela_client.gen.js")
+nox.fs.remove_dir(tmp_dir)
+
+print("codegen_bindings_test: PASS")

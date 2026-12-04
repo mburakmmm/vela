@@ -1,0 +1,103 @@
+import nox.strings
+import nox.test
+from vela.core.app import App
+from vela.core.config import AppConfig, WindowSpec
+from vela.core.errors import ERR_PERMISSION_DENIED, VelaError
+from vela.ipc.dispatcher import CMD_READ, CommandContext, CommandSpec
+from vela.platform.adapter import PlatformEvent
+from vela.window.registry import WindowRecord
+
+class WhoAmIHandler:
+    def handle(self, ctx: CommandContext) -> str:
+        return "{\"win\":" + "\"" + ctx.window_id + "\"}"
+
+class StubPlatform:
+    next_h: int
+
+    def __init__(self) -> None:
+        self.next_h = 1
+
+    def abi_version(self) -> int:
+        return 1
+
+    def probe_capabilities(self) -> int:
+        return 255
+
+    def start(self) -> None:
+        return
+
+    def shutdown(self) -> None:
+        return
+
+    def create_window(self, title: str, width: int, height: int, flags: int) -> int:
+        h: int = self.next_h
+        self.next_h = self.next_h + 1
+        return h
+
+    def destroy_window(self, native_handle: int) -> None:
+        return
+
+    def set_title(self, native_handle: int, title: str) -> None:
+        return
+
+    def set_bounds(self, native_handle: int, x: int, y: int, width: int, height: int) -> None:
+        return
+
+    def load_url(self, native_handle: int, url: str) -> None:
+        return
+
+    def reply_message(self, request_id: int, expected_nav_gen: int, json_reply: str) -> None:
+        return
+
+    def reply_resource(self, request_id: int, status_code: int, mime_type: str, csp: str, body: str) -> None:
+        return
+
+    def emit_event(self, native_handle: int, expected_nav_gen: int, json_payload: str) -> None:
+        return
+
+    def pump_once(self, timeout_ms: int) -> None:
+        return
+
+    def poll_event(self) -> PlatformEvent | None:
+        return None
+
+w1: WindowSpec = WindowSpec("editor", "Editor", 800, 600, 320, 240, True, True, "/index.html", "prof-a", "domain-a")
+cfg: AppConfig = AppConfig("dev.vela.mw", "0.2.0", w1)
+app: App = App(cfg, StubPlatform())
+app.register_command(CommandSpec("admin.secret", CMD_READ), WhoAmIHandler())
+app.register_command(CommandSpec("public.ping", CMD_READ), WhoAmIHandler())
+app.grant_command("admin.secret", "editor")
+app.grant_command("public.ping", "*")
+app.start()
+
+r1: WindowRecord = app.create_window(w1)
+nox.test.assert_eq_str(r1.profile_id, "prof-a", "editor profile")
+
+# Isolated window with distinct profile & trust domain succeeds
+w2: WindowSpec = WindowSpec("viewer", "Viewer", 640, 480, 320, 240, True, True, "/viewer.html", "prof-b", "domain-b")
+r2: WindowRecord = app.create_window(w2)
+nox.test.assert_eq_int(app.windows.count(), 2, "two isolated windows open")
+
+# Attempting to reuse prof-a under a different trust domain must fail closed
+w_bad: WindowSpec = WindowSpec("hijack", "Hijack", 640, 480, 320, 240, True, True, "/x.html", "prof-a", "domain-evil")
+cross_denied: bool = False
+try:
+    app.create_window(w_bad)
+except VelaError as e:
+    cross_denied = e.code == ERR_PERMISSION_DENIED
+nox.test.assert_true(cross_denied, "cross-trust-domain profile reuse denied")
+
+# Per-window capability isolation: editor allowed admin.secret, viewer denied
+res_ed: str = app.handle_ipc_message("editor", "{\"v\":1,\"kind\":\"req\",\"id\":\"1\",\"cmd\":\"admin.secret\",\"args\":{}}", "vela://app", True, r1.nav_generation, 1000)
+nox.test.assert_true(nox.strings.contains(res_ed, "\"ok\":true"), "editor allowed admin.secret")
+
+res_vw: str = app.handle_ipc_message("viewer", "{\"v\":1,\"kind\":\"req\",\"id\":\"2\",\"cmd\":\"admin.secret\",\"args\":{}}", "vela://app", True, r2.nav_generation, 1000)
+nox.test.assert_true(nox.strings.contains(res_vw, "ERR_PERMISSION_DENIED"), "viewer denied admin.secret")
+
+res_vw_pub: str = app.handle_ipc_message("viewer", "{\"v\":1,\"kind\":\"req\",\"id\":\"3\",\"cmd\":\"public.ping\",\"args\":{}}", "vela://app", True, r2.nav_generation, 1000)
+nox.test.assert_true(nox.strings.contains(res_vw_pub, "\"ok\":true"), "viewer allowed public.ping")
+
+app.shutdown()
+nox.test.assert_eq_int(app.windows.count(), 0, "all windows closed")
+
+print("multiwindow_profile_test: PASS")

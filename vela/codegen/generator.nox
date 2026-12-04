@@ -1,0 +1,381 @@
+# Vela deterministic bindings code generator (Nox validators, TypeScript .d.ts, JS client) + drift check.
+
+import nox.crypto
+import nox.fs
+import nox.path
+import nox.strings
+from vela.codegen.schema import BindingsSchema, CommandDef, FieldDef, parse_bindings_schema_json
+from vela.core.errors import ERR_DRIFT_DETECTED, ERR_INVALID_CONFIG, VelaError
+
+def _to_pascal(cmd_name: str) -> str:
+    parts: list[str] = nox.strings.split(nox.strings.replace(cmd_name, ".", "_"), "_")
+    out: str = ""
+    i: int = 0
+    while i < len(parts):
+        p: str = parts[i]
+        i = i + 1
+        if len(p) > 0:
+            first: str = nox.strings.upper(p[0:1])
+            rest: str = p[1:len(p)]
+            out = out + first + rest
+    return out
+
+def _to_snake(cmd_name: str) -> str:
+    return nox.strings.replace(cmd_name, ".", "_")
+
+def _to_camel(cmd_name: str) -> str:
+    pascal: str = _to_pascal(cmd_name)
+    if len(pascal) == 0:
+        return ""
+    return nox.strings.lower(pascal[0:1]) + pascal[1:len(pascal)]
+
+def _nox_base_type(t: str) -> str:
+    if t == "int64_str" or t == "bytes_b64":
+        return "str"
+    return t
+
+def _nox_field_type(f: FieldDef) -> str:
+    bt: str = _nox_base_type(f.type_name)
+    if f.nullable:
+        return bt + " | None"
+    return bt
+
+def _ts_field_type(f: FieldDef) -> str:
+    base: str = "string"
+    if f.type_name == "int" or f.type_name == "float":
+        base = "number"
+    elif f.type_name == "bool":
+        base = "boolean"
+    elif f.type_name == "list[str]":
+        base = "string[]"
+    elif f.type_name == "list[int]":
+        base = "number[]"
+    if f.nullable:
+        return base + " | null"
+    return base
+
+def _nox_zero_value(t: str) -> str:
+    if t == "int":
+        return "0"
+    if t == "float":
+        return "0.0"
+    if t == "bool":
+        return "False"
+    if t == "list[str]" or t == "list[int]":
+        return "[]"
+    return "\"\""
+
+def _emit_nox_parse_field(lines: list[str], f: FieldDef, var_prefix: str) -> None:
+    fname: str = f.name
+    vname: str = var_prefix + "_" + fname
+    ftype: str = _nox_field_type(f)
+    jv: str = "jv_" + fname
+
+    lines.append("    " + jv + ": JsonValue = nox.json.get_or_null(root, \"" + fname + "\")")
+    if f.nullable:
+        lines.append("    " + vname + ": " + ftype + " = None")
+        lines.append("    if not nox.json.is_null(" + jv + "):")
+        ind: str = "        "
+    else:
+        lines.append("    " + vname + ": " + ftype + " = " + _nox_zero_value(f.type_name))
+        lines.append("    if nox.json.is_null(" + jv + "):")
+        lines.append("        raise VelaError(ERR_WIRE_INVALID, \"missing required arg: " + fname + "\")")
+        ind = "    "
+
+    if f.type_name == "str" or f.type_name == "int64_str" or f.type_name == "bytes_b64":
+        lines.append(ind + vname + " = nox.json.read_str(" + jv + ")")
+    elif f.type_name == "int":
+        lines.append(ind + vname + " = nox.json.read_int(" + jv + ")")
+    elif f.type_name == "float":
+        lines.append(ind + vname + " = nox.json.read_float(" + jv + ")")
+    elif f.type_name == "bool":
+        lines.append(ind + vname + " = nox.json.read_bool(" + jv + ")")
+    elif f.type_name == "list[str]" or f.type_name == "list[int]":
+        elem_t: str = "str" if f.type_name == "list[str]" else "int"
+        reader: str = "nox.json.read_str" if f.type_name == "list[str]" else "nox.json.read_int"
+        arr_var: str = "arr_" + fname
+        idx_var: str = "idx_" + fname
+        lines.append(ind + "nox.json.expect_array(" + jv + ")")
+        lines.append(ind + arr_var + ": list[" + elem_t + "] = []")
+        lines.append(ind + idx_var + ": int = 0")
+        lines.append(ind + "while " + idx_var + " < nox.json.array_len(" + jv + "):")
+        lines.append(ind + "    " + arr_var + ".append(" + reader + "(nox.json.array_get(" + jv + ", " + idx_var + ")))")
+        lines.append(ind + "    " + idx_var + " = " + idx_var + " + 1")
+        lines.append(ind + vname + " = " + arr_var)
+
+def _emit_nox_write_field(lines: list[str], f: FieldDef, expr: str, ind: str) -> None:
+    if f.type_name == "str" or f.type_name == "int64_str" or f.type_name == "bytes_b64":
+        lines.append(ind + "w.write_string(" + expr + ")")
+    elif f.type_name == "int":
+        lines.append(ind + "w.write_int(" + expr + ")")
+    elif f.type_name == "float":
+        lines.append(ind + "w.write_float(" + expr + ")")
+    elif f.type_name == "bool":
+        lines.append(ind + "w.write_bool(" + expr + ")")
+    elif f.type_name == "list[str]" or f.type_name == "list[int]":
+        w_call: str = "w.write_string" if f.type_name == "list[str]" else "w.write_int"
+        lines.append(ind + "w.begin_array()")
+        lines.append(ind + "i_" + f.name + ": int = 0")
+        lines.append(ind + "while i_" + f.name + " < len(" + expr + "):")
+        lines.append(ind + "    " + w_call + "(" + expr + "[i_" + f.name + "])")
+        lines.append(ind + "    i_" + f.name + " = i_" + f.name + " + 1")
+        lines.append(ind + "w.end_array()")
+
+def generate_nox_bindings(schema: BindingsSchema) -> str:
+    lines: list[str] = []
+    lines.append("# GENERATED FILE — DO NOT EDIT MANUALLY.")
+    lines.append("# Generated by `vela bindings` from schema namespace: " + schema.namespace)
+    lines.append("")
+    lines.append("import nox.json")
+    lines.append("from nox.json import JsonError, JsonValue, JsonWriter")
+    lines.append("from vela.core.errors import ERR_WIRE_INVALID, VelaError")
+    lines.append("")
+    lines.append("SCHEMA_VERSION: int = " + str(schema.schema_version))
+    lines.append("")
+
+    ci: int = 0
+    while ci < len(schema.commands):
+        cmd: CommandDef = schema.commands[ci]
+        ci = ci + 1
+        pascal: str = _to_pascal(cmd.name)
+        snake: str = _to_snake(cmd.name)
+
+        # Args class
+        lines.append("class " + pascal + "Args:")
+        if len(cmd.args) == 0:
+            lines.append("    _empty: int")
+            lines.append("")
+            lines.append("    def __init__(self) -> None:")
+            lines.append("        self._empty = 0")
+        else:
+            fi: int = 0
+            while fi < len(cmd.args):
+                f: FieldDef = cmd.args[fi]
+                lines.append("    " + f.name + ": " + _nox_field_type(f))
+                fi = fi + 1
+            lines.append("")
+            params: list[str] = ["self"]
+            fi = 0
+            while fi < len(cmd.args):
+                f2: FieldDef = cmd.args[fi]
+                params.append(f2.name + ": " + _nox_field_type(f2))
+                fi = fi + 1
+            lines.append("    def __init__(" + nox.strings.join(params, ", ") + ") -> None:")
+            fi = 0
+            while fi < len(cmd.args):
+                f3: FieldDef = cmd.args[fi]
+                lines.append("        self." + f3.name + " = " + f3.name)
+                fi = fi + 1
+        lines.append("")
+
+        # Args parser
+        lines.append("def parse_" + snake + "_args(raw_json: str) -> " + pascal + "Args:")
+        lines.append("    root: JsonValue = nox.json.parse(\"null\")")
+        lines.append("    try:")
+        lines.append("        root = nox.json.parse(raw_json)")
+        lines.append("    except JsonError as e:")
+        lines.append("        raise VelaError(ERR_WIRE_INVALID, \"invalid command args JSON: \" + str(e))")
+        lines.append("    if not nox.json.is_object(root):")
+        lines.append("        raise VelaError(ERR_WIRE_INVALID, \"command args must be an object\")")
+
+        # Unknown arg key rejection
+        lines.append("    k_idx: int = 0")
+        lines.append("    while k_idx < nox.json.object_len(root):")
+        lines.append("        k_name: str = nox.json.object_key(root, k_idx)")
+        lines.append("        k_idx = k_idx + 1")
+        if len(cmd.args) == 0:
+            lines.append("        raise VelaError(ERR_WIRE_INVALID, \"unexpected arg key: \" + k_name)")
+        else:
+            conds: list[str] = []
+            fi = 0
+            while fi < len(cmd.args):
+                conds.append("k_name != \"" + cmd.args[fi].name + "\"")
+                fi = fi + 1
+            lines.append("        if " + nox.strings.join(conds, " and ") + ":")
+            lines.append("            raise VelaError(ERR_WIRE_INVALID, \"unexpected arg key: \" + k_name)")
+
+        if len(cmd.args) > 0:
+            lines.append("    try:")
+            fi = 0
+            while fi < len(cmd.args):
+                # Emit field parse indented by 8 spaces inside try
+                f4: FieldDef = cmd.args[fi]
+                fi = fi + 1
+                inner: list[str] = []
+                _emit_nox_parse_field(inner, f4, "arg")
+                li: int = 0
+                while li < len(inner):
+                    lines.append("    " + inner[li])
+                    li = li + 1
+            arg_vars: list[str] = []
+            fi = 0
+            while fi < len(cmd.args):
+                arg_vars.append("arg_" + cmd.args[fi].name)
+                fi = fi + 1
+            lines.append("        return " + pascal + "Args(" + nox.strings.join(arg_vars, ", ") + ")")
+            lines.append("    except JsonError as e:")
+            lines.append("        raise VelaError(ERR_WIRE_INVALID, \"invalid arg field type: \" + str(e))")
+        else:
+            lines.append("    return " + pascal + "Args()")
+        lines.append("")
+
+        # Result class
+        lines.append("class " + pascal + "Result:")
+        if len(cmd.returns) == 0:
+            lines.append("    _empty: int")
+            lines.append("")
+            lines.append("    def __init__(self) -> None:")
+            lines.append("        self._empty = 0")
+        else:
+            ri: int = 0
+            while ri < len(cmd.returns):
+                rf: FieldDef = cmd.returns[ri]
+                lines.append("    " + rf.name + ": " + _nox_field_type(rf))
+                ri = ri + 1
+            lines.append("")
+            rparams: list[str] = ["self"]
+            ri = 0
+            while ri < len(cmd.returns):
+                rf2: FieldDef = cmd.returns[ri]
+                rparams.append(rf2.name + ": " + _nox_field_type(rf2))
+                ri = ri + 1
+            lines.append("    def __init__(" + nox.strings.join(rparams, ", ") + ") -> None:")
+            ri = 0
+            while ri < len(cmd.returns):
+                rf3: FieldDef = cmd.returns[ri]
+                lines.append("        self." + rf3.name + " = " + rf3.name)
+                ri = ri + 1
+        lines.append("")
+
+        # Result encoder
+        lines.append("def encode_" + snake + "_result(res: " + pascal + "Result) -> str:")
+        lines.append("    w: JsonWriter = JsonWriter()")
+        lines.append("    w.begin_object()")
+        ri = 0
+        while ri < len(cmd.returns):
+            rf4: FieldDef = cmd.returns[ri]
+            ri = ri + 1
+            lines.append("    w.write_key(\"" + rf4.name + "\")")
+            if rf4.nullable:
+                lines.append("    v_" + rf4.name + ": " + _nox_field_type(rf4) + " = res." + rf4.name)
+                lines.append("    if v_" + rf4.name + " is None:")
+                lines.append("        w.write_null()")
+                lines.append("    else:")
+                _emit_nox_write_field(lines, rf4, "v_" + rf4.name, "        ")
+            else:
+                _emit_nox_write_field(lines, rf4, "res." + rf4.name, "    ")
+        lines.append("    w.end_object()")
+        lines.append("    return w.build()")
+        lines.append("")
+
+    return nox.strings.join(lines, "\n")
+
+def generate_ts_declarations(schema: BindingsSchema) -> str:
+    lines: list[str] = []
+    lines.append("// GENERATED FILE — DO NOT EDIT MANUALLY.")
+    lines.append("// Vela Wire 1 TypeScript Declarations (schema v" + str(schema.schema_version) + ", namespace: " + schema.namespace + ")")
+    lines.append("")
+    lines.append("export interface InvokeOptions {")
+    lines.append("  signal?: AbortSignal;")
+    lines.append("  timeout?: number;")
+    lines.append("}")
+    lines.append("")
+
+    ci: int = 0
+    while ci < len(schema.commands):
+        cmd: CommandDef = schema.commands[ci]
+        ci = ci + 1
+        pascal: str = _to_pascal(cmd.name)
+
+        lines.append("export interface " + pascal + "Args {")
+        fi: int = 0
+        while fi < len(cmd.args):
+            f: FieldDef = cmd.args[fi]
+            lines.append("  " + f.name + ": " + _ts_field_type(f) + ";")
+            fi = fi + 1
+        lines.append("}")
+        lines.append("")
+
+        lines.append("export interface " + pascal + "Result {")
+        ri: int = 0
+        while ri < len(cmd.returns):
+            rf: FieldDef = cmd.returns[ri]
+            lines.append("  " + rf.name + ": " + _ts_field_type(rf) + ";")
+            ri = ri + 1
+        lines.append("}")
+        lines.append("")
+
+    lines.append("export interface VelaTypedClient {")
+    ci = 0
+    while ci < len(schema.commands):
+        cmd2: CommandDef = schema.commands[ci]
+        ci = ci + 1
+        pascal2: str = _to_pascal(cmd2.name)
+        camel2: str = _to_camel(cmd2.name)
+        lines.append("  " + camel2 + "(args: " + pascal2 + "Args, options?: InvokeOptions): Promise<" + pascal2 + "Result>;")
+    lines.append("}")
+    lines.append("")
+    return nox.strings.join(lines, "\n")
+
+def generate_js_client(schema: BindingsSchema) -> str:
+    lines: list[str] = []
+    lines.append("// GENERATED FILE — DO NOT EDIT MANUALLY.")
+    lines.append("// Vela Wire 1 Typed JS Client (schema v" + str(schema.schema_version) + ", namespace: " + schema.namespace + ")")
+    lines.append("(() => {")
+    lines.append("  \"use strict\";")
+    lines.append("  const client = {")
+    ci: int = 0
+    while ci < len(schema.commands):
+        cmd: CommandDef = schema.commands[ci]
+        ci = ci + 1
+        camel: str = _to_camel(cmd.name)
+        comma: str = "," if ci < len(schema.commands) else ""
+        lines.append("    " + camel + "(args, options) {")
+        lines.append("      return window.vela.invoke(\"" + cmd.name + "\", args || {}, options);")
+        lines.append("    }" + comma)
+    lines.append("  };")
+    lines.append("  Object.defineProperty(window, \"velaClient\", {")
+    lines.append("    value: Object.freeze(client),")
+    lines.append("    writable: false,")
+    lines.append("    configurable: false")
+    lines.append("  });")
+    lines.append("})();")
+    lines.append("")
+    return nox.strings.join(lines, "\n")
+
+def _check_or_write_file(path: str, content: str, check_only: bool) -> None:
+    if check_only:
+        if not nox.fs.is_file(path):
+            raise VelaError(ERR_DRIFT_DETECTED, "missing generated binding file: " + path)
+        existing: str = nox.fs.read_to_string(path)
+        if nox.crypto.sha256(existing) != nox.crypto.sha256(content):
+            raise VelaError(ERR_DRIFT_DETECTED, "binding file out of date (run `vela bindings`): " + path)
+        return
+    nox.fs.write_string_atomic(path, content)
+
+def _ensure_dir_tree(dir_path: str) -> None:
+    if nox.fs.is_dir(dir_path):
+        return
+    parent: str = nox.path.dirname(dir_path)
+    if len(parent) > 0 and parent != dir_path and not nox.fs.is_dir(parent):
+        _ensure_dir_tree(parent)
+    if not nox.fs.is_dir(dir_path):
+        nox.fs.create_dir(dir_path)
+
+def write_or_check_bindings(schema_path: str, out_dir: str, check_only: bool) -> bool:
+    if not nox.fs.is_file(schema_path):
+        raise VelaError(ERR_INVALID_CONFIG, "schema file not found: " + schema_path)
+    raw: str = nox.fs.read_to_string(schema_path)
+    schema: BindingsSchema = parse_bindings_schema_json(raw)
+
+    nox_code: str = generate_nox_bindings(schema)
+    ts_code: str = generate_ts_declarations(schema)
+    js_code: str = generate_js_client(schema)
+
+    if not check_only:
+        _ensure_dir_tree(out_dir)
+
+    _check_or_write_file(nox.path.join(out_dir, "vela_bindings_gen.nox"), nox_code, check_only)
+    _check_or_write_file(nox.path.join(out_dir, "vela_client.gen.d.ts"), ts_code, check_only)
+    _check_or_write_file(nox.path.join(out_dir, "vela_client.gen.js"), js_code, check_only)
+    return True

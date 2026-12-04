@@ -6,8 +6,8 @@
 
 ## Current Phase Summary
 
-- **Completed in this milestone**: P0 (Feasibility / Architecture on macOS arm64) and P1 (Native Core / Secure Minimum on macOS arm64)
-- **Next Planned Phase**: P2 (Developer Platform and Typed IPC — streaming, bindings codegen, async tasks, `vela new/dev/bindings/build`)
+- **Completed in this milestone**: P0 (Feasibility / Architecture), P1 (Native Core / Secure Minimum), and P2 (Developer Platform & Typed IPC core on macOS arm64; watch-mode hot reload & competitor benchmarks deferred)
+- **Next Planned Phase**: P3 (Desktop Services and Modern UI — `dialog`, `fs/path`, `menu/tray`, `clipboard`, `notifications`, `shortcuts`, `shell/open`, Vela UI tokens/components)
 - **Host Environment**: macOS 27.2.1 (`arm64-apple-darwin27.2.0`), `noxc 2.2.183`, Apple clang 21.0.0
 - **Unverified Targets (`NOT VERIFIED`)**: `windows-x64` (`WebView2`), `linux-x64` (`WebKitGTK 4.1`), `macos-x64`, `linux-arm64`, interactive visible-window GUI smoke, and signed/notarized installers.
 
@@ -66,3 +66,32 @@
 - Observed output:
   `{"prod_nox_loc":1645,"prod_native_loc":916,"prod_js_loc":144,"prod_total_loc":2705,"prod_nox_pct":"60.81%","all_nox_loc":2170,"all_exec_loc":3294,"all_nox_pct":"65.87%","test_nox_loc":440,"test_native_loc":30,"example_nox_loc":75,"example_web_loc":34,"script_nox_loc":10,"docs_and_config_lines":170}`
 - Note: At P0/P1, the core Nox layer (`1645` LOC) is concise while the macOS AppKit/WKWebView C ABI leaf shim (`916` LOC) has a fixed baseline floor; reaching the 1.0 `>=95%` production Nox target is tracked across P2–P5 as CLI, codegen, services, packager, and UI modules are implemented in Nox.
+
+
+## P2 Verification Evidence (2026-12-04)
+
+### 1. P2 Test Suite (`noxc test tests/` & `./build/vela_abi_test`)
+- `./build/vela_abi_test`: `vela_abi_test: PASS (ABI v1, caps=0xff)` (exit code 0).
+- `noxc test tests/`: `12 passed, 0 failed (12 total)` (exit code 0), adding:
+  - `tests/unit/stream_backpressure_test.nox`: PASS (credit flow control, `ERR_STREAM_BACKPRESSURE`, chunk/total quota, stale nav & window revocation)
+  - `tests/unit/tasks_cancellation_test.nox`: PASS (`CancellationToken`, `TaskDeadline` expiry sweep, 512 queue limit, shutdown drain)
+  - `tests/unit/multiwindow_profile_test.nox`: PASS (isolated profiles, cross-trust-domain `ERR_PERMISSION_DENIED`, per-window grants)
+  - `tests/unit/codegen_bindings_test.nox`: PASS (IDL schema validation, Nox/TS/JS generation, `ERR_DRIFT_DETECTED` on tampered file)
+  - `tests/contract/p2_load_and_resilience_test.nox`: PASS (1000-req sustained IPC load, burst flood limit, malformed payload rejection, mid-flight stream/task nav revocation, renderer crash state, clean shutdown)
+
+### 2. CLI, Codegen Drift & Build Verification
+- `./build/vela bindings examples/multiwindow/commands.json --out-dir examples/multiwindow/generated --check` -> `vela bindings: OK (no drift in examples/multiwindow/generated)`
+- `./build/vela check examples/multiwindow/vela.json --bindings examples/multiwindow/commands.json examples/multiwindow/generated` -> `vela check: OK (dev.vela.multiwindow 0.2.0, origin=vela://app, dev_mode=false)`
+- Smoke tested `vela new demo-app --template vanilla` -> `vela check` -> `vela bindings` -> `vela check --bindings` -> `vela init` (non-overwrite) -> cleaned temp dir.
+- Binary footprints (`ls -lh`):
+  - `build/libvela_macos.dylib`: `76K`
+  - `build/vela`: `650K`
+  - `build/vela-hello`: `581K`
+  - `build/vela-counter`: `581K`
+  - `build/vela-multiwindow`: `616K`
+
+### 3. Updated Source Ratio (`./build/vela measure-source --json`)
+- Observed output:
+  `{"prod_nox_loc":2801,"prod_native_loc":916,"prod_js_loc":144,"prod_total_loc":3861,"prod_nox_pct":"72.54%","all_nox_loc":3772,"all_exec_loc":4935,"all_nox_pct":"76.43%","test_nox_loc":762,"test_native_loc":30,"example_nox_loc":199,"example_web_loc":73,"script_nox_loc":10,"docs_and_config_lines":253}`
+- Progress: Production Nox ratio rose from `60.81%` (P1) to `72.54%` (P2).
+- `NOT VERIFIED` in P2: native `WKWebsiteDataStore` non-default profile persistence in Objective-C, file-watcher hot-reload loop, `Nox WASM` client generation (scheduled for P4), and bare-engine/Tauri startup benchmark comparison (scheduled for P5).

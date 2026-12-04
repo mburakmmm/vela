@@ -1,0 +1,39 @@
+# Vela P2 Multi-Window & Typed Bindings Example (zero Node.js, isolated profiles)
+
+import nox.fs
+from examples.multiwindow.generated.vela_bindings_gen import NoteSaveArgs, NoteSaveResult, WindowStatusResult, encode_note_save_result, encode_window_status_result, parse_note_save_args, parse_window_status_args
+from vela.core.app import App
+from vela.core.config import AppConfig, WindowSpec, parse_app_config_json
+from vela.ipc.dispatcher import CMD_MUTATE, CMD_READ, CommandContext, CommandSpec
+from vela.platform.macos.adapter import MacOSPlatformAdapter
+
+class SaveNoteHandler:
+    def handle(self, ctx: CommandContext) -> str:
+        args: NoteSaveArgs = parse_note_save_args(ctx.args_json)
+        res: NoteSaveResult = NoteSaveResult(True, args.seq_id)
+        return encode_note_save_result(res)
+
+class WindowStatusHandler:
+    def handle(self, ctx: CommandContext) -> str:
+        parse_window_status_args(ctx.args_json)
+        res: WindowStatusResult = WindowStatusResult(2, "editor-profile")
+        return encode_window_status_result(res)
+
+cfg: AppConfig = parse_app_config_json(nox.fs.read_to_string("examples/multiwindow/vela.json"))
+app: App = App(cfg, MacOSPlatformAdapter())
+
+app.register_command(CommandSpec("note.save", CMD_MUTATE, 65536, 5000), SaveNoteHandler())
+app.register_command(CommandSpec("window.status", CMD_READ), WindowStatusHandler())
+app.grant_command("note.save", "editor")
+app.grant_command("window.status", "*")
+
+app.register_asset("/index.html", nox.fs.read_to_string("examples/multiwindow/assets/index.html"))
+app.register_asset("/inspector.html", nox.fs.read_to_string("examples/multiwindow/assets/inspector.html"))
+app.register_asset("/vela_bridge.js", nox.fs.read_to_string("bridge/vela_bridge.js"))
+app.register_asset("/vela_client.gen.js", nox.fs.read_to_string("examples/multiwindow/generated/vela_client.gen.js"))
+
+app.start()
+app.create_window(cfg.default_window)
+inspector_spec: WindowSpec = WindowSpec("inspector", "Vela Inspector", 640, 480, 320, 240, True, True, "/inspector.html", "inspector-profile", "local-inspector")
+app.create_window(inspector_spec)
+app.run()

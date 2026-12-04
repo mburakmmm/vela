@@ -1,0 +1,54 @@
+import nox.test
+from vela.core.errors import ERR_INVALID_STATE, ERR_QUEUE_FULL, VelaError
+from vela.tasks.executor import BoundedTaskExecutor, TASK_CANCELLED, TASK_DONE, TASK_RUNNING, TASK_TIMED_OUT, TaskRecord
+
+# 1. Submit, mark running, complete
+ex: BoundedTaskExecutor = BoundedTaskExecutor(4)
+t1: TaskRecord = ex.submit("main", 1, "db.query", 1000, 500)
+ex.mark_running(t1.task_id)
+nox.test.assert_eq_int(t1.state, TASK_RUNNING, "task running")
+ex.complete_task(t1.task_id)
+nox.test.assert_eq_int(t1.state, TASK_DONE, "task done")
+
+# 2. Deadline sweep expires overdue tasks and cancels tokens
+t2: TaskRecord = ex.submit("main", 1, "slow.op", 1000, 200)
+nox.test.assert_eq_int(ex.sweep_expired(1199), 0, "not yet expired")
+nox.test.assert_eq_int(ex.sweep_expired(1200), 1, "expired at deadline")
+nox.test.assert_eq_int(t2.state, TASK_TIMED_OUT, "state TIMED_OUT")
+nox.test.assert_true(t2.token.is_cancelled(), "token cancelled on timeout")
+
+# 3. Navigation revocation cancels stale generation tasks
+t3: TaskRecord = ex.submit("main", 1, "nav.op", 2000, 5000)
+t4: TaskRecord = ex.submit("main", 2, "new.op", 2000, 5000)
+nox.test.assert_eq_int(ex.cancel_stale_generations("main", 2), 1, "only gen 1 cancelled")
+nox.test.assert_eq_int(t3.state, TASK_CANCELLED, "t3 cancelled")
+nox.test.assert_false(t4.token.is_cancelled(), "t4 preserved")
+
+# 4. Bounded queue limit (max_queued=4)
+ex.prune_finished()
+ex.submit("w", 1, "a", 3000, 5000)
+ex.submit("w", 1, "b", 3000, 5000)
+ex.submit("w", 1, "c", 3000, 5000)
+# t4 is still queued in ex (total queued = 4)
+nox.test.assert_eq_int(ex.queued_count(), 4, "4 queued tasks")
+
+q_full: bool = False
+try:
+    ex.submit("w", 1, "overflow", 3000, 5000)
+except VelaError as e:
+    q_full = e.code == ERR_QUEUE_FULL
+nox.test.assert_true(q_full, "queue full rejects 5th queued task")
+
+# 5. Shutdown cancels queued tasks and rejects new submissions
+cancelled: int = ex.begin_shutdown()
+nox.test.assert_eq_int(cancelled, 4, "shutdown cancels remaining queued tasks")
+nox.test.assert_eq_int(ex.active_count(), 0, "zero active tasks after shutdown")
+
+shut_reject: bool = False
+try:
+    ex.submit("w", 1, "late", 4000, 5000)
+except VelaError as e:
+    shut_reject = e.code == ERR_INVALID_STATE
+nox.test.assert_true(shut_reject, "shutdown rejects new tasks")
+
+print("tasks_cancellation_test: PASS")

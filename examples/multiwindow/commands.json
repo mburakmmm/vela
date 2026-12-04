@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "namespace": "multiwindow",
+  "commands": [
+    {
+      "name": "note.save",
+      "class": "mutate",
+      "args": [
+        { "name": "title", "type": "str" },
+        { "name": "revision", "type": "int" },
+        { "name": "seq_id", "type": "int64_str" }
+      ],
+      "returns": [
+        { "name": "saved", "type": "bool" },
+        { "name": "seq_id", "type": "int64_str" }
+      ],
+      "max_payload_bytes": 65536,
+      "timeout_ms": 5000
+    },
+    {
+      "name": "window.status",
+      "class": "read",
+      "args": [],
+      "returns": [
+        { "name": "active_windows", "type": "int" },
+        { "name": "profile_id", "type": "str" }
+      ]
+    }
+  ]
+}

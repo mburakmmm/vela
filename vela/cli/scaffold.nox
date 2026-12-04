@@ -1,0 +1,93 @@
+# Vela deterministic project scaffolding (`vela new`, `vela init`).
+# Pure Nox; zero implicit npm/network installs.
+
+import nox.fs
+import nox.path
+import nox.strings
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_INVALID_STATE, VelaError
+
+def is_supported_template(t: str) -> bool:
+    return t == "vanilla" or t == "nox" or t == "nyx" or t == "react" or t == "vue" or t == "svelte"
+
+def _validate_project_name(name: str) -> None:
+    if len(nox.strings.trim(name)) == 0 or len(name) > 64:
+        raise VelaError(ERR_INVALID_CONFIG, "project name must be 1..64 characters")
+    if nox.strings.contains(name, "/") or nox.strings.contains(name, "\\") or nox.strings.contains(name, ".."):
+        raise VelaError(ERR_INVALID_CONFIG, "project name must not contain path separators or '..'")
+    i: int = 0
+    n: int = nox.strings.byte_len(name)
+    while i < n:
+        b: int = nox.strings.byte_at(name, i)
+        ok: bool = b >= 97 and b <= 122 or b >= 65 and b <= 90 or b >= 48 and b <= 57 or b == 45 or b == 95
+        if not ok:
+            raise VelaError(ERR_INVALID_CONFIG, "project name contains invalid character")
+        i = i + 1
+
+def _ensure_dir(d: str) -> None:
+    if not nox.fs.is_dir(d):
+        nox.fs.create_dir(d)
+
+def _default_vela_json(app_name: str, dev_mode: bool) -> str:
+    dm: str = "true" if dev_mode else "false"
+    return "{\n" + "  \"app_id\": \"dev.vela." + app_name + "\",\n" + "  \"version\": \"0.1.0\",\n" + "  \"dev_mode\": " + dm + ",\n" + "  \"asset_scheme\": \"vela\",\n" + "  \"asset_host\": \"app\",\n" + "  \"window\": {\n" + "    \"id\": \"main\",\n" + "    \"title\": \"" + app_name + "\",\n" + "    \"width\": 960,\n" + "    \"height\": 640\n" + "  }\n" + "}\n"
+
+def _default_commands_json(app_name: str) -> str:
+    ns: str = nox.strings.replace(app_name, "-", "_")
+    return "{\n" + "  \"schema_version\": 1,\n" + "  \"namespace\": \"" + ns + "\",\n" + "  \"commands\": [\n" + "    {\n" + "      \"name\": \"app.ping\",\n" + "      \"class\": \"read\",\n" + "      \"args\": [{\"name\": \"message\", \"type\": \"str\"}],\n" + "      \"returns\": [{\"name\": \"reply\", \"type\": \"str\"}]\n" + "    }\n" + "  ]\n" + "}\n"
+
+def _default_nox_json(app_name: str) -> str:
+    return "{\n  \"name\": \"" + app_name + "\",\n  \"version\": \"0.1.0-dev\",\n  \"entry\": \"main.nox\",\n  \"requires\": []\n}\n"
+
+def _default_main_nox(app_name: str, template: str) -> str:
+    return "# Vela app (" + template + " template)\n" + "import nox.fs\n" + "from vela.core.app import App\n" + "from vela.core.config import AppConfig, parse_app_config_json\n" + "from vela.ipc.dispatcher import CMD_READ, CommandContext, CommandSpec\n" + "from vela.platform.macos.adapter import MacOSPlatformAdapter\n\n" + "class PingHandler:\n" + "    def handle(self, ctx: CommandContext) -> str:\n" + "        return \"{\\\"reply\\\":\\\"pong from " + app_name + "\\\"}\"\n\n" + "cfg: AppConfig = parse_app_config_json(nox.fs.read_to_string(\"vela.json\"))\n" + "app: App = App(cfg, MacOSPlatformAdapter())\n" + "app.register_command(CommandSpec(\"app.ping\", CMD_READ), PingHandler())\n" + "app.grant_command(\"app.ping\", \"main\")\n" + "app.register_asset(\"/index.html\", nox.fs.read_to_string(\"assets/index.html\"))\n" + "app.register_asset(\"/app.js\", nox.fs.read_to_string(\"assets/app.js\"))\n" + "app.start()\n" + "app.create_window(cfg.default_window)\n" + "app.run()\n"
+
+def _default_index_html(app_name: str, template: str) -> str:
+    return "<!DOCTYPE html>\n" + "<html lang=\"en\">\n" + "<head>\n" + "  <meta charset=\"utf-8\">\n" + "  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n" + "  <meta name=\"color-scheme\" content=\"light dark\">\n" + "  <title>" + app_name + "</title>\n" + "</head>\n" + "<body>\n" + "  <main>\n" + "    <h1>" + app_name + "</h1>\n" + "    <p>Template: " + template + " (offline-first, zero Node runtime required)</p>\n" + "    <button id=\"ping-btn\" type=\"button\">Ping Nox</button>\n" + "    <output id=\"out\" aria-live=\"polite\">Ready.</output>\n" + "  </main>\n" + "  <script src=\"/app.js\"></script>\n" + "</body>\n" + "</html>\n"
+
+def _default_app_js() -> str:
+    return "document.getElementById(\"ping-btn\").addEventListener(\"click\", async () => {\n" + "  const out = document.getElementById(\"out\");\n" + "  try {\n" + "    const res = await window.vela.invoke(\"app.ping\", { message: \"hello\" });\n" + "    out.textContent = JSON.stringify(res);\n" + "  } catch (e) {\n" + "    out.textContent = String(e);\n" + "  }\n" + "});\n"
+
+def scaffold_new_project(name: str, template: str = "vanilla", base_dir: str = ".") -> str:
+    _validate_project_name(name)
+    if not is_supported_template(template):
+        raise VelaError(ERR_INVALID_CONFIG, "unsupported template: " + template)
+    proj_dir: str = nox.path.join(base_dir, name)
+    if nox.fs.exists(proj_dir):
+        raise VelaError(ERR_INVALID_STATE, "target directory already exists: " + proj_dir)
+
+    _ensure_dir(proj_dir)
+    _ensure_dir(nox.path.join(proj_dir, "assets"))
+    _ensure_dir(nox.path.join(proj_dir, "generated"))
+
+    nox.fs.write_string_atomic(nox.path.join(proj_dir, "nox.json"), _default_nox_json(name))
+    nox.fs.write_string_atomic(nox.path.join(proj_dir, "vela.json"), _default_vela_json(name, False))
+    nox.fs.write_string_atomic(nox.path.join(proj_dir, "commands.json"), _default_commands_json(name))
+    nox.fs.write_string_atomic(nox.path.join(proj_dir, "main.nox"), _default_main_nox(name, template))
+    nox.fs.write_string_atomic(nox.path.join(proj_dir, "assets/index.html"), _default_index_html(name, template))
+    nox.fs.write_string_atomic(nox.path.join(proj_dir, "assets/app.js"), _default_app_js())
+
+    if template == "react" or template == "vue" or template == "svelte":
+        guide: str = "# " + template + " Static Output Adapter\n\n" + "Build your frontend into static files (`dist/` or `assets/`) and register them with `AssetProvider`.\n" + "Vela ships zero Node.js runtime in end-user binaries.\n"
+        nox.fs.write_string_atomic(nox.path.join(proj_dir, "FRONTEND.md"), guide)
+
+    return proj_dir
+
+def init_existing_project(dir_path: str = ".") -> list[str]:
+    if not nox.fs.is_dir(dir_path):
+        raise VelaError(ERR_INVALID_CONFIG, "target directory does not exist: " + dir_path)
+    created: list[str] = []
+    base_name: str = nox.path.basename(nox.path.canonicalize(dir_path))
+    if len(base_name) == 0:
+        base_name = "vela_app"
+
+    vela_json: str = nox.path.join(dir_path, "vela.json")
+    if not nox.fs.exists(vela_json):
+        nox.fs.write_string_atomic(vela_json, _default_vela_json(base_name, False))
+        created.append("vela.json")
+
+    cmds_json: str = nox.path.join(dir_path, "commands.json")
+    if not nox.fs.exists(cmds_json):
+        nox.fs.write_string_atomic(cmds_json, _default_commands_json(base_name))
+        created.append("commands.json")
+
+    return created

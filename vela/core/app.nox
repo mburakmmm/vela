@@ -7,9 +7,12 @@ from vela.core.errors import ERR_INVALID_STATE, VelaError
 from vela.core.lifecycle import APP_CREATED, APP_RUNNING, AppLifecycle
 from vela.events.bus import EventBus, EventDelivery
 from vela.ipc.dispatcher import CommandDispatcher, CommandHandler, CommandSpec
+from vela.ipc.stream import StreamManager
 from vela.platform.adapter import EVENT_IPC_MESSAGE, EVENT_NAV_COMMITTED, EVENT_RENDERER_CRASHED, EVENT_RESOURCE_REQUEST, EVENT_WINDOW_CLOSE_REQUESTED, PlatformAdapter, PlatformEvent, WIN_FLAG_CUSTOM_CHROME, WIN_FLAG_RESIZABLE
 from vela.security.csp import build_default_csp
 from vela.security.policy import PolicyEngine, Provenance
+from vela.tasks.executor import BoundedTaskExecutor
+from vela.window.profile import ProfileRegistry
 from vela.window.registry import WindowRecord, WindowRegistry
 
 class App:
@@ -17,10 +20,13 @@ class App:
     lifecycle: AppLifecycle
     platform: PlatformAdapter
     windows: WindowRegistry
+    profiles: ProfileRegistry
     policy: PolicyEngine
     assets: AssetProvider
     dispatcher: CommandDispatcher
     events: EventBus
+    streams: StreamManager
+    tasks: BoundedTaskExecutor
     csp_header: str
 
     def __init__(self, config: AppConfig, platform: PlatformAdapter, spa_fallback_path: str = "") -> None:
@@ -28,10 +34,13 @@ class App:
         self.lifecycle = AppLifecycle()
         self.platform = platform
         self.windows = WindowRegistry()
+        self.profiles = ProfileRegistry()
         self.policy = PolicyEngine()
         self.assets = AssetProvider(spa_fallback_path)
         self.dispatcher = CommandDispatcher(config.max_request_bytes, config.max_response_bytes, config.max_in_flight, config.rate_limit_per_sec, config.rate_limit_burst)
         self.events = EventBus()
+        self.streams = StreamManager()
+        self.tasks = BoundedTaskExecutor()
         self.csp_header = build_default_csp(config.asset_scheme, config.asset_host, config.csp_allow_wasm, config.dev_mode)
 
     def register_command(self, spec: CommandSpec, handler: CommandHandler) -> None:
@@ -65,13 +74,14 @@ class App:
     def create_window(self, spec: WindowSpec, extra_flags: int = 0) -> WindowRecord:
         if self.lifecycle.state != APP_RUNNING:
             raise VelaError(ERR_INVALID_STATE, "app must be RUNNING to create windows")
+        self.profiles.assert_compatible(spec.profile_id, spec.trust_domain)
         flags: int = extra_flags
         if spec.resizable:
             flags = flags + WIN_FLAG_RESIZABLE
         if not spec.native_chrome:
             flags = flags + WIN_FLAG_CUSTOM_CHROME
         nh: int = self.platform.create_window(spec.title, spec.width, spec.height, flags)
-        rec: WindowRecord = self.windows.register(spec.id, nh, spec.title, spec.width, spec.height)
+        rec: WindowRecord = self.windows.register(spec.id, nh, spec.title, spec.width, spec.height, spec.profile_id, spec.trust_domain)
         url: str = self.config.trusted_origin() + spec.initial_path
         self.platform.load_url(nh, url)
         return rec
@@ -85,12 +95,16 @@ class App:
         wv_id: int = rec.webview_id
         nh: int = self.windows.close_and_remove(window_id)
         self.events.unsubscribe_window(window_id)
+        self.streams.revoke_window(window_id)
+        self.tasks.cancel_window_tasks(window_id, "window closed")
         self.dispatcher.clear_view_limits(wv_id)
         self.platform.destroy_window(nh)
 
     def handle_navigation(self, window_id: str) -> int:
         ng: int = self.windows.bump_nav_generation(window_id)
         self.events.unsubscribe_stale_generations(window_id, ng)
+        self.streams.revoke_stale_generations(window_id, ng)
+        self.tasks.cancel_stale_generations(window_id, ng)
         return ng
 
     def handle_resource_request(self, raw_path: str) -> AssetResponse:
@@ -160,6 +174,7 @@ class App:
 
     def shutdown(self) -> None:
         self.lifecycle.begin_close()
+        self.tasks.begin_shutdown()
         ids: list[str] = self.windows.all_window_ids()
         i: int = 0
         while i < len(ids):

@@ -11,10 +11,12 @@ class WindowRecord:
     title: str
     width: int
     height: int
+    profile_id: str
+    trust_domain: str
     lifecycle: WindowLifecycle
     close_veto: bool
 
-    def __init__(self, window_id: str, native_handle: int, webview_id: int, title: str, width: int, height: int) -> None:
+    def __init__(self, window_id: str, native_handle: int, webview_id: int, title: str, width: int, height: int, profile_id: str = "default", trust_domain: str = "local") -> None:
         self.window_id = window_id
         self.native_handle = native_handle
         self.webview_id = webview_id
@@ -22,6 +24,8 @@ class WindowRecord:
         self.title = title
         self.width = width
         self.height = height
+        self.profile_id = profile_id
+        self.trust_domain = trust_domain
         self.lifecycle = WindowLifecycle()
         self.lifecycle.mark_open()
         self.close_veto = False
@@ -36,14 +40,14 @@ class WindowRegistry:
         self.id_by_handle = {}
         self.next_webview_id = 1
 
-    def register(self, window_id: str, native_handle: int, title: str, width: int, height: int) -> WindowRecord:
+    def register(self, window_id: str, native_handle: int, title: str, width: int, height: int, profile_id: str = "default", trust_domain: str = "local") -> WindowRecord:
         if window_id in self.by_id:
             raise VelaError(ERR_INVALID_STATE, "duplicate window id: " + window_id)
         if native_handle <= 0:
             raise VelaError(ERR_INVALID_STATE, "invalid native window handle")
         wid: int = self.next_webview_id
         self.next_webview_id = self.next_webview_id + 1
-        rec: WindowRecord = WindowRecord(window_id, native_handle, wid, title, width, height)
+        rec: WindowRecord = WindowRecord(window_id, native_handle, wid, title, width, height, profile_id, trust_domain)
         self.by_id[window_id] = rec
         self.id_by_handle[native_handle] = window_id
         return rec

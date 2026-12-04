@@ -1,0 +1,15 @@
+{
+  "app_id": "dev.vela.multiwindow",
+  "version": "0.2.0",
+  "dev_mode": false,
+  "asset_scheme": "vela",
+  "asset_host": "app",
+  "window": {
+    "id": "editor",
+    "title": "Vela Multiwindow Editor",
+    "width": 960,
+    "height": 640,
+    "profile_id": "editor-profile",
+    "trust_domain": "local-editor"
+  }
+}

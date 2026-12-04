@@ -21,14 +21,18 @@ class WindowSpec:
     resizable: bool
     native_chrome: bool
     initial_path: str
+    profile_id: str
+    trust_domain: str
 
-    def __init__(self, id: str, title: str, width: int = 1024, height: int = 720, min_width: int = 320, min_height: int = 240, resizable: bool = True, native_chrome: bool = True, initial_path: str = "/index.html") -> None:
+    def __init__(self, id: str, title: str, width: int = 1024, height: int = 720, min_width: int = 320, min_height: int = 240, resizable: bool = True, native_chrome: bool = True, initial_path: str = "/index.html", profile_id: str = "default", trust_domain: str = "local") -> None:
         if len(nox.strings.trim(id)) == 0:
             raise VelaError(ERR_INVALID_CONFIG, "window id must not be empty")
         if width <= 0 or height <= 0:
             raise VelaError(ERR_INVALID_CONFIG, "window dimensions must be positive")
         if min_width < 0 or min_height < 0 or min_width > width or min_height > height:
             raise VelaError(ERR_INVALID_CONFIG, "window minimum dimensions invalid")
+        if len(nox.strings.trim(profile_id)) == 0 or len(nox.strings.trim(trust_domain)) == 0:
+            raise VelaError(ERR_INVALID_CONFIG, "profile_id and trust_domain must not be empty")
         self.id = id
         self.title = title
         self.width = width
@@ -38,6 +42,8 @@ class WindowSpec:
         self.resizable = resizable
         self.native_chrome = native_chrome
         self.initial_path = initial_path
+        self.profile_id = profile_id
+        self.trust_domain = trust_domain
 
 class AppConfig:
     app_id: str
@@ -91,7 +97,7 @@ def _is_known_app_key(k: str) -> bool:
     return k == "app_id" or k == "version" or k == "dev_mode" or k == "asset_scheme" or k == "asset_host" or k == "csp_allow_wasm" or k == "max_request_bytes" or k == "max_response_bytes" or k == "max_in_flight" or k == "rate_limit_per_sec" or k == "rate_limit_burst" or k == "window"
 
 def _is_known_window_key(k: str) -> bool:
-    return k == "id" or k == "title" or k == "width" or k == "height" or k == "min_width" or k == "min_height" or k == "resizable" or k == "native_chrome" or k == "initial_path"
+    return k == "id" or k == "title" or k == "width" or k == "height" or k == "min_width" or k == "min_height" or k == "resizable" or k == "native_chrome" or k == "initial_path" or k == "profile_id" or k == "trust_domain"
 
 def _parse_window_spec(v: JsonValue) -> WindowSpec:
     if not nox.json.is_object(v):
@@ -113,6 +119,8 @@ def _parse_window_spec(v: JsonValue) -> WindowSpec:
     resizable: bool = True
     native_chrome: bool = True
     initial_path: str = "/index.html"
+    profile_id: str = "default"
+    trust_domain: str = "local"
 
     try:
         v_id: JsonValue = nox.json.get_or_null(v, "id")
@@ -142,10 +150,16 @@ def _parse_window_spec(v: JsonValue) -> WindowSpec:
         v_path: JsonValue = nox.json.get_or_null(v, "initial_path")
         if not nox.json.is_null(v_path):
             initial_path = nox.json.read_str(v_path)
+        v_prof: JsonValue = nox.json.get_or_null(v, "profile_id")
+        if not nox.json.is_null(v_prof):
+            profile_id = nox.json.read_str(v_prof)
+        v_td: JsonValue = nox.json.get_or_null(v, "trust_domain")
+        if not nox.json.is_null(v_td):
+            trust_domain = nox.json.read_str(v_td)
     except JsonError as e:
         raise VelaError(ERR_INVALID_CONFIG, "invalid window field type: " + str(e))
 
-    return WindowSpec(win_id, title, width, height, min_width, min_height, resizable, native_chrome, initial_path)
+    return WindowSpec(win_id, title, width, height, min_width, min_height, resizable, native_chrome, initial_path, profile_id, trust_domain)
 
 def parse_app_config_json(raw: str) -> AppConfig:
     if len(nox.strings.trim(raw)) == 0:

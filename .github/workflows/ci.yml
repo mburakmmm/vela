@@ -64,11 +64,18 @@ jobs:
             vela/assets/provider.nox \
             vela/ipc/wire.nox \
             vela/ipc/dispatcher.nox \
+            vela/ipc/stream.nox \
             vela/events/bus.nox \
+            vela/tasks/executor.nox \
             vela/window/registry.nox \
+            vela/window/profile.nox \
             vela/platform/adapter.nox \
+            vela/codegen/schema.nox \
+            vela/codegen/generator.nox \
             vela/cli/source_stats.nox \
+            vela/cli/scaffold.nox \
             vela/cli/main.nox \
+            examples/multiwindow/generated/vela_bindings_gen.nox \
             scripts/measure_source.nox; do
             noxc check "$f"
           done
@@ -83,6 +90,7 @@ jobs:
           noxc build -o build/vela vela/cli/main.nox
           ./build/vela version
           ./build/vela check examples/hello/vela.json
+          ./build/vela check examples/multiwindow/vela.json --bindings examples/multiwindow/commands.json examples/multiwindow/generated
           ./build/vela measure-source --json
 
       - name: Build Vela CLI and validate config & source ratio (Windows)
@@ -93,6 +101,7 @@ jobs:
           noxc build -o build/vela.exe vela/cli/main.nox
           .\build\vela.exe version
           .\build\vela.exe check examples/hello/vela.json
+          .\build\vela.exe check examples/multiwindow/vela.json --bindings examples/multiwindow/commands.json examples/multiwindow/generated
           .\build\vela.exe measure-source --json
 
   macos-native-abi:
@@ -133,6 +142,7 @@ jobs:
           noxc check vela/platform/macos/adapter.nox
           noxc check examples/hello/main.nox
           noxc check examples/counter/main.nox
+          noxc check examples/multiwindow/main.nox
 
       - name: Run full Nox unit & contract test suite
         run: noxc test tests/
@@ -142,11 +152,13 @@ jobs:
           noxc build -o build/vela vela/cli/main.nox
           noxc build -o build/vela-hello examples/hello/main.nox
           noxc build -o build/vela-counter examples/counter/main.nox
+          noxc build -o build/vela-multiwindow examples/multiwindow/main.nox
           ./build/vela doctor --json
           ./build/vela check examples/hello/vela.json
+          ./build/vela bindings examples/multiwindow/commands.json --out-dir examples/multiwindow/generated --check
           ./build/vela measure-source --json > build/source-ratio.json
           cat build/source-ratio.json
-          ls -lh build/libvela_macos.dylib build/vela build/vela-hello build/vela-counter | tee build/build-sizes.txt
+          ls -lh build/libvela_macos.dylib build/vela build/vela-hello build/vela-counter build/vela-multiwindow | tee build/build-sizes.txt
 
       - name: Upload macOS verification artifacts
         uses: actions/upload-artifact@v4

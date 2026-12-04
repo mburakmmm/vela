@@ -1,0 +1,149 @@
+import nox.strings
+import nox.test
+from vela.core.app import App
+from vela.core.config import AppConfig, WindowSpec
+from vela.core.lifecycle import WIN_CRASHED
+from vela.ipc.dispatcher import CMD_READ, CommandContext, CommandSpec
+from vela.ipc.stream import StreamHandle
+from vela.platform.adapter import EVENT_IPC_MESSAGE, EVENT_RENDERER_CRASHED, PlatformEvent
+from vela.tasks.executor import TASK_CANCELLED, TaskRecord
+from vela.window.registry import WindowRecord
+
+class FastEchoHandler:
+    count: int
+
+    def __init__(self) -> None:
+        self.count = 0
+
+    def handle(self, ctx: CommandContext) -> str:
+        self.count = self.count + 1
+        return "{\"n\":" + str(self.count) + "}"
+
+class LoadPlatform:
+    next_h: int
+    queue: list[PlatformEvent]
+    replies: int
+
+    def __init__(self) -> None:
+        self.next_h = 10
+        self.queue = []
+        self.replies = 0
+
+    def abi_version(self) -> int:
+        return 1
+
+    def probe_capabilities(self) -> int:
+        return 255
+
+    def start(self) -> None:
+        return
+
+    def shutdown(self) -> None:
+        return
+
+    def create_window(self, title: str, width: int, height: int, flags: int) -> int:
+        h: int = self.next_h
+        self.next_h = self.next_h + 1
+        return h
+
+    def destroy_window(self, native_handle: int) -> None:
+        return
+
+    def set_title(self, native_handle: int, title: str) -> None:
+        return
+
+    def set_bounds(self, native_handle: int, x: int, y: int, width: int, height: int) -> None:
+        return
+
+    def load_url(self, native_handle: int, url: str) -> None:
+        return
+
+    def reply_message(self, request_id: int, expected_nav_gen: int, json_reply: str) -> None:
+        self.replies = self.replies + 1
+
+    def reply_resource(self, request_id: int, status_code: int, mime_type: str, csp: str, body: str) -> None:
+        return
+
+    def emit_event(self, native_handle: int, expected_nav_gen: int, json_payload: str) -> None:
+        return
+
+    def pump_once(self, timeout_ms: int) -> None:
+        return
+
+    def push_ev(self, ev: PlatformEvent) -> None:
+        q: list[PlatformEvent] = self.queue
+        q.append(ev)
+        self.queue = q
+
+    def poll_event(self) -> PlatformEvent | None:
+        if len(self.queue) == 0:
+            return None
+        ev: PlatformEvent = self.queue[0]
+        rest: list[PlatformEvent] = []
+        i: int = 1
+        while i < len(self.queue):
+            rest.append(self.queue[i])
+            i = i + 1
+        self.queue = rest
+        return ev
+
+plat: LoadPlatform = LoadPlatform()
+win: WindowSpec = WindowSpec("main", "P2 Resilience", 800, 600)
+# Configure generous burst/rate for 1000-req sustained pacing, and test burst limit separately
+cfg: AppConfig = AppConfig("dev.vela.p2load", "0.2.0", win, False, "vela", "app", False, 1048576, 1048576, 128, 1000, 100)
+app: App = App(cfg, plat)
+
+echo_h: FastEchoHandler = FastEchoHandler()
+app.register_command(CommandSpec("app.echo", CMD_READ), echo_h)
+app.grant_command("app.echo", "main")
+app.start()
+
+rec: WindowRecord = app.create_window(win)
+
+# 1. 1000-request sustained IPC load (paced 1ms apart -> 1000 req/s within configured budget)
+ts: int = 10000
+i: int = 0
+while i < 1000:
+    wire: str = "{\"v\":1,\"kind\":\"req\",\"id\":\"load-" + str(i) + "\",\"cmd\":\"app.echo\",\"args\":{\"i\":" + str(i) + "}}"
+    resp: str = app.handle_ipc_message("main", wire, "vela://app", True, rec.nav_generation, ts)
+    nox.test.assert_true(nox.strings.contains(resp, "\"ok\":true"), "1000-req sustained ok")
+    ts = ts + 1
+    i = i + 1
+nox.test.assert_eq_int(echo_h.count, 1000, "all 1000 requests executed")
+
+# 2. Flood burst at identical timestamp eventually trips ERR_RATE_LIMITED
+flood_limited: int = 0
+j: int = 0
+while j < 150:
+    f_resp: str = app.handle_ipc_message("main", "{\"v\":1,\"kind\":\"req\",\"id\":\"fl-" + str(j) + "\",\"cmd\":\"app.echo\",\"args\":{}}", "vela://app", True, rec.nav_generation, ts)
+    if nox.strings.contains(f_resp, "ERR_RATE_LIMITED"):
+        flood_limited = flood_limited + 1
+    j = j + 1
+nox.test.assert_true(flood_limited > 0, "burst flood triggered rate limiter")
+
+# 3. Malformed payload rejected cleanly without affecting healthy state
+bad_resp: str = app.handle_ipc_message("main", "{not-json", "vela://app", True, rec.nav_generation, ts + 500)
+nox.test.assert_true(nox.strings.contains(bad_resp, "ERR_WIRE_INVALID"), "malformed payload rejected")
+
+# 4. Mid-flight task & stream revoked on navigation (no stale privilege)
+sh: StreamHandle = app.streams.open_stream("main", rec.webview_id, rec.nav_generation, "data.stream", 4, 4096, 65536)
+tr: TaskRecord = app.tasks.submit("main", rec.nav_generation, "bg.job", ts + 500, 10000)
+new_ng: int = app.handle_navigation("main")
+nox.test.assert_eq_int(new_ng, 2, "nav generation incremented")
+nox.test.assert_eq_int(app.streams.active_count(), 0, "stream revoked on navigation")
+nox.test.assert_eq_int(tr.state, TASK_CANCELLED, "task cancelled on navigation")
+
+stale_resp: str = app.handle_ipc_message("main", "{\"v\":1,\"kind\":\"req\",\"id\":\"stale\",\"cmd\":\"app.echo\",\"args\":{}}", "vela://app", True, 1, ts + 600)
+nox.test.assert_true(nox.strings.contains(stale_resp, "ERR_STALE_GENERATION"), "old nav_gen rejected")
+
+# 5. Renderer crash event marks window CRASHED and shutdown cleans everything
+plat.push_ev(PlatformEvent(EVENT_RENDERER_CRASHED, rec.native_handle, 0, new_ng, True, "", "crash"))
+app.process_pending_events(8)
+nox.test.assert_eq_int(rec.lifecycle.state, WIN_CRASHED, "renderer crash recorded")
+
+app.shutdown()
+nox.test.assert_eq_int(app.windows.count(), 0, "zero leaked windows")
+nox.test.assert_eq_int(app.streams.active_count(), 0, "zero leaked streams")
+nox.test.assert_eq_int(app.tasks.active_count(), 0, "zero leaked tasks")
+
+print("p2_load_and_resilience_test: PASS")

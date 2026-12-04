@@ -1,0 +1,185 @@
+# Vela bounded task executor with cooperative cancellation tokens and deadlines.
+
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_INVALID_STATE, ERR_NOT_FOUND, ERR_QUEUE_FULL, VelaError
+
+MAX_QUEUED_TASKS: int = 512
+
+TASK_QUEUED: int = 0
+TASK_RUNNING: int = 1
+TASK_DONE: int = 2
+TASK_CANCELLED: int = 3
+TASK_TIMED_OUT: int = 4
+
+class CancellationToken:
+    cancelled: bool
+    reason: str
+
+    def __init__(self) -> None:
+        self.cancelled = False
+        self.reason = ""
+
+    def cancel(self, reason: str = "cancelled") -> None:
+        if not self.cancelled:
+            self.cancelled = True
+            self.reason = reason
+
+    def is_cancelled(self) -> bool:
+        return self.cancelled
+
+class TaskDeadline:
+    created_ms: int
+    timeout_ms: int
+
+    def __init__(self, created_ms: int, timeout_ms: int) -> None:
+        self.created_ms = created_ms
+        self.timeout_ms = timeout_ms
+
+    def expires_at_ms(self) -> int:
+        return self.created_ms + self.timeout_ms
+
+    def is_expired(self, now_ms: int) -> bool:
+        return now_ms >= self.created_ms + self.timeout_ms
+
+class TaskRecord:
+    task_id: int
+    window_id: str
+    nav_generation: int
+    command: str
+    token: CancellationToken
+    deadline: TaskDeadline
+    state: int
+
+    def __init__(self, task_id: int, window_id: str, nav_generation: int, command: str, created_ms: int, timeout_ms: int) -> None:
+        self.task_id = task_id
+        self.window_id = window_id
+        self.nav_generation = nav_generation
+        self.command = command
+        self.token = CancellationToken()
+        self.deadline = TaskDeadline(created_ms, timeout_ms)
+        self.state = TASK_QUEUED
+
+class BoundedTaskExecutor:
+    tasks: dict[int, TaskRecord]
+    max_queued: int
+    next_id: int
+    shutting_down: bool
+
+    def __init__(self, max_queued: int = 512) -> None:
+        if max_queued <= 0 or max_queued > MAX_QUEUED_TASKS:
+            raise VelaError(ERR_INVALID_CONFIG, "max_queued out of bounds (1..512)")
+        self.tasks = {}
+        self.max_queued = max_queued
+        self.next_id = 1
+        self.shutting_down = False
+
+    def queued_count(self) -> int:
+        c: int = 0
+        for tid in self.tasks:
+            if self.tasks[tid].state == TASK_QUEUED:
+                c = c + 1
+        return c
+
+    def active_count(self) -> int:
+        c: int = 0
+        for tid in self.tasks:
+            st: int = self.tasks[tid].state
+            if st == TASK_QUEUED or st == TASK_RUNNING:
+                c = c + 1
+        return c
+
+    def submit(self, window_id: str, nav_gen: int, command: str, now_ms: int, timeout_ms: int = 30000) -> TaskRecord:
+        if self.shutting_down:
+            raise VelaError(ERR_INVALID_STATE, "executor is shutting down")
+        if timeout_ms <= 0:
+            raise VelaError(ERR_INVALID_CONFIG, "task timeout_ms must be positive")
+        if self.queued_count() >= self.max_queued:
+            raise VelaError(ERR_QUEUE_FULL, "task queue reached limit " + str(self.max_queued))
+
+        tid: int = self.next_id
+        self.next_id = self.next_id + 1
+        rec: TaskRecord = TaskRecord(tid, window_id, nav_gen, command, now_ms, timeout_ms)
+        self.tasks[tid] = rec
+        return rec
+
+    def get(self, task_id: int) -> TaskRecord:
+        if not task_id in self.tasks:
+            raise VelaError(ERR_NOT_FOUND, "unknown task id: " + str(task_id))
+        return self.tasks[task_id]
+
+    def mark_running(self, task_id: int) -> None:
+        rec: TaskRecord = self.get(task_id)
+        if rec.state != TASK_QUEUED:
+            raise VelaError(ERR_INVALID_STATE, "cannot run task in current state")
+        if rec.token.is_cancelled():
+            rec.state = TASK_CANCELLED
+            return
+        rec.state = TASK_RUNNING
+
+    def complete_task(self, task_id: int) -> None:
+        rec: TaskRecord = self.get(task_id)
+        if rec.state == TASK_QUEUED or rec.state == TASK_RUNNING:
+            rec.state = TASK_DONE
+
+    def cancel_task(self, task_id: int, reason: str = "cancelled") -> bool:
+        if not task_id in self.tasks:
+            return False
+        rec: TaskRecord = self.tasks[task_id]
+        if rec.state == TASK_QUEUED or rec.state == TASK_RUNNING:
+            rec.token.cancel(reason)
+            rec.state = TASK_CANCELLED
+            return True
+        return False
+
+    def cancel_window_tasks(self, window_id: str, reason: str = "window closed") -> int:
+        count: int = 0
+        for tid in self.tasks:
+            rec: TaskRecord = self.tasks[tid]
+            if rec.window_id == window_id and (rec.state == TASK_QUEUED or rec.state == TASK_RUNNING):
+                rec.token.cancel(reason)
+                rec.state = TASK_CANCELLED
+                count = count + 1
+        return count
+
+    def cancel_stale_generations(self, window_id: str, current_nav_gen: int) -> int:
+        count: int = 0
+        for tid in self.tasks:
+            rec: TaskRecord = self.tasks[tid]
+            if rec.window_id == window_id and rec.nav_generation != current_nav_gen:
+                if rec.state == TASK_QUEUED or rec.state == TASK_RUNNING:
+                    rec.token.cancel("stale navigation generation")
+                    rec.state = TASK_CANCELLED
+                    count = count + 1
+        return count
+
+    def sweep_expired(self, now_ms: int) -> int:
+        count: int = 0
+        for tid in self.tasks:
+            rec: TaskRecord = self.tasks[tid]
+            if (rec.state == TASK_QUEUED or rec.state == TASK_RUNNING) and rec.deadline.is_expired(now_ms):
+                rec.token.cancel("deadline expired")
+                rec.state = TASK_TIMED_OUT
+                count = count + 1
+        return count
+
+    def prune_finished(self) -> int:
+        done_ids: list[int] = []
+        for tid in self.tasks:
+            st: int = self.tasks[tid].state
+            if st == TASK_DONE or st == TASK_CANCELLED or st == TASK_TIMED_OUT:
+                done_ids.append(tid)
+        i: int = 0
+        while i < len(done_ids):
+            del self.tasks[done_ids[i]]
+            i = i + 1
+        return len(done_ids)
+
+    def begin_shutdown(self) -> int:
+        self.shutting_down = True
+        cancelled: int = 0
+        for tid in self.tasks:
+            rec: TaskRecord = self.tasks[tid]
+            if rec.state == TASK_QUEUED or rec.state == TASK_RUNNING:
+                rec.token.cancel("app shutdown")
+                rec.state = TASK_CANCELLED
+                cancelled = cancelled + 1
+        return cancelled

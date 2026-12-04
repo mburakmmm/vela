@@ -1,0 +1,52 @@
+# Vela isolated WebView profile registry with strict trust-domain boundaries.
+
+import nox.strings
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_PERMISSION_DENIED, VelaError
+
+class WebViewProfile:
+    profile_id: str
+    trust_domain: str
+    persistent: bool
+    storage_scope: str
+
+    def __init__(self, profile_id: str, trust_domain: str = "local", persistent: bool = False, storage_scope: str = "memory") -> None:
+        if len(nox.strings.trim(profile_id)) == 0:
+            raise VelaError(ERR_INVALID_CONFIG, "profile_id must not be empty")
+        if len(nox.strings.trim(trust_domain)) == 0:
+            raise VelaError(ERR_INVALID_CONFIG, "trust_domain must not be empty")
+        self.profile_id = profile_id
+        self.trust_domain = trust_domain
+        self.persistent = persistent
+        self.storage_scope = storage_scope
+
+class ProfileRegistry:
+    profiles: dict[str, WebViewProfile]
+
+    def __init__(self) -> None:
+        self.profiles = {}
+        self.profiles["default"] = WebViewProfile("default", "local", False, "memory")
+
+    def register_profile(self, profile: WebViewProfile) -> None:
+        if profile.profile_id in self.profiles:
+            existing: WebViewProfile = self.profiles[profile.profile_id]
+            if existing.trust_domain != profile.trust_domain:
+                raise VelaError(ERR_PERMISSION_DENIED, "profile '" + profile.profile_id + "' cannot be shared across trust domains")
+        self.profiles[profile.profile_id] = profile
+
+    def has_profile(self, profile_id: str) -> bool:
+        return profile_id in self.profiles
+
+    def get_profile(self, profile_id: str) -> WebViewProfile:
+        if not profile_id in self.profiles:
+            raise VelaError(ERR_INVALID_CONFIG, "unknown webview profile: " + profile_id)
+        return self.profiles[profile_id]
+
+    def assert_compatible(self, profile_id: str, trust_domain: str) -> WebViewProfile:
+        if not profile_id in self.profiles:
+            created: WebViewProfile = WebViewProfile(profile_id, trust_domain, False, "isolated")
+            self.profiles[profile_id] = created
+            return created
+        prof: WebViewProfile = self.profiles[profile_id]
+        if prof.trust_domain != trust_domain:
+            raise VelaError(ERR_PERMISSION_DENIED, "cross-domain profile reuse denied: profile=" + profile_id + " bound=" + prof.trust_domain + " requested=" + trust_domain)
+        return prof

@@ -1,0 +1,155 @@
+# Vela Wire 1 chunked streaming with credit-based flow control and quotas.
+
+import nox.crypto
+import nox.json
+import nox.strings
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_NOT_FOUND, ERR_PAYLOAD_TOO_LARGE, ERR_STALE_GENERATION, ERR_STREAM_BACKPRESSURE, ERR_STREAM_CANCELLED, ERR_STREAM_CLOSED, ERR_STREAM_QUOTA, VelaError
+from vela.ipc.wire import WIRE_VERSION
+
+STREAM_MIN_CHUNK_BYTES: int = 1024
+STREAM_MAX_CHUNK_BYTES: int = 262144
+STREAM_DEFAULT_CREDITS: int = 8
+STREAM_MAX_CREDITS: int = 64
+STREAM_MAX_TOTAL_BYTES: int = 16777216
+
+class StreamHandle:
+    stream_id: str
+    window_id: str
+    webview_id: int
+    nav_generation: int
+    command: str
+    max_chunk_bytes: int
+    max_total_bytes: int
+    credits: int
+    bytes_sent: int
+    chunks_sent: int
+    closed: bool
+    cancelled: bool
+
+    def __init__(self, stream_id: str, window_id: str, webview_id: int, nav_generation: int, command: str, max_chunk_bytes: int, max_total_bytes: int, credits: int) -> None:
+        self.stream_id = stream_id
+        self.window_id = window_id
+        self.webview_id = webview_id
+        self.nav_generation = nav_generation
+        self.command = command
+        self.max_chunk_bytes = max_chunk_bytes
+        self.max_total_bytes = max_total_bytes
+        self.credits = credits
+        self.bytes_sent = 0
+        self.chunks_sent = 0
+        self.closed = False
+        self.cancelled = False
+
+    def is_active(self) -> bool:
+        return not self.closed and not self.cancelled
+
+class StreamManager:
+    streams: dict[str, StreamHandle]
+    next_seq: int
+
+    def __init__(self) -> None:
+        self.streams = {}
+        self.next_seq = 1
+
+    def open_stream(self, window_id: str, webview_id: int, nav_gen: int, command: str, initial_credits: int = 8, max_chunk_bytes: int = 65536, max_total_bytes: int = 16777216) -> StreamHandle:
+        if initial_credits <= 0 or initial_credits > STREAM_MAX_CREDITS:
+            raise VelaError(ERR_INVALID_CONFIG, "stream initial_credits out of bounds (1..64)")
+        if max_chunk_bytes < STREAM_MIN_CHUNK_BYTES or max_chunk_bytes > STREAM_MAX_CHUNK_BYTES:
+            raise VelaError(ERR_INVALID_CONFIG, "stream max_chunk_bytes out of bounds (1024..262144)")
+        if max_total_bytes <= 0 or max_total_bytes > STREAM_MAX_TOTAL_BYTES:
+            raise VelaError(ERR_INVALID_CONFIG, "stream max_total_bytes out of bounds (1..16777216)")
+
+        seq: int = self.next_seq
+        self.next_seq = self.next_seq + 1
+        seed: str = window_id + ":" + str(webview_id) + ":" + str(nav_gen) + ":" + command + ":" + str(seq)
+        digest: str = nox.crypto.sha256(seed)
+        sid: str = "strm-" + str(seq) + "-" + digest[0:12]
+        handle: StreamHandle = StreamHandle(sid, window_id, webview_id, nav_gen, command, max_chunk_bytes, max_total_bytes, initial_credits)
+        self.streams[sid] = handle
+        return handle
+
+    def get_stream(self, stream_id: str) -> StreamHandle:
+        if not stream_id in self.streams:
+            raise VelaError(ERR_NOT_FOUND, "unknown stream: " + stream_id)
+        return self.streams[stream_id]
+
+    def grant_credits(self, stream_id: str, delta: int) -> int:
+        if delta <= 0:
+            raise VelaError(ERR_INVALID_CONFIG, "credit delta must be positive")
+        h: StreamHandle = self.get_stream(stream_id)
+        if h.cancelled:
+            raise VelaError(ERR_STREAM_CANCELLED, "cannot grant credits to cancelled stream")
+        if h.closed:
+            raise VelaError(ERR_STREAM_CLOSED, "cannot grant credits to closed stream")
+        updated: int = h.credits + delta
+        if updated > STREAM_MAX_CREDITS:
+            updated = STREAM_MAX_CREDITS
+        h.credits = updated
+        return h.credits
+
+    def push_chunk(self, stream_id: str, expected_nav_gen: int, chunk_data: str) -> str:
+        h: StreamHandle = self.get_stream(stream_id)
+        if h.cancelled:
+            raise VelaError(ERR_STREAM_CANCELLED, "stream already cancelled")
+        if h.closed:
+            raise VelaError(ERR_STREAM_CLOSED, "stream already closed")
+        if h.nav_generation != expected_nav_gen:
+            raise VelaError(ERR_STALE_GENERATION, "stream nav_generation mismatch")
+
+        chunk_len: int = nox.strings.byte_len(chunk_data)
+        if chunk_len > h.max_chunk_bytes:
+            raise VelaError(ERR_PAYLOAD_TOO_LARGE, "stream chunk exceeds max_chunk_bytes")
+        if h.credits <= 0:
+            raise VelaError(ERR_STREAM_BACKPRESSURE, "stream has 0 credits")
+        if h.bytes_sent + chunk_len > h.max_total_bytes:
+            raise VelaError(ERR_STREAM_QUOTA, "stream total byte quota exceeded")
+
+        seq_idx: int = h.chunks_sent
+        h.credits = h.credits - 1
+        h.bytes_sent = h.bytes_sent + chunk_len
+        h.chunks_sent = h.chunks_sent + 1
+
+        return "{\"v\":" + str(WIRE_VERSION) + ",\"kind\":\"stream_chunk\",\"stream_id\":" + nox.json.dump_string(h.stream_id) + ",\"seq\":" + str(seq_idx) + ",\"data\":" + nox.json.dump_string(chunk_data) + ",\"eof\":false}"
+
+    def cancel_stream(self, stream_id: str) -> None:
+        if stream_id in self.streams:
+            h: StreamHandle = self.streams[stream_id]
+            h.cancelled = True
+            h.closed = True
+            h.credits = 0
+            del self.streams[stream_id]
+
+    def close_stream(self, stream_id: str) -> str:
+        h: StreamHandle = self.get_stream(stream_id)
+        total_chunks: int = h.chunks_sent
+        total_bytes: int = h.bytes_sent
+        h.closed = True
+        h.credits = 0
+        del self.streams[stream_id]
+        return "{\"v\":" + str(WIRE_VERSION) + ",\"kind\":\"stream_end\",\"stream_id\":" + nox.json.dump_string(stream_id) + ",\"chunks\":" + str(total_chunks) + ",\"bytes\":" + str(total_bytes) + ",\"eof\":true}"
+
+    def revoke_window(self, window_id: str) -> int:
+        to_remove: list[str] = []
+        for sid in self.streams:
+            if self.streams[sid].window_id == window_id:
+                to_remove.append(sid)
+        i: int = 0
+        while i < len(to_remove):
+            self.cancel_stream(to_remove[i])
+            i = i + 1
+        return len(to_remove)
+
+    def revoke_stale_generations(self, window_id: str, current_nav_gen: int) -> int:
+        to_remove: list[str] = []
+        for sid in self.streams:
+            h: StreamHandle = self.streams[sid]
+            if h.window_id == window_id and h.nav_generation != current_nav_gen:
+                to_remove.append(sid)
+        i: int = 0
+        while i < len(to_remove):
+            self.cancel_stream(to_remove[i])
+            i = i + 1
+        return len(to_remove)
+
+    def active_count(self) -> int:
+        return len(self.streams)

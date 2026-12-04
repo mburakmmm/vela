@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="color-scheme" content="light dark">
+  <title>Vela Multiwindow Editor</title>
+</head>
+<body>
+  <main>
+    <h1>Editor Window (Isolated Profile: editor-profile)</h1>
+    <button id="save-btn" type="button">Save Note</button>
+    <output id="out" aria-live="polite">Ready.</output>
+  </main>
+  <script src="/vela_bridge.js"></script>
+  <script src="/vela_client.gen.js"></script>
+  <script>
+    document.getElementById("save-btn").addEventListener("click", async () => {
+      const res = await window.velaClient.noteSave({ title: "P2", revision: 1, seq_id: "9007199254740993" });
+      document.getElementById("out").textContent = JSON.stringify(res);
+    });
+  </script>
+</body>
+</html>

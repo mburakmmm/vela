@@ -1,0 +1,208 @@
+# Vela single-source-of-truth IDL schema parser for typed command bindings.
+
+import nox.json
+import nox.strings
+from nox.json import JsonError, JsonValue
+from vela.core.errors import ERR_INVALID_CONFIG, VelaError
+
+def is_supported_field_type(t: str) -> bool:
+    return t == "str" or t == "int" or t == "float" or t == "bool" or t == "int64_str" or t == "bytes_b64" or t == "list[str]" or t == "list[int]"
+
+def _is_valid_ident(name: str) -> bool:
+    n: int = nox.strings.byte_len(name)
+    if n == 0 or n > 64:
+        return False
+    i: int = 0
+    while i < n:
+        b: int = nox.strings.byte_at(name, i)
+        is_alpha: bool = b >= 97 and b <= 122 or b >= 65 and b <= 90 or b == 95
+        is_digit: bool = b >= 48 and b <= 57
+        if i == 0 and not is_alpha:
+            return False
+        if not is_alpha and not is_digit:
+            return False
+        i = i + 1
+    return True
+
+def _is_valid_cmd_name(name: str) -> bool:
+    if len(name) == 0 or len(name) > 128:
+        return False
+    parts: list[str] = nox.strings.split(name, ".")
+    i: int = 0
+    while i < len(parts):
+        if not _is_valid_ident(parts[i]):
+            return False
+        i = i + 1
+    return True
+
+class FieldDef:
+    name: str
+    type_name: str
+    nullable: bool
+
+    def __init__(self, name: str, type_name: str, nullable: bool = False) -> None:
+        if not _is_valid_ident(name):
+            raise VelaError(ERR_INVALID_CONFIG, "invalid field identifier: " + name)
+        if not is_supported_field_type(type_name):
+            raise VelaError(ERR_INVALID_CONFIG, "unsupported IDL field type: " + type_name)
+        self.name = name
+        self.type_name = type_name
+        self.nullable = nullable
+
+class CommandDef:
+    name: str
+    cmd_class: str
+    args: list[FieldDef]
+    returns: list[FieldDef]
+    max_payload_bytes: int
+    timeout_ms: int
+
+    def __init__(self, name: str, cmd_class: str, args: list[FieldDef], returns: list[FieldDef], max_payload_bytes: int = 1048576, timeout_ms: int = 30000) -> None:
+        if not _is_valid_cmd_name(name):
+            raise VelaError(ERR_INVALID_CONFIG, "invalid command name: " + name)
+        if cmd_class != "read" and cmd_class != "mutate" and cmd_class != "stream" and cmd_class != "ui_only":
+            raise VelaError(ERR_INVALID_CONFIG, "invalid command class: " + cmd_class)
+        if max_payload_bytes <= 0 or max_payload_bytes > 1048576:
+            raise VelaError(ERR_INVALID_CONFIG, "max_payload_bytes out of bounds")
+        if timeout_ms <= 0:
+            raise VelaError(ERR_INVALID_CONFIG, "timeout_ms must be positive")
+        self.name = name
+        self.cmd_class = cmd_class
+        self.args = args
+        self.returns = returns
+        self.max_payload_bytes = max_payload_bytes
+        self.timeout_ms = timeout_ms
+
+class BindingsSchema:
+    schema_version: int
+    namespace: str
+    commands: list[CommandDef]
+
+    def __init__(self, schema_version: int, namespace: str, commands: list[CommandDef]) -> None:
+        if schema_version <= 0:
+            raise VelaError(ERR_INVALID_CONFIG, "schema_version must be positive")
+        if not _is_valid_ident(namespace):
+            raise VelaError(ERR_INVALID_CONFIG, "invalid namespace: " + namespace)
+        self.schema_version = schema_version
+        self.namespace = namespace
+        self.commands = commands
+
+def _is_known_root_key(k: str) -> bool:
+    return k == "schema_version" or k == "namespace" or k == "commands"
+
+def _is_known_cmd_key(k: str) -> bool:
+    return k == "name" or k == "class" or k == "args" or k == "returns" or k == "max_payload_bytes" or k == "timeout_ms"
+
+def _is_known_field_key(k: str) -> bool:
+    return k == "name" or k == "type" or k == "nullable"
+
+def _parse_fields(arr: JsonValue) -> list[FieldDef]:
+    if not nox.json.is_array(arr):
+        raise VelaError(ERR_INVALID_CONFIG, "args/returns must be a JSON array")
+    out: list[FieldDef] = []
+    seen: dict[str, bool] = {}
+    n: int = nox.json.array_len(arr)
+    i: int = 0
+    while i < n:
+        fv: JsonValue = nox.json.array_get(arr, i)
+        i = i + 1
+        if not nox.json.is_object(fv):
+            raise VelaError(ERR_INVALID_CONFIG, "field entry must be an object")
+        fn_len: int = nox.json.object_len(fv)
+        j: int = 0
+        while j < fn_len:
+            fk: str = nox.json.object_key(fv, j)
+            if not _is_known_field_key(fk):
+                raise VelaError(ERR_INVALID_CONFIG, "unknown field schema key: " + fk)
+            j = j + 1
+        fname: str = nox.json.read_str(nox.json.get(fv, "name"))
+        if fname in seen:
+            raise VelaError(ERR_INVALID_CONFIG, "duplicate field name: " + fname)
+        seen[fname] = True
+        ftype: str = nox.json.read_str(nox.json.get(fv, "type"))
+        nullable: bool = False
+        vn: JsonValue = nox.json.get_or_null(fv, "nullable")
+        if not nox.json.is_null(vn):
+            nullable = nox.json.read_bool(vn)
+        out.append(FieldDef(fname, ftype, nullable))
+    return out
+
+def parse_bindings_schema_json(raw: str) -> BindingsSchema:
+    if len(nox.strings.trim(raw)) == 0:
+        raise VelaError(ERR_INVALID_CONFIG, "empty bindings schema JSON")
+    root: JsonValue = nox.json.parse("null")
+    try:
+        root = nox.json.parse(raw)
+    except JsonError as e:
+        raise VelaError(ERR_INVALID_CONFIG, "invalid schema JSON: " + str(e))
+
+    if not nox.json.is_object(root):
+        raise VelaError(ERR_INVALID_CONFIG, "schema root must be an object")
+
+    n: int = nox.json.object_len(root)
+    i: int = 0
+    while i < n:
+        k: str = nox.json.object_key(root, i)
+        if not _is_known_root_key(k):
+            raise VelaError(ERR_INVALID_CONFIG, "unknown schema root key: " + k)
+        i = i + 1
+
+    try:
+        sv: int = nox.json.read_int(nox.json.get(root, "schema_version"))
+        ns: str = nox.json.read_str(nox.json.get(root, "namespace"))
+        cmds_v: JsonValue = nox.json.get(root, "commands")
+        if not nox.json.is_array(cmds_v):
+            raise VelaError(ERR_INVALID_CONFIG, "commands must be an array")
+
+        cmds: list[CommandDef] = []
+        seen_cmds: dict[str, bool] = {}
+        cn: int = nox.json.array_len(cmds_v)
+        ci: int = 0
+        while ci < cn:
+            cv: JsonValue = nox.json.array_get(cmds_v, ci)
+            ci = ci + 1
+            if not nox.json.is_object(cv):
+                raise VelaError(ERR_INVALID_CONFIG, "command entry must be an object")
+            clen: int = nox.json.object_len(cv)
+            ck_i: int = 0
+            while ck_i < clen:
+                ck: str = nox.json.object_key(cv, ck_i)
+                if not _is_known_cmd_key(ck):
+                    raise VelaError(ERR_INVALID_CONFIG, "unknown command key: " + ck)
+                ck_i = ck_i + 1
+
+            cname: str = nox.json.read_str(nox.json.get(cv, "name"))
+            if cname in seen_cmds:
+                raise VelaError(ERR_INVALID_CONFIG, "duplicate command in schema: " + cname)
+            seen_cmds[cname] = True
+
+            cclass: str = "read"
+            vc: JsonValue = nox.json.get_or_null(cv, "class")
+            if not nox.json.is_null(vc):
+                cclass = nox.json.read_str(vc)
+
+            args_list: list[FieldDef] = []
+            va: JsonValue = nox.json.get_or_null(cv, "args")
+            if not nox.json.is_null(va):
+                args_list = _parse_fields(va)
+
+            ret_list: list[FieldDef] = []
+            vr: JsonValue = nox.json.get_or_null(cv, "returns")
+            if not nox.json.is_null(vr):
+                ret_list = _parse_fields(vr)
+
+            max_bytes: int = 1048576
+            vmb: JsonValue = nox.json.get_or_null(cv, "max_payload_bytes")
+            if not nox.json.is_null(vmb):
+                max_bytes = nox.json.read_int(vmb)
+
+            timeout_ms: int = 30000
+            vto: JsonValue = nox.json.get_or_null(cv, "timeout_ms")
+            if not nox.json.is_null(vto):
+                timeout_ms = nox.json.read_int(vto)
+
+            cmds.append(CommandDef(cname, cclass, args_list, ret_list, max_bytes, timeout_ms))
+
+        return BindingsSchema(sv, ns, cmds)
+    except JsonError as e:
+        raise VelaError(ERR_INVALID_CONFIG, "schema field error: " + str(e))

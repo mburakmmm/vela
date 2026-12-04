@@ -105,12 +105,13 @@ Hedef: Platformdan bağımsız çekirdeği %100 `.nox` olarak kurmak, origin/fra
 
 ## P2 — Geliştirici Platformu ve Tipli IPC (0.2.x–0.3.x)
 
-- [ ] Wire 1 chunked/binary streaming, credit-based flow control ve backpressure (64–256 KiB).
-- [ ] Tek doğruluk kaynağından (IDL/schema) tipli Nox doğrulama stub'ları, JS/TS SDK (`vela.d.ts`) ve Nox WASM istemci üretimi (`vela bindings`).
-- [ ] Async görevler, zaman aşımı (deadline), iptal belirteci (cancellation token) ve bounded executor kuyruğu.
-- [ ] Çoklu pencere ve izole WebView profil/session desteği (`WKWebsiteDataStore`, isolated storage).
-- [ ] CLI genişlemesi: `vela new --template vanilla|nox|nyx|react|vue|svelte`, `vela init`, `vela dev` (izole dev modu), `vela build --release --target`.
-- [ ] Kabul kapısı: 1000-istek yük testi, malformed/flood/cancel/nav/crash dayanıklılık testleri, stale binding kontrolü, release ikilide dev yolu yokluğu, bare engine/Tauri başlangıç ölçüm kıyası.
+- [x] Wire 1 chunked streaming, credit-based flow control ve backpressure (`vela/ipc/stream.nox`, 1 KiB–256 KiB chunk, 16 MiB kota, navigasyon/kapanış iptali).
+- [x] Tek doğruluk kaynağından (IDL/schema: `vela/codegen/schema.nox`, `generator.nox`) tipli Nox doğrulama stub'ları (`vela_bindings_gen.nox`), TypeScript tanımları (`vela_client.gen.d.ts`) ve JS istemci (`vela_client.gen.js`) üretimi + drift kontrolü (`vela bindings --check`). (`Nox WASM` istemci üretimi P4'e bırakıldı.)
+- [x] Görev zaman aşımı (deadline), işbirlikçi iptal belirteci (`CancellationToken`) ve sınırlı yürütücü kuyruğu (`vela/tasks/executor.nox`, max 512 kuyruk).
+- [x] Çoklu pencere ve trust-domain tabanlı izole profil kaydı (`vela/window/profile.nox`, `examples/multiwindow/`). (Native `WKWebsiteDataStore` disk profil bağlaması `NOT VERIFIED` — P3/P4'te OS shim'e eklenecek.)
+- [x] CLI genişlemesi: `vela new --template vanilla|nox|nyx|react|vue|svelte`, `vela init`, `vela bindings`, `vela check --bindings`, `vela build [--release]`, `vela dev` (check + debug derleme; canlı dosya izleyici/hot-reload döngüsü henüz eklenmedi).
+- [x] Kabul kapısı (Nox çekirdek + macOS arm64): 1000-istek sürekli IPC yük testi, flood/malformed/cancel/nav/crash dayanıklılık testi (`tests/contract/p2_load_and_resilience_test.nox`), `vela new`/`init`/`bindings --check` duman testi ve 12/12 `noxc test` geçişi.
+- [ ] `NOT VERIFIED` Bare engine / Tauri başlangıç ve IPC benchmark kıyası (P5 benchmark paketi ile ölçümlenecek) ve canlı dosya izleyici (`watch`) modu.
 
 ---
 
