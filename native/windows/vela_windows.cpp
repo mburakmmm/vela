@@ -695,13 +695,28 @@ VELA_API uint64_t vela_window_create(uint64_t h, const char *title, int32_t w, i
     if (!(flags & VELA_WIN_HIDDEN)) ShowWindow(hwnd, SW_SHOW);
 
     auto *eh = new VelaEnvironmentCompletedHandler(slot);
-    HRESULT hr = pfn_create_env(NULL, NULL, NULL, eh);
+    wchar_t udf_buf[MAX_PATH] = {0};
+    PCWSTR udf_ptr = NULL;
+    if (flags & VELA_WIN_EPHEMERAL_PROFILE) {
+        DWORD tlen = GetTempPathW(MAX_PATH, udf_buf);
+        if (tlen > 0 && tlen + 48 < MAX_PATH) {
+            swprintf(udf_buf + tlen, MAX_PATH - tlen, L"vela_wv2_%lu_%llu", (unsigned long)GetCurrentProcessId(), (unsigned long long)wid);
+            udf_ptr = udf_buf;
+        }
+    }
+    HRESULT hr = pfn_create_env(NULL, udf_ptr, NULL, eh);
     eh->Release();
     if (FAILED(hr)) {
         EnterCriticalSection(&host->lock);
         destroy_slot_locked(host, slot);
         LeaveCriticalSection(&host->lock);
-        fail_err(VELA_ERR_PLATFORM, "CreateCoreWebView2EnvironmentWithOptions failed");
+        char emsg[128];
+        snprintf(emsg, sizeof(emsg), "CreateCoreWebView2EnvironmentWithOptions failed hr=0x%08lx", (unsigned long)hr);
+        if (hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)) {
+            fail_err(VELA_ERR_UNSUPPORTED, emsg);
+        } else {
+            fail_err(VELA_ERR_PLATFORM, emsg);
+        }
         return 0;
     }
     fail_err(VELA_OK, "");

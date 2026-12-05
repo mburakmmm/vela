@@ -350,3 +350,6 @@ jobs:
           noxc check tests/windows/webview2_live_probe.nox
           noxc build -o build\webview2_probe.exe tests/windows/webview2_live_probe.nox
           .\build\webview2_probe.exe
+          $ec = $LASTEXITCODE
+          Write-Host "webview2_probe exit code: $ec"
+          if ($ec -ne 0) { exit $ec }

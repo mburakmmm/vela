@@ -66,10 +66,13 @@ app.register_asset("/index.html", html)
 app.register_asset("/vela_bridge.js", nox.fs.read_to_string("bridge/vela_bridge.js"))
 app.register_asset("/app.js", app_js)
 
+print("webview2_live_probe: starting app")
 app.start()
 supported: bool = True
 try:
+    print("webview2_live_probe: creating hidden WebView2 window")
     rec: WindowRecord = app.create_window(win, WIN_FLAG_HIDDEN + WIN_FLAG_EPHEMERAL_PROFILE)
+    print("webview2_live_probe: handle=" + str(rec.native_handle))
     nox.test.assert_true(rec.native_handle > 0, "real Win32/WebView2 window handle")
 
     start_ms: int = nox.time.now_ms()
@@ -87,6 +90,7 @@ try:
     nox.test.assert_eq_int(echo_h.calls, 1, "app.echo called once")
     nox.test.assert_eq_str(echo_h.seen_origin, "vela://app", "platform-verified Windows origin")
 except VelaError as ve:
+    print("webview2_live_probe VelaError: [" + ve.code + "] " + ve.detail)
     if ve.code == ERR_UNSUPPORTED:
         supported = False
         print("webview2_live_probe: SKIPPED (WebView2 runtime unavailable: " + ve.detail + ")")
