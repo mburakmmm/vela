@@ -285,7 +285,7 @@ jobs:
         run: |
           noxc check vela/platform/linux/adapter.nox
           noxc check tests/linux/xvfb_webview_probe.nox
-          xvfb-run -a -s "-screen 0 1280x800x24" noxc run tests/linux/xvfb_webview_probe.nox
+          stdbuf -oL -eL xvfb-run -a -s "-screen 0 1280x800x24" noxc test tests/linux/xvfb_webview_probe.nox
 
   windows-native-abi:
     name: Windows Leaf Shim (Win32 + WebView2) & C ABI
