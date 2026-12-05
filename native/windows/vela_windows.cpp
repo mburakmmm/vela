@@ -429,6 +429,14 @@ public:
             CoTaskMemFree(uri_w);
             if (uri.rfind("vela://", 0) != 0 && uri.rfind("https://vela.app/", 0) != 0) {
                 args->put_Cancel(TRUE);
+            } else if (slot_ && slot_->active && slot_->host) {
+                EnterCriticalSection(&slot_->host->lock);
+                uint64_t ng = ++slot_->nav_gen;
+                uint64_t wid = slot_->window_id;
+                LeaveCriticalSection(&slot_->host->lock);
+                char orig[256] = "";
+                extract_origin(uri, orig, sizeof(orig));
+                push_ev(slot_->host, VELA_EVENT_NAV_COMMITTED, wid, 0, ng, 1, orig, "");
             }
         } else {
             args->put_Cancel(TRUE);
@@ -449,19 +457,7 @@ public:
     }
     ULONG STDMETHODCALLTYPE AddRef() override { return ++ref_; }
     ULONG STDMETHODCALLTYPE Release() override { ULONG r = --ref_; if (r == 0) delete this; return r; }
-    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2 *sender, ICoreWebView2NavigationCompletedEventArgs *) override {
-        if (!slot_ || !slot_->active || !slot_->host) return S_OK;
-        EnterCriticalSection(&slot_->host->lock);
-        uint64_t ng = ++slot_->nav_gen;
-        uint64_t wid = slot_->window_id;
-        LeaveCriticalSection(&slot_->host->lock);
-        char orig[256] = "";
-        LPWSTR src_w = NULL;
-        if (sender && SUCCEEDED(sender->get_Source(&src_w)) && src_w) {
-            extract_origin(wide_to_utf8(src_w), orig, sizeof(orig));
-            CoTaskMemFree(src_w);
-        }
-        push_ev(slot_->host, VELA_EVENT_NAV_COMMITTED, wid, 0, ng, 1, orig, "");
+    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2 *, ICoreWebView2NavigationCompletedEventArgs *) override {
         return S_OK;
     }
 };
