@@ -73,7 +73,13 @@ enum VelaEventKind {
     VELA_EVENT_WINDOW_CLOSE_REQUESTED = 4,
     VELA_EVENT_RENDERER_CRASHED = 5,
     VELA_EVENT_FILE_DROP = 6,
-    VELA_EVENT_MENU_CLICK = 7
+    VELA_EVENT_MENU_CLICK = 7,
+    VELA_EVENT_WINDOW_RESIZED = 8,
+    VELA_EVENT_WINDOW_MOVED = 9,
+    VELA_EVENT_WINDOW_FOCUSED = 10,
+    VELA_EVENT_WINDOW_BLURRED = 11,
+    VELA_EVENT_TRAY_CLICK = 12,
+    VELA_EVENT_SHORTCUT = 13
 };
 
 /* Window state operations for vela_window_set_state(). */
@@ -182,6 +188,19 @@ VELA_API const char *vela_pty_read(uint64_t host_handle, uint64_t pty_id, int32_
 VELA_API int32_t vela_pty_resize(uint64_t host_handle, uint64_t pty_id, int32_t cols, int32_t rows);
 VELA_API int32_t vela_pty_is_alive(uint64_t host_handle, uint64_t pty_id);
 VELA_API int32_t vela_pty_close(uint64_t host_handle, uint64_t pty_id);
+
+/* v0.19.0 Tauri-parity hooks: drag window, devtools, popup menu, single-instance, notifications, keychain, shortcuts. */
+VELA_API int32_t vela_window_start_drag(uint64_t host_handle, uint64_t window_id);
+VELA_API int32_t vela_webview_open_devtools(uint64_t host_handle, uint64_t window_id);
+VELA_API int32_t vela_menu_popup(uint64_t host_handle, uint64_t window_id, const char *items_spec);
+VELA_API int32_t vela_single_instance_try_lock(uint64_t host_handle, const char *lock_id);
+VELA_API int32_t vela_single_instance_unlock(uint64_t host_handle);
+VELA_API int32_t vela_notification_send(uint64_t host_handle, const char *title, const char *body, int32_t silent);
+VELA_API int32_t vela_keychain_set(uint64_t host_handle, const char *service, const char *account, const char *secret);
+VELA_API int32_t vela_keychain_has(uint64_t host_handle, const char *service, const char *account);
+VELA_API int32_t vela_keychain_delete(uint64_t host_handle, const char *service, const char *account);
+VELA_API int32_t vela_shortcut_register(uint64_t host_handle, uint32_t shortcut_id, uint32_t modifiers, uint32_t key_code);
+VELA_API int32_t vela_shortcut_unregister(uint64_t host_handle, uint32_t shortcut_id);
 
 #ifdef __cplusplus
 }

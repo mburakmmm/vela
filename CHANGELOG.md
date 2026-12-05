@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.19.0 (2026-12-05 — Tauri-Parity Desktop Services, Window Events, SDK & Live Watch)
+
+- **Native Window Events, Drag Region, DevTools & Context Menu / Tray Click**:
+  - Extended `native/include/vela_platform.h` (`VELA_EVENT_WINDOW_{RESIZED,MOVED,FOCUSED,BLURRED}`, `VELA_EVENT_TRAY_CLICK`, `VELA_EVENT_SHORTCUT`) and wired all 6 events through `vela/core/app.nox` (`EventBus`) across macOS, Windows, and Linux.
+  - Added `vela_window_start_drag` (`performWindowDragWithEvent:`, `WM_NCLBUTTONDOWN`/`HTCAPTION`, `gtk_window_begin_move_drag`), `vela_webview_open_devtools`, and `vela_menu_popup` + tray click events across all 3 OS shims and `adapter.nox`.
+- **Windows & Linux Native Feature Parity**:
+  - Windows (`native/windows/vela_windows.cpp`): implemented DWM Mica/Acrylic system backdrop (`DwmSetWindowAttribute`), WebView2 `ClearBrowsingDataAll`, `PrintToPdf`, and `CapturePreview` PNG snapshot.
+  - Linux (`native/linux/vela_linux.c`): implemented GTK file drag-drop (`gtk_drag_dest_set` + `text/uri-list`) and WebKitGTK `webkit_print_operation_print` PDF export.
+- **Real OS Services (`single-instance`, `keychain`, `notification`, `shortcut`, `autostart`, `shell`)**:
+  - Implemented OS `flock` / Windows `CreateMutexW` single-instance lock, macOS `Security.framework` Keychain / Windows `CredWriteW` Credential Manager, tray/notify-send notifications, Windows `RegisterHotKey` / macOS local key monitor shortcuts, `OsAutostartBackend` (`LaunchAgents` / XDG autostart / `HKCU\...\Run` in `vela/services/autostart_power.nox`), and metacharacter-hardened `open_external_url_live` (`vela/services/shell.nox`).
+- **Typed Frontend SDK & Workspace `vela dev --watch`**:
+  - Added `[data-vela-drag-region]` support to `bridge/vela_bridge.js` and created `bridge/vela_sdk.js` + `bridge/vela_sdk.d.ts` (`windowApi`, `fsApi`, `dialogApi`, `clipboardApi`, `shellApi`, `notificationApi`, `storeApi`, `eventsApi`, `ptyApi`).
+  - Upgraded `vela dev --watch` (`vela/cli/main.nox`) to workspace-wide `ScopedFsWatcher` monitoring with `--dir` and `--dev-url`.
+- **Verification**:
+  - Added `tests/unit/v019_tauri_parity_test.nox` and `tests/contract/macos_live_v019_parity_test.nox`.
+
 ## 0.18.0 (2026-12-05 — Real SQLite/HTTP/WebSocket Backends, Embedded PTY, Bounds & Windows MSI)
 
 - **Real Nox Stdlib Plugin Backends (`nox.sqlite`, `nox.http`, `nox.websocket`)**:

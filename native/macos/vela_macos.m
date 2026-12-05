@@ -8,6 +8,7 @@
  * - Queues events in a bounded mutex-guarded ring buffer drained on the main thread.
  */
 #import <Cocoa/Cocoa.h>
+#import <Security/Security.h>
 #import <WebKit/WebKit.h>
 #include "vela_platform.h"
 #include <errno.h>
@@ -17,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -69,6 +71,13 @@ typedef struct {
 } VelaPtySlot;
 
 typedef struct {
+    uint32_t shortcut_id;
+    uint32_t modifiers;
+    uint32_t key_code;
+    int32_t active;
+} VelaShortcutSlot;
+
+typedef struct {
     uint64_t magic, handle_id, next_window_id, next_request_id, next_pty_id;
     int32_t closed, has_current, wake_posted;
     pthread_mutex_t lock;
@@ -80,6 +89,10 @@ typedef struct {
     VelaQueuedEvent current_event;
     char *service_str;
     void *status_item;
+    void *action_target;
+    void *shortcut_monitor;
+    VelaShortcutSlot shortcuts[32];
+    int lock_fd;
 } VelaHostState;
 
 static VelaHostState *g_host = NULL;
@@ -175,6 +188,25 @@ static NSString *fmt_origin(WKSecurityOrigin *o) {
                   : [NSString stringWithFormat:@"%@://%@", o.protocol, o.host ?: @""];
 }
 
+@interface VelaHostActionTarget : NSObject
+@property (nonatomic, assign) VelaHostState *host;
+@end
+
+@implementation VelaHostActionTarget
+- (void)onTrayClick:(id)sender {
+    (void)sender;
+    if (self.host && !self.host->closed) {
+        push_ev(self.host, VELA_EVENT_TRAY_CLICK, 0, 0, 0, 1, "", "{\"button\":\"left\"}");
+    }
+}
+- (void)onMenuItemClick:(id)sender {
+    NSMenuItem *mi = (NSMenuItem *)sender;
+    if (self.host && !self.host->closed && [mi.representedObject isKindOfClass:[NSString class]]) {
+        push_ev(self.host, VELA_EVENT_MENU_CLICK, 0, 0, 0, 1, "", ((NSString *)mi.representedObject).UTF8String);
+    }
+}
+@end
+
 @interface VelaBridge : NSObject <NSWindowDelegate, WKNavigationDelegate, WKURLSchemeHandler, WKScriptMessageHandlerWithReply>
 @property (nonatomic, assign) VelaHostState *host;
 @property (nonatomic, assign) uint64_t wid;
@@ -192,6 +224,30 @@ static NSString *fmt_origin(WKSecurityOrigin *o) {
     (void)sender;
     if (self.host && !self.host->closed) push_ev(self.host, VELA_EVENT_WINDOW_CLOSE_REQUESTED, self.wid, 0, [self currentGen], 1, "", "");
     return NO;
+}
+- (void)windowDidResize:(NSNotification *)note {
+    NSWindow *w = (NSWindow *)note.object;
+    if (!self.host || self.host->closed || !w) return;
+    NSRect f = w.frame;
+    char buf[64];
+    snprintf(buf, sizeof(buf), "{\"width\":%d,\"height\":%d}", (int)f.size.width, (int)f.size.height);
+    push_ev(self.host, VELA_EVENT_WINDOW_RESIZED, self.wid, 0, [self currentGen], 1, "", buf);
+}
+- (void)windowDidMove:(NSNotification *)note {
+    NSWindow *w = (NSWindow *)note.object;
+    if (!self.host || self.host->closed || !w) return;
+    NSRect f = w.frame;
+    char buf[64];
+    snprintf(buf, sizeof(buf), "{\"x\":%d,\"y\":%d}", (int)f.origin.x, (int)f.origin.y);
+    push_ev(self.host, VELA_EVENT_WINDOW_MOVED, self.wid, 0, [self currentGen], 1, "", buf);
+}
+- (void)windowDidBecomeKey:(NSNotification *)note {
+    (void)note;
+    if (self.host && !self.host->closed) push_ev(self.host, VELA_EVENT_WINDOW_FOCUSED, self.wid, 0, [self currentGen], 1, "", "{}");
+}
+- (void)windowDidResignKey:(NSNotification *)note {
+    (void)note;
+    if (self.host && !self.host->closed) push_ev(self.host, VELA_EVENT_WINDOW_BLURRED, self.wid, 0, [self currentGen], 1, "", "{}");
 }
 - (void)webView:(WKWebView *)wv decidePolicyForNavigationAction:(WKNavigationAction *)act decisionHandler:(void (^)(WKNavigationActionPolicy))cb {
     (void)wv;
@@ -310,7 +366,7 @@ uint64_t vela_platform_create(uint32_t abi) {
     if (g_host && !g_host->closed) { pthread_mutex_unlock(&g_host_lock); fail_err(VELA_ERR_PLATFORM, "host active"); return 0; }
     VelaHostState *h = (VelaHostState *)calloc(1, sizeof(VelaHostState));
     if (!h) { pthread_mutex_unlock(&g_host_lock); fail_err(VELA_ERR_PLATFORM, "oom"); return 0; }
-    h->magic = VELA_HOST_MAGIC; h->handle_id = g_next_host_id++; h->next_window_id = 1; h->next_request_id = 1; h->next_pty_id = 1;
+    h->magic = VELA_HOST_MAGIC; h->handle_id = g_next_host_id++; h->next_window_id = 1; h->next_request_id = 1; h->next_pty_id = 1; h->lock_fd = -1;
     pthread_mutex_init(&h->lock, NULL);
     free(g_host); g_host = h;
     uint64_t id = h->handle_id;
@@ -348,7 +404,24 @@ int32_t vela_platform_destroy(uint64_t h) {
     host->service_str = NULL;
     void *si = host->status_item;
     host->status_item = NULL;
+    void *at = host->action_target;
+    host->action_target = NULL;
+    void *sm = host->shortcut_monitor;
+    host->shortcut_monitor = NULL;
+    int lfd = host->lock_fd;
+    host->lock_fd = -1;
     pthread_mutex_unlock(&host->lock);
+    if (lfd >= 0) {
+        flock(lfd, LOCK_UN);
+        close(lfd);
+    }
+    if (sm) {
+        @autoreleasepool {
+            id mon = CFBridgingRelease(sm);
+            [NSEvent removeMonitor:mon];
+        }
+    }
+    if (at) CFBridgingRelease(at);
     if (si) {
         @autoreleasepool {
             if ([NSThread isMainThread]) {
@@ -1097,6 +1170,13 @@ int32_t vela_tray_set(uint64_t h, int32_t visible, const char *tooltip) {
         if (item.button) {
             item.button.title = @"Vela";
             item.button.toolTip = [NSString stringWithUTF8String:(tooltip ? tooltip : "")];
+            if (!host->action_target) {
+                VelaHostActionTarget *tgt = [[VelaHostActionTarget alloc] init];
+                tgt.host = host;
+                host->action_target = (void *)CFBridgingRetain(tgt);
+            }
+            item.button.target = (__bridge id)host->action_target;
+            item.button.action = @selector(onTrayClick:);
         }
     }
     return fail_err(VELA_OK, "");
@@ -1294,5 +1374,255 @@ int32_t vela_pty_close(uint64_t h, uint64_t pty_id) {
         kill(pid, SIGHUP);
         waitpid(pid, NULL, WNOHANG);
     }
+    return fail_err(VELA_OK, "");
+}
+
+int32_t vela_window_start_drag(uint64_t h, uint64_t wid) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (![NSThread isMainThread]) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    @autoreleasepool {
+        pthread_mutex_lock(&host->lock);
+        VelaWinSlot *s = find_win_locked(host, wid);
+        NSWindow *win = (s && s->ns_window) ? (__bridge NSWindow *)s->ns_window : nil;
+        pthread_mutex_unlock(&host->lock);
+        if (!win) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid window");
+        NSEvent *ev = [NSApp currentEvent];
+        if (ev) [win performWindowDragWithEvent:ev];
+    }
+    return fail_err(VELA_OK, "");
+}
+
+int32_t vela_webview_open_devtools(uint64_t h, uint64_t wid) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (![NSThread isMainThread]) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    @autoreleasepool {
+        pthread_mutex_lock(&host->lock);
+        VelaWinSlot *s = find_win_locked(host, wid);
+        WKWebView *wv = (s && s->wk_webview) ? (__bridge WKWebView *)s->wk_webview : nil;
+        pthread_mutex_unlock(&host->lock);
+        if (!wv) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid window");
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunguarded-availability-new"
+        if ([wv respondsToSelector:@selector(setInspectable:)]) {
+            [wv setInspectable:YES];
+        }
+#pragma clang diagnostic pop
+    }
+    return fail_err(VELA_OK, "");
+}
+
+int32_t vela_menu_popup(uint64_t h, uint64_t wid, const char *items_spec) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (![NSThread isMainThread]) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    if (!items_spec) return fail_err(VELA_ERR_INVALID_ARG, "items_spec NULL");
+    @autoreleasepool {
+        pthread_mutex_lock(&host->lock);
+        VelaWinSlot *s = find_win_locked(host, wid);
+        WKWebView *wv = (s && s->wk_webview) ? (__bridge WKWebView *)s->wk_webview : nil;
+        pthread_mutex_unlock(&host->lock);
+        if (!wv) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid window");
+        if (!host->action_target) {
+            VelaHostActionTarget *tgt = [[VelaHostActionTarget alloc] init];
+            tgt.host = host;
+            host->action_target = (void *)CFBridgingRetain(tgt);
+        }
+        NSMenu *menu = [[NSMenu alloc] initWithTitle:@"ContextMenu"];
+        menu.autoenablesItems = NO;
+        NSString *spec = [NSString stringWithUTF8String:items_spec];
+        for (NSString *raw in [spec componentsSeparatedByString:@"\n"]) {
+            if (raw.length == 0) continue;
+            NSArray<NSString *> *cols = [raw componentsSeparatedByString:@"\t"];
+            NSString *itemId = cols.count > 0 ? cols[0] : @"";
+            NSString *label = cols.count > 1 ? cols[1] : @"";
+            BOOL enabled = (cols.count > 3) ? ([cols[3] isEqualToString:@"1"]) : YES;
+            if ([itemId isEqualToString:@"---"] || label.length == 0) {
+                [menu addItem:[NSMenuItem separatorItem]];
+                continue;
+            }
+            NSMenuItem *mi = [[NSMenuItem alloc] initWithTitle:label action:@selector(onMenuItemClick:) keyEquivalent:@""];
+            mi.target = (__bridge id)host->action_target;
+            mi.representedObject = itemId;
+            [mi setEnabled:enabled];
+            [menu addItem:mi];
+        }
+        NSPoint loc = [wv.window mouseLocationOutsideOfEventStream];
+        [menu popUpMenuPositioningItem:nil atLocation:loc inView:wv];
+    }
+    return fail_err(VELA_OK, "");
+}
+
+int32_t vela_single_instance_try_lock(uint64_t h, const char *lock_id) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return -fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!lock_id || !lock_id[0]) return -fail_err(VELA_ERR_INVALID_ARG, "lock_id required");
+    char safe[96];
+    size_t si = 0;
+    for (size_t i = 0; lock_id[i] && si + 1 < sizeof(safe); i++) {
+        char c = lock_id[i];
+        int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
+        safe[si++] = ok ? c : '_';
+    }
+    safe[si] = '\0';
+    char path[160];
+    snprintf(path, sizeof(path), "/tmp/vela_lock_%s.lock", safe);
+    int fd = open(path, O_CREAT | O_RDWR, 0600);
+    if (fd < 0) return -fail_err(VELA_ERR_PLATFORM, "open lock file failed");
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        close(fd);
+        fail_err(VELA_OK, "");
+        return 0;
+    }
+    pthread_mutex_lock(&host->lock);
+    if (host->lock_fd >= 0) {
+        flock(host->lock_fd, LOCK_UN);
+        close(host->lock_fd);
+    }
+    host->lock_fd = fd;
+    pthread_mutex_unlock(&host->lock);
+    fail_err(VELA_OK, "");
+    return 1;
+}
+
+int32_t vela_single_instance_unlock(uint64_t h) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    pthread_mutex_lock(&host->lock);
+    int fd = host->lock_fd;
+    host->lock_fd = -1;
+    pthread_mutex_unlock(&host->lock);
+    if (fd >= 0) {
+        flock(fd, LOCK_UN);
+        close(fd);
+    }
+    return fail_err(VELA_OK, "");
+}
+
+int32_t vela_notification_send(uint64_t h, const char *title, const char *body, int32_t silent) {
+    (void)silent;
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!title || !title[0]) return fail_err(VELA_ERR_INVALID_ARG, "title required");
+    @autoreleasepool {
+        if (![[NSBundle mainBundle] bundleIdentifier]) {
+            return fail_err(VELA_ERR_UNSUPPORTED, "macOS native notifications require a bundled .app bundleIdentifier");
+        }
+        (void)body;
+    }
+    return fail_err(VELA_ERR_UNSUPPORTED, "UNUserNotificationCenter delegate not attached to bare leaf process");
+}
+
+int32_t vela_keychain_set(uint64_t h, const char *service, const char *account, const char *secret) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!service || !service[0] || !account || !account[0] || !secret) return fail_err(VELA_ERR_INVALID_ARG, "service/account/secret required");
+    @autoreleasepool {
+        NSString *svc = [NSString stringWithUTF8String:service];
+        NSString *acc = [NSString stringWithUTF8String:account];
+        NSData *val = [[NSString stringWithUTF8String:secret] dataUsingEncoding:NSUTF8StringEncoding];
+        NSDictionary *q = @{ (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+                            (__bridge id)kSecAttrService: svc,
+                            (__bridge id)kSecAttrAccount: acc };
+        SecItemDelete((__bridge CFDictionaryRef)q);
+        NSDictionary *add = @{ (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+                              (__bridge id)kSecAttrService: svc,
+                              (__bridge id)kSecAttrAccount: acc,
+                              (__bridge id)kSecValueData: val };
+        OSStatus st = SecItemAdd((__bridge CFDictionaryRef)add, NULL);
+        if (st != errSecSuccess) return fail_err(VELA_ERR_PLATFORM, "SecItemAdd failed");
+    }
+    return fail_err(VELA_OK, "");
+}
+
+int32_t vela_keychain_has(uint64_t h, const char *service, const char *account) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return -fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!service || !service[0] || !account || !account[0]) return -fail_err(VELA_ERR_INVALID_ARG, "service/account required");
+    @autoreleasepool {
+        NSDictionary *q = @{ (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+                            (__bridge id)kSecAttrService: [NSString stringWithUTF8String:service],
+                            (__bridge id)kSecAttrAccount: [NSString stringWithUTF8String:account],
+                            (__bridge id)kSecReturnAttributes: @YES };
+        OSStatus st = SecItemCopyMatching((__bridge CFDictionaryRef)q, NULL);
+        if (st == errSecSuccess) { fail_err(VELA_OK, ""); return 1; }
+        if (st == errSecItemNotFound) { fail_err(VELA_OK, ""); return 0; }
+        return -fail_err(VELA_ERR_PLATFORM, "SecItemCopyMatching failed");
+    }
+}
+
+int32_t vela_keychain_delete(uint64_t h, const char *service, const char *account) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!service || !service[0] || !account || !account[0]) return fail_err(VELA_ERR_INVALID_ARG, "service/account required");
+    @autoreleasepool {
+        NSDictionary *q = @{ (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+                            (__bridge id)kSecAttrService: [NSString stringWithUTF8String:service],
+                            (__bridge id)kSecAttrAccount: [NSString stringWithUTF8String:account] };
+        OSStatus st = SecItemDelete((__bridge CFDictionaryRef)q);
+        if (st != errSecSuccess && st != errSecItemNotFound) return fail_err(VELA_ERR_PLATFORM, "SecItemDelete failed");
+    }
+    return fail_err(VELA_OK, "");
+}
+
+int32_t vela_shortcut_register(uint64_t h, uint32_t shortcut_id, uint32_t modifiers, uint32_t key_code) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (![NSThread isMainThread]) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    pthread_mutex_lock(&host->lock);
+    int slot_idx = -1;
+    for (int i = 0; i < 32; i++) {
+        if (!host->shortcuts[i].active) { slot_idx = i; break; }
+    }
+    if (slot_idx >= 0) {
+        host->shortcuts[slot_idx].shortcut_id = shortcut_id;
+        host->shortcuts[slot_idx].modifiers = modifiers;
+        host->shortcuts[slot_idx].key_code = key_code;
+        host->shortcuts[slot_idx].active = 1;
+    }
+    int need_mon = (slot_idx >= 0 && host->shortcut_monitor == NULL);
+    pthread_mutex_unlock(&host->lock);
+    if (slot_idx < 0) return fail_err(VELA_ERR_QUEUE_FULL, "shortcut slots full");
+    if (need_mon) {
+        @autoreleasepool {
+            id mon = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *ev) {
+                uint32_t ev_mods = (uint32_t)(ev.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagShift));
+                uint32_t matched_id = 0;
+                pthread_mutex_lock(&host->lock);
+                for (int i = 0; i < 32; i++) {
+                    if (host->shortcuts[i].active && host->shortcuts[i].key_code == (uint32_t)ev.keyCode &&
+                        (host->shortcuts[i].modifiers == 0 || (ev_mods & host->shortcuts[i].modifiers) == host->shortcuts[i].modifiers)) {
+                        matched_id = host->shortcuts[i].shortcut_id;
+                        break;
+                    }
+                }
+                pthread_mutex_unlock(&host->lock);
+                if (matched_id != 0 && !host->closed) {
+                    char buf[48];
+                    snprintf(buf, sizeof(buf), "{\"shortcut_id\":%u}", matched_id);
+                    push_ev(host, VELA_EVENT_SHORTCUT, 0, 0, 0, 1, "", buf);
+                    return nil;
+                }
+                return ev;
+            }];
+            pthread_mutex_lock(&host->lock);
+            host->shortcut_monitor = (void *)CFBridgingRetain(mon);
+            pthread_mutex_unlock(&host->lock);
+        }
+    }
+    return fail_err(VELA_OK, "");
+}
+
+int32_t vela_shortcut_unregister(uint64_t h, uint32_t shortcut_id) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    pthread_mutex_lock(&host->lock);
+    for (int i = 0; i < 32; i++) {
+        if (host->shortcuts[i].active && host->shortcuts[i].shortcut_id == shortcut_id) {
+            host->shortcuts[i].active = 0;
+        }
+    }
+    pthread_mutex_unlock(&host->lock);
     return fail_err(VELA_OK, "");
 }

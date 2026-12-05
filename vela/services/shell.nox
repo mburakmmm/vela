@@ -1,15 +1,31 @@
 # Vela safe external URL validator and allowlisted process launcher (no shell concatenation).
 
+import nox.fs
+import nox.os
+import nox.process
 import nox.strings
-from vela.core.errors import ERR_INVALID_CONFIG, ERR_PERMISSION_DENIED, ERR_UNKNOWN_COMMAND, VelaError
+from nox.process import Command, Output, ProcessError
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_PERMISSION_DENIED, ERR_PLATFORM, ERR_UNKNOWN_COMMAND, VelaError
 from vela.security.policy import PolicyEngine, Provenance
+
+def detect_host_os() -> str:
+    if nox.fs.is_dir("/System/Library"):
+        return "macos"
+    try:
+        os_env: str = nox.os.getenv("OS")
+        if len(os_env) > 0 and nox.strings.contains(nox.strings.lower(os_env), "windows"):
+            return "windows"
+    except nox.os.OsError:
+        pass
+    return "linux"
 
 def _has_ctrl_or_space(s: str) -> bool:
     n: int = nox.strings.byte_len(s)
     i: int = 0
     while i < n:
         b: int = nox.strings.byte_at(s, i)
-        if b <= 32 or b == 127:
+        # Reject <=32, DEL(127), and shell/command-line metacharacters: " ' % & ; < > ^ ` |
+        if b <= 32 or b == 127 or b == 34 or b == 39 or b == 37 or b == 38 or b == 59 or b == 60 or b == 62 or b == 94 or b == 96 or b == 124:
             return True
         i = i + 1
     return False
@@ -81,6 +97,36 @@ class ShellService:
     def open_external_url(self, raw_url: str, prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> str:
         policy.authorize("shell.open_url", prov, expected_origin, expected_nav_gen)
         return validate_external_url(raw_url)
+
+    def open_external_url_live(self, raw_url: str, prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> str:
+        validated: str = self.open_external_url(raw_url, prov, policy, expected_origin, expected_nav_gen)
+        osn: str = detect_host_os()
+        try:
+            if osn == "macos":
+                cmd: Command = Command("/usr/bin/open")
+                cmd.arg(validated)
+                out: Output = cmd.run()
+                if not out.success():
+                    raise VelaError(ERR_PLATFORM, "open URL failed: " + out.stderr)
+                return validated
+            if osn == "linux":
+                cmd_l: Command = Command("/usr/bin/xdg-open")
+                cmd_l.arg(validated)
+                out_l: Output = cmd_l.run()
+                if not out_l.success():
+                    raise VelaError(ERR_PLATFORM, "xdg-open failed: " + out_l.stderr)
+                return validated
+            if osn == "windows":
+                cmd_w: Command = Command("rundll32.exe")
+                cmd_w.arg("url.dll,FileProtocolHandler")
+                cmd_w.arg(validated)
+                out_w: Output = cmd_w.run()
+                if not out_w.success():
+                    raise VelaError(ERR_PLATFORM, "rundll32 open URL failed: " + out_w.stderr)
+                return validated
+        except ProcessError as pe:
+            raise VelaError(ERR_PLATFORM, "external URL launch failed: " + str(pe))
+        raise VelaError(ERR_PLATFORM, "unsupported OS for external URL launch: " + osn)
 
     def validate_and_prepare_exec(self, name: str, args: list[str], prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> AllowlistedProcessSpec:
         policy.authorize("shell.exec:" + name, prov, expected_origin, expected_nav_gen)

@@ -226,6 +226,16 @@
     configurable: false
   });
 
+  if (typeof document !== "undefined") {
+    document.addEventListener("mousedown", (ev) => {
+      if (!ev || ev.button !== 0 || !ev.target || typeof ev.target.closest !== "function") return;
+      if (ev.target.closest("button, input, textarea, select, option, a, [contenteditable]")) return;
+      if (ev.target.closest("[data-vela-drag-region]")) {
+        invoke("vela.window.start_drag", {}).catch(() => {});
+      }
+    });
+  }
+
   Object.defineProperty(window, "vela", {
     value: Object.freeze({ invoke, subscribe }),
     writable: false,

@@ -23,8 +23,10 @@ from vela.packager.sbom import write_sbom_bundle
 from vela.packager.windows import DEFAULT_WINDOWS_ICON_PATH, find_wix_tool, package_windows_msi, render_nsis_script, render_windows_manifest, render_wix_msi_manifest, render_wix_v3_msi_manifest
 from vela.plugin.registry import OfficialPluginEntry, add_plugin_to_project, list_project_plugins, official_plugin_catalog, remove_plugin_from_project, set_plugin_enabled
 from vela.plugin.sdk import PluginAuditReport, VelaPluginSpec, audit_plugin_manifest, parse_plugin_manifest_json, scaffold_plugin_package
+from vela.services.fs import FsScope
+from vela.services.fs_watch import FsWatchChange, ScopedFsWatcher
 
-VELA_CLI_VERSION: str = "0.18.0"
+VELA_CLI_VERSION: str = "0.19.0"
 
 def _resolve_exe(prog: str) -> str:
     if nox.strings.contains(prog, "/") or nox.strings.contains(prog, "\\"):
@@ -316,6 +318,8 @@ def _cmd_build(argc: int) -> int:
 
 def _cmd_dev(argc: int) -> int:
     entry: str = "main.nox"
+    watch_dir: str = "."
+    dev_url: str = ""
     watch_mode: bool = False
     max_cycles: int = 0
     i: int = 2
@@ -323,6 +327,12 @@ def _cmd_dev(argc: int) -> int:
         a: str = nox.os.arg(i)
         if a == "--entry" and i + 1 < argc:
             entry = nox.os.arg(i + 1)
+            i = i + 2
+        elif a == "--dir" and i + 1 < argc:
+            watch_dir = nox.os.arg(i + 1)
+            i = i + 2
+        elif a == "--dev-url" and i + 1 < argc:
+            dev_url = nox.os.arg(i + 1)
             i = i + 2
         elif a == "--watch":
             watch_mode = True
@@ -341,8 +351,14 @@ def _cmd_dev(argc: int) -> int:
     if not nox.fs.is_file(entry):
         print("vela dev: entry file not found: " + entry)
         return 1
+    if not nox.fs.is_dir(watch_dir):
+        print("vela dev: watch directory not found: " + watch_dir)
+        return 1
     if not nox.fs.is_dir("build"):
         nox.fs.create_dir("build")
+
+    if len(nox.strings.trim(dev_url)) > 0:
+        print("vela dev: frontend dev URL configured: " + dev_url)
 
     rc_chk: int = _run_noxc(["check", entry])
     if rc_chk != 0:
@@ -351,18 +367,24 @@ def _cmd_dev(argc: int) -> int:
     if not watch_mode:
         return rc_bld
 
-    last_mtime: int = nox.fs.metadata(entry).modified_ms
+    watcher: ScopedFsWatcher = ScopedFsWatcher(FsScope(watch_dir, True, False, False), 2048)
+    tracked: int = watcher.snapshot()
     cycles: int = 0
-    print("vela dev: watching " + entry + " (mtime=" + str(last_mtime) + ")")
+    print("vela dev: watching workspace '" + watch_dir + "' (" + str(tracked) + " files) for " + entry)
     while max_cycles <= 0 or cycles < max_cycles:
         nox.time.sleep_ms(250)
         cycles = cycles + 1
-        cur_mtime: int = nox.fs.metadata(entry).modified_ms
-        if cur_mtime != last_mtime:
-            last_mtime = cur_mtime
-            print("vela dev: change detected, rebuilding " + entry + "...")
+        changes: list[FsWatchChange] = watcher.poll_changes()
+        if len(changes) > 0:
+            print("vela dev: detected " + str(len(changes)) + " change(s), checking " + entry + "...")
             if _run_noxc(["check", entry]) == 0:
-                _run_noxc(["build", "-o", "build/vela-dev", entry])
+                rc_reb: int = _run_noxc(["build", "-o", "build/vela-dev", entry])
+                if rc_reb == 0:
+                    print("vela dev: rebuilt build/vela-dev successfully")
+                else:
+                    print("vela dev: rebuild failed, retaining last good binary")
+            else:
+                print("vela dev: type-check failed, retaining last good binary")
     return rc_bld
 
 def _cmd_package(argc: int) -> int:

@@ -2,8 +2,9 @@
 
 import nox.ffi
 import nox.strings
-from vela.core.errors import ERR_PLATFORM, VelaError
+from vela.core.errors import ERR_PLATFORM, ERR_UNSUPPORTED, VelaError
 from vela.platform.windows.adapter import vela_last_error_code, vela_last_error_message
+from vela.services.notifications import NotificationSpec, PERM_GRANTED
 
 extern def vela_clipboard_get_text(host_handle: int) -> ptr from "build/vela_windows.dll"
 extern def vela_clipboard_set_text(host_handle: int, utf8_text: str) -> i32 from "build/vela_windows.dll"
@@ -18,9 +19,17 @@ extern def vela_pty_read(host_handle: int, pty_id: int, max_bytes: i32) -> ptr f
 extern def vela_pty_resize(host_handle: int, pty_id: int, cols: i32, rows: i32) -> i32 from "build/vela_windows.dll"
 extern def vela_pty_is_alive(host_handle: int, pty_id: int) -> i32 from "build/vela_windows.dll"
 extern def vela_pty_close(host_handle: int, pty_id: int) -> i32 from "build/vela_windows.dll"
+extern def vela_notification_send(host_handle: int, title: str, body: str, silent: i32) -> i32 from "build/vela_windows.dll"
+extern def vela_keychain_set(host_handle: int, service: str, account: str, secret: str) -> i32 from "build/vela_windows.dll"
+extern def vela_keychain_has(host_handle: int, service: str, account: str) -> i32 from "build/vela_windows.dll"
+extern def vela_keychain_delete(host_handle: int, service: str, account: str) -> i32 from "build/vela_windows.dll"
+extern def vela_shortcut_register(host_handle: int, shortcut_id: i32, modifiers: i32, key_code: i32) -> i32 from "build/vela_windows.dll"
+extern def vela_shortcut_unregister(host_handle: int, shortcut_id: i32) -> i32 from "build/vela_windows.dll"
 
 def _raise_win_svc_err(context: str, rc: int) -> None:
     msg: str = nox.ffi.cstr(vela_last_error_message())
+    if rc == 3:
+        raise VelaError(ERR_UNSUPPORTED, context + " unsupported: " + msg)
     raise VelaError(ERR_PLATFORM, context + " rc=" + str(rc) + " " + msg)
 
 class WindowsClipboardBackend:
@@ -132,3 +141,64 @@ class WindowsPtyBackend:
         rc: int = int(vela_pty_close(self.host_handle, pty_id))
         if rc != 0:
             _raise_win_svc_err("vela_pty_close", rc)
+
+class WindowsNotificationBackend:
+    host_handle: int
+
+    def __init__(self, host_handle: int) -> None:
+        self.host_handle = host_handle
+
+    def is_supported(self) -> bool:
+        return self.host_handle != 0
+
+    def permission_state(self) -> int:
+        return PERM_GRANTED
+
+    def dispatch_notification(self, spec: NotificationSpec) -> None:
+        sflag: i32 = i32(1) if spec.silent else i32(0)
+        rc: int = int(vela_notification_send(self.host_handle, spec.title, spec.body, sflag))
+        if rc != 0:
+            _raise_win_svc_err("vela_notification_send", rc)
+
+class WindowsKeychainBackend:
+    host_handle: int
+
+    def __init__(self, host_handle: int) -> None:
+        self.host_handle = host_handle
+
+    def is_supported(self) -> bool:
+        return self.host_handle != 0
+
+    def has_secret_raw(self, service: str, account: str) -> bool:
+        r: int = int(vela_keychain_has(self.host_handle, service, account))
+        if r < 0:
+            _raise_win_svc_err("vela_keychain_has", -r)
+        return r != 0
+
+    def set_secret_raw(self, service: str, account: str, secret: str) -> None:
+        rc: int = int(vela_keychain_set(self.host_handle, service, account, secret))
+        if rc != 0:
+            _raise_win_svc_err("vela_keychain_set", rc)
+
+    def delete_secret_raw(self, service: str, account: str) -> bool:
+        had: bool = self.has_secret_raw(service, account)
+        rc: int = int(vela_keychain_delete(self.host_handle, service, account))
+        if rc != 0:
+            _raise_win_svc_err("vela_keychain_delete", rc)
+        return had
+
+class WindowsShortcutBackend:
+    host_handle: int
+
+    def __init__(self, host_handle: int) -> None:
+        self.host_handle = host_handle
+
+    def register_hotkey(self, shortcut_id: int, modifiers: int, key_code: int) -> None:
+        rc: int = int(vela_shortcut_register(self.host_handle, i32(shortcut_id), i32(modifiers), i32(key_code)))
+        if rc != 0:
+            _raise_win_svc_err("vela_shortcut_register", rc)
+
+    def unregister_hotkey(self, shortcut_id: int) -> None:
+        rc: int = int(vela_shortcut_unregister(self.host_handle, i32(shortcut_id)))
+        if rc != 0:
+            _raise_win_svc_err("vela_shortcut_unregister", rc)

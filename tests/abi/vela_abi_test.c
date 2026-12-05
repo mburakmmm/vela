@@ -112,12 +112,20 @@ int main(void) {
     assert(vela_platform_destroy(0) == VELA_ERR_INVALID_HANDLE);
 
     /* Stale handle after destroy fails cleanly */
-    /* Null-host / invalid-handle checks for v0.18.0 bounds and PTY hooks */
+    /* Null-host / invalid-handle checks for v0.18.0 & v0.19.0 hooks */
     const char *bounds_zero = vela_window_get_bounds_json(0ULL, 1ULL);
     assert(bounds_zero != NULL);
     assert(vela_last_error_code() == VELA_ERR_INVALID_HANDLE);
     assert(vela_pty_spawn(0ULL, "/bin/sh", "", 80, 24) == 0ULL);
     assert(vela_pty_close(0ULL, 1ULL) == VELA_ERR_INVALID_HANDLE);
+    assert(vela_window_start_drag(0ULL, 1ULL) == VELA_ERR_INVALID_HANDLE);
+    assert(vela_webview_open_devtools(0ULL, 1ULL) == VELA_ERR_INVALID_HANDLE);
+    assert(vela_menu_popup(0ULL, 1ULL, "") == VELA_ERR_INVALID_HANDLE);
+    assert(vela_single_instance_try_lock(0ULL, "test") < 0);
+    assert(vela_single_instance_unlock(0ULL) == VELA_ERR_INVALID_HANDLE);
+    assert(vela_notification_send(0ULL, "t", "b", 0) == VELA_ERR_INVALID_HANDLE);
+    assert(vela_keychain_has(0ULL, "s", "a") < 0);
+    assert(vela_shortcut_unregister(0ULL, 1u) == VELA_ERR_INVALID_HANDLE);
 
     assert(vela_window_destroy(host, 1ULL) == VELA_ERR_INVALID_HANDLE);
 

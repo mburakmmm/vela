@@ -11,7 +11,7 @@ from vela.core.lifecycle import APP_CREATED, APP_RUNNING, AppLifecycle
 from vela.events.bus import EventBus, EventDelivery
 from vela.ipc.dispatcher import AsyncBeginResult, AsyncCommandHandler, CommandDispatcher, CommandHandler, CommandSpec
 from vela.ipc.stream import StreamManager
-from vela.platform.adapter import EVENT_IPC_MESSAGE, EVENT_NAV_COMMITTED, EVENT_RENDERER_CRASHED, EVENT_RESOURCE_REQUEST, EVENT_WINDOW_CLOSE_REQUESTED, EV_FILE_DROP, EV_MENU_CLICK, PlatformAdapter, PlatformEvent, WIN_FLAG_CUSTOM_CHROME, WIN_FLAG_RESIZABLE
+from vela.platform.adapter import EVENT_IPC_MESSAGE, EVENT_NAV_COMMITTED, EVENT_RENDERER_CRASHED, EVENT_RESOURCE_REQUEST, EVENT_WINDOW_CLOSE_REQUESTED, EV_FILE_DROP, EV_MENU_CLICK, EV_SHORTCUT, EV_TRAY_CLICK, EV_WINDOW_BLURRED, EV_WINDOW_FOCUSED, EV_WINDOW_MOVED, EV_WINDOW_RESIZED, PlatformAdapter, PlatformEvent, WIN_FLAG_CUSTOM_CHROME, WIN_FLAG_RESIZABLE
 from vela.security.csp import build_default_csp
 from vela.security.policy import PolicyEngine, Provenance
 from vela.tasks.executor import BoundedTaskExecutor, TaskRecord
@@ -219,6 +219,8 @@ class App:
             processed = processed + 1
             wid: str = self.windows.window_id_for_handle(ev.native_window_handle)
             if len(wid) == 0:
+                if ev.kind == EV_TRAY_CLICK or ev.kind == EV_SHORTCUT or ev.kind == EV_MENU_CLICK:
+                    self._emit_native_ui_event(ev.kind, "", ev.payload)
                 continue
             if ev.kind == EVENT_RESOURCE_REQUEST:
                 resp: AssetResponse = self.handle_resource_request(ev.payload)
@@ -234,7 +236,7 @@ class App:
             elif ev.kind == EVENT_RENDERER_CRASHED:
                 rec_c: WindowRecord = self.windows.get(wid)
                 rec_c.lifecycle.mark_crashed()
-            elif ev.kind == EV_FILE_DROP or ev.kind == EV_MENU_CLICK:
+            elif ev.kind == EV_FILE_DROP or ev.kind == EV_MENU_CLICK or ev.kind == EV_WINDOW_RESIZED or ev.kind == EV_WINDOW_MOVED or ev.kind == EV_WINDOW_FOCUSED or ev.kind == EV_WINDOW_BLURRED or ev.kind == EV_TRAY_CLICK or ev.kind == EV_SHORTCUT:
                 self._emit_native_ui_event(ev.kind, wid, ev.payload)
         return processed
 
@@ -257,10 +259,28 @@ class App:
             w.end_object()
             self.emit_event("vela.file_drop", w.build())
             return
-        w.write_key("item_id")
+        if kind == EV_MENU_CLICK:
+            w.write_key("item_id")
+            w.write_string(payload)
+            w.end_object()
+            self.emit_event("vela.menu_click", w.build())
+            return
+        w.write_key("raw")
         w.write_string(payload)
         w.end_object()
-        self.emit_event("vela.menu_click", w.build())
+        body: str = w.build()
+        if kind == EV_WINDOW_RESIZED:
+            self.emit_event("vela.window.resized", body)
+        elif kind == EV_WINDOW_MOVED:
+            self.emit_event("vela.window.moved", body)
+        elif kind == EV_WINDOW_FOCUSED:
+            self.emit_event("vela.window.focused", body)
+        elif kind == EV_WINDOW_BLURRED:
+            self.emit_event("vela.window.blurred", body)
+        elif kind == EV_TRAY_CLICK:
+            self.emit_event("vela.tray.click", body)
+        elif kind == EV_SHORTCUT:
+            self.emit_event("vela.shortcut.triggered", body)
 
     async def _await_and_wake(self, inner: Task[str]) -> str:
         try:
@@ -372,6 +392,8 @@ class App:
             processed = processed + 1
             wid: str = self.windows.window_id_for_handle(ev.native_window_handle)
             if len(wid) == 0:
+                if ev.kind == EV_TRAY_CLICK or ev.kind == EV_SHORTCUT or ev.kind == EV_MENU_CLICK:
+                    self._emit_native_ui_event(ev.kind, "", ev.payload)
                 continue
             if ev.kind == EVENT_RESOURCE_REQUEST:
                 resp: AssetResponse = self.handle_resource_request(ev.payload)
@@ -385,7 +407,7 @@ class App:
             elif ev.kind == EVENT_RENDERER_CRASHED:
                 rec_c: WindowRecord = self.windows.get(wid)
                 rec_c.lifecycle.mark_crashed()
-            elif ev.kind == EV_FILE_DROP or ev.kind == EV_MENU_CLICK:
+            elif ev.kind == EV_FILE_DROP or ev.kind == EV_MENU_CLICK or ev.kind == EV_WINDOW_RESIZED or ev.kind == EV_WINDOW_MOVED or ev.kind == EV_WINDOW_FOCUSED or ev.kind == EV_WINDOW_BLURRED or ev.kind == EV_TRAY_CLICK or ev.kind == EV_SHORTCUT:
                 self._emit_native_ui_event(ev.kind, wid, ev.payload)
         t_done: Task[int] = spawn self.poll_async_completions(ts)
         await t_done

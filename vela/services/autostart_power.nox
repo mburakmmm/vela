@@ -1,25 +1,139 @@
-# Vela explicit-consent autostart and battery-aware power state service.
+# Vela explicit-consent autostart (LaunchAgents / XDG autostart / Windows Run) and battery-aware power state service.
 
-from vela.core.errors import ERR_PERMISSION_DENIED, VelaError
+import nox.fs
+import nox.os
+import nox.path
+import nox.process
+import nox.strings
+from nox.process import Command, Output, ProcessError
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_PERMISSION_DENIED, ERR_PLATFORM, VelaError
 from vela.security.policy import PolicyEngine, Provenance
+from vela.services.shell import detect_host_os
 
 POWER_AC: int = 0
 POWER_BATTERY: int = 1
 POWER_SUSPENDED: int = 2
 
+protocol AutostartBackend:
+    def apply_enabled(self, enable: bool) -> bool:
+        pass
+
+    def query_enabled(self) -> bool:
+        pass
+
+class InMemoryAutostartBackend:
+    state: bool
+
+    def __init__(self) -> None:
+        self.state = False
+
+    def apply_enabled(self, enable: bool) -> bool:
+        self.state = enable
+        return self.state
+
+    def query_enabled(self) -> bool:
+        return self.state
+
+def _sanitize_app_id(raw: str) -> str:
+    t: str = nox.strings.trim(raw)
+    if len(t) == 0 or nox.strings.contains(t, "..") or nox.strings.contains(t, "/") or nox.strings.contains(t, "\\"):
+        raise VelaError(ERR_INVALID_CONFIG, "invalid autostart app_id")
+    return t
+
+class OsAutostartBackend:
+    app_id: str
+    executable_path: str
+    custom_dir: str
+
+    def __init__(self, app_id: str, executable_path: str, custom_dir: str = "") -> None:
+        self.app_id = _sanitize_app_id(app_id)
+        if len(nox.strings.trim(executable_path)) == 0:
+            raise VelaError(ERR_INVALID_CONFIG, "executable_path required for OsAutostartBackend")
+        self.executable_path = executable_path
+        self.custom_dir = nox.strings.trim(custom_dir)
+
+    def _entry_file(self) -> str:
+        osn: str = detect_host_os()
+        base: str = self.custom_dir
+        if osn == "macos":
+            if len(base) == 0:
+                base = nox.path.join(nox.os.getenv("HOME"), "Library/LaunchAgents")
+            return nox.path.join(base, self.app_id + ".plist")
+        if osn == "linux":
+            if len(base) == 0:
+                base = nox.path.join(nox.os.getenv("HOME"), ".config/autostart")
+            return nox.path.join(base, self.app_id + ".desktop")
+        return ""
+
+    def _render_plist(self) -> str:
+        return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n" + "<plist version=\"1.0\">\n" + "<dict>\n" + "  <key>Label</key>\n  <string>" + self.app_id + "</string>\n" + "  <key>ProgramArguments</key>\n  <array>\n    <string>" + self.executable_path + "</string>\n  </array>\n" + "  <key>RunAtLoad</key>\n  <true/>\n" + "</dict>\n</plist>\n"
+
+    def _render_desktop(self) -> str:
+        return "[Desktop Entry]\nType=Application\nName=" + self.app_id + "\nExec=" + self.executable_path + "\nX-GNOME-Autostart-enabled=true\n"
+
+    def apply_enabled(self, enable: bool) -> bool:
+        osn: str = detect_host_os()
+        if osn == "windows" and len(self.custom_dir) == 0:
+            try:
+                cmd: Command = Command("reg.exe")
+                if enable:
+                    cmd.arg_list(["add", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "/v", self.app_id, "/t", "REG_SZ", "/d", self.executable_path, "/f"])
+                else:
+                    cmd.arg_list(["delete", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "/v", self.app_id, "/f"])
+                out: Output = cmd.run()
+                if enable and not out.success():
+                    raise VelaError(ERR_PLATFORM, "reg.exe autostart update failed")
+                return enable
+            except ProcessError as pe:
+                raise VelaError(ERR_PLATFORM, "reg.exe failed: " + str(pe))
+
+        fpath: str = self._entry_file()
+        if len(fpath) == 0:
+            if len(self.custom_dir) > 0:
+                fpath = nox.path.join(self.custom_dir, self.app_id + ".desktop")
+            else:
+                raise VelaError(ERR_PLATFORM, "unsupported OS for OsAutostartBackend: " + osn)
+        parent: str = nox.path.dirname(fpath)
+        if not enable:
+            if nox.fs.is_file(fpath):
+                nox.fs.remove_file(fpath)
+            return False
+        if len(parent) > 0 and not nox.fs.is_dir(parent):
+            nox.fs.create_dir(parent)
+        content: str = self._render_plist() if osn == "macos" else self._render_desktop()
+        nox.fs.write_string_atomic(fpath, content)
+        return True
+
+    def query_enabled(self) -> bool:
+        osn: str = detect_host_os()
+        if osn == "windows" and len(self.custom_dir) == 0:
+            try:
+                cmd: Command = Command("reg.exe")
+                cmd.arg_list(["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "/v", self.app_id])
+                out: Output = cmd.run()
+                return out.success()
+            except ProcessError:
+                return False
+        fpath: str = self._entry_file()
+        if len(fpath) == 0 and len(self.custom_dir) > 0:
+            fpath = nox.path.join(self.custom_dir, self.app_id + ".desktop")
+        return len(fpath) > 0 and nox.fs.is_file(fpath)
+
 class AutostartService:
     enabled: bool
     user_consented: bool
+    backend: AutostartBackend
 
     def __init__(self) -> None:
         self.enabled = False
         self.user_consented = False
+        self.backend = InMemoryAutostartBackend()
 
     def set_enabled(self, enable: bool, user_consented: bool, prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> bool:
         policy.authorize("autostart.manage", prov, expected_origin, expected_nav_gen)
         if enable and not user_consented:
             raise VelaError(ERR_PERMISSION_DENIED, "autostart requires explicit user consent")
-        self.enabled = enable
+        self.enabled = self.backend.apply_enabled(enable)
         self.user_consented = user_consented
         return self.enabled
 

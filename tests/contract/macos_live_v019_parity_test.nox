@@ -1,0 +1,56 @@
+# Live macOS contract test for v0.19.0 Tauri-parity features:
+# Single-instance flock acquire/release/re-acquire, hidden NSWindow resize/move events,
+# open_devtools, and honest ERR_UNSUPPORTED notification behavior on bare binary.
+
+import nox.test
+from vela.core.errors import ERR_UNSUPPORTED, VelaError
+from vela.platform.adapter import EV_WINDOW_MOVED, EV_WINDOW_RESIZED, PlatformEvent, WIN_FLAG_EPHEMERAL_PROFILE, WIN_FLAG_HIDDEN, WIN_FLAG_RESIZABLE
+from vela.platform.macos.adapter import MacOSPlatformAdapter
+from vela.platform.macos.services import MacOSNotificationBackend
+from vela.services.notifications import NotificationSpec
+
+mac: MacOSPlatformAdapter = MacOSPlatformAdapter()
+mac.start()
+
+# 1. Single-instance OS flock lifecycle
+locked1: bool = mac.try_single_instance_lock("dev.vela.v019_live_test")
+nox.test.assert_true(locked1, "single-instance flock acquired")
+mac.unlock_single_instance()
+locked2: bool = mac.try_single_instance_lock("dev.vela.v019_live_test")
+nox.test.assert_true(locked2, "single-instance flock re-acquired after unlock")
+mac.unlock_single_instance()
+
+# 2. Honest ERR_UNSUPPORTED for OS notifications on unbundled CLI binary
+nb: MacOSNotificationBackend = MacOSNotificationBackend(mac.host_handle)
+notif_unsup: bool = False
+try:
+    nb.dispatch_notification(NotificationSpec("n1", "Hello", "Body", True))
+except VelaError as ve:
+    notif_unsup = (ve.code == ERR_UNSUPPORTED)
+nox.test.assert_true(notif_unsup, "unbundled macOS binary raises ERR_UNSUPPORTED for native notifications")
+
+# 3. Live hidden NSWindow set_bounds -> EV_WINDOW_RESIZED / MOVED + open_devtools
+wid: int = mac.create_window("Parity Live", 320, 240, WIN_FLAG_HIDDEN + WIN_FLAG_RESIZABLE + WIN_FLAG_EPHEMERAL_PROFILE)
+nox.test.assert_true(wid > 0, "hidden window created")
+mac.open_devtools(wid)
+mac.set_bounds(wid, 140, 160, 520, 380)
+
+saw_resize: bool = False
+saw_move: bool = False
+step: int = 0
+while step < 12:
+    mac.pump_once(15)
+    ev_opt: PlatformEvent | None = mac.poll_event()
+    if ev_opt is not None:
+        ev: PlatformEvent = ev_opt
+        if ev.kind == EV_WINDOW_RESIZED:
+            saw_resize = True
+        elif ev.kind == EV_WINDOW_MOVED:
+            saw_move = True
+        continue
+    step = step + 1
+
+nox.test.assert_true(saw_resize or saw_move, "NSWindowDelegate emitted resize or move event")
+mac.destroy_window(wid)
+mac.shutdown()
+print("macos_live_v019_parity_test: PASS")

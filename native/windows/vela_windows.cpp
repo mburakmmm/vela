@@ -19,7 +19,9 @@
 #include <shlwapi.h>
 #include <shellapi.h>
 #include <commdlg.h>
+#include <dwmapi.h>
 #include <shobjidl.h>
+#include <wincred.h>
 #include "vela_platform.h"
 
 #ifdef VELA_HAS_WEBVIEW2
@@ -37,14 +39,21 @@
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "shlwapi.lib")
 #pragma comment(lib, "comdlg32.lib")
+#pragma comment(lib, "dwmapi.lib")
+#pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "uuid.lib")
+
+#ifndef DWMWA_SYSTEMBACKDROP_TYPE
+#define DWMWA_SYSTEMBACKDROP_TYPE 38
+#endif
+#define VELA_WM_WAKEUP (WM_APP + 17)
+#define VELA_WM_TRAY (WM_APP + 18)
 
 #define VELA_EVENT_QUEUE_CAP 1024u
 #define VELA_MAX_WINDOWS 128u
 #define VELA_MAX_PENDING_REQS 512u
 #define VELA_MAX_PTYS 16u
 #define VELA_HOST_MAGIC 0x56454C4157494E31ULL
-#define VELA_WM_WAKEUP (WM_APP + 17)
 
 static int32_t g_last_err_code = VELA_OK;
 static char g_last_err_msg[256] = "";
@@ -141,8 +150,11 @@ typedef struct VelaHostState {
     HMENU app_menu;
     char menu_item_ids[64][64];
     int32_t menu_item_count;
+    char popup_item_ids[64][64];
+    int32_t popup_item_count;
     int32_t tray_active;
     HWND tray_hwnd;
+    HANDLE instance_mutex;
     PVOID dbg_veh;
 } VelaHostState;
 
@@ -313,12 +325,54 @@ static LRESULT CALLBACK vela_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 slot->controller->put_Bounds(rc);
             }
 #endif
+            if (slot && slot->active && slot->host) {
+                RECT wr{};
+                GetWindowRect(hwnd, &wr);
+                char buf[64];
+                snprintf(buf, sizeof(buf), "{\"width\":%ld,\"height\":%ld}", (long)(wr.right - wr.left), (long)(wr.bottom - wr.top));
+                push_ev(slot->host, VELA_EVENT_WINDOW_RESIZED, slot->window_id, 0, slot->nav_gen, 1, "", buf);
+            }
+            break;
+        case WM_MOVE:
+            if (slot && slot->active && slot->host) {
+                RECT wr{};
+                GetWindowRect(hwnd, &wr);
+                char buf[64];
+                snprintf(buf, sizeof(buf), "{\"x\":%ld,\"y\":%ld}", (long)wr.left, (long)wr.top);
+                push_ev(slot->host, VELA_EVENT_WINDOW_MOVED, slot->window_id, 0, slot->nav_gen, 1, "", buf);
+            }
+            break;
+        case WM_ACTIVATE:
+            if (slot && slot->active && slot->host) {
+                int32_t evk = (LOWORD(wParam) != WA_INACTIVE) ? VELA_EVENT_WINDOW_FOCUSED : VELA_EVENT_WINDOW_BLURRED;
+                push_ev(slot->host, evk, slot->window_id, 0, slot->nav_gen, 1, "", "{}");
+            }
+            break;
+        case WM_HOTKEY:
+            if (slot && slot->active && slot->host) {
+                char buf[48];
+                snprintf(buf, sizeof(buf), "{\"shortcut_id\":%u}", (unsigned)wParam);
+                push_ev(slot->host, VELA_EVENT_SHORTCUT, slot->window_id, 0, slot->nav_gen, 1, "", buf);
+                return 0;
+            }
+            break;
+        case VELA_WM_TRAY:
+            if (slot && slot->active && slot->host && (lParam == WM_LBUTTONUP || lParam == WM_RBUTTONUP)) {
+                const char *btn = (lParam == WM_RBUTTONUP) ? "{\"button\":\"right\"}" : "{\"button\":\"left\"}";
+                push_ev(slot->host, VELA_EVENT_TRAY_CLICK, slot->window_id, 0, slot->nav_gen, 1, "", btn);
+                return 0;
+            }
             break;
         case WM_COMMAND:
             if (slot && slot->active && slot->host) {
                 uint32_t cmd_id = (uint32_t)LOWORD(wParam);
-                if (cmd_id >= 1000u && (int32_t)(cmd_id - 1000u) < slot->host->menu_item_count) {
+                if (cmd_id >= 1000u && cmd_id < 2000u && (int32_t)(cmd_id - 1000u) < slot->host->menu_item_count) {
                     const char *id_str = slot->host->menu_item_ids[cmd_id - 1000u];
+                    push_ev(slot->host, VELA_EVENT_MENU_CLICK, slot->window_id, 0, slot->nav_gen, 1, "", id_str);
+                    return 0;
+                }
+                if (cmd_id >= 2000u && (int32_t)(cmd_id - 2000u) < slot->host->popup_item_count) {
+                    const char *id_str = slot->host->popup_item_ids[cmd_id - 2000u];
                     push_ev(slot->host, VELA_EVENT_MENU_CLICK, slot->window_id, 0, slot->nav_gen, 1, "", id_str);
                     return 0;
                 }
@@ -705,6 +759,11 @@ VELA_API int32_t vela_platform_destroy(uint64_t h) {
         DestroyMenu(host->app_menu);
         host->app_menu = NULL;
     }
+    if (host->instance_mutex) {
+        ReleaseMutex(host->instance_mutex);
+        CloseHandle(host->instance_mutex);
+        host->instance_mutex = NULL;
+    }
     if (host->wv2_loader) { FreeLibrary(host->wv2_loader); host->wv2_loader = NULL; }
     if (host->dbg_veh) { RemoveVectoredExceptionHandler(host->dbg_veh); host->dbg_veh = NULL; }
     LeaveCriticalSection(&host->lock);
@@ -958,13 +1017,44 @@ VELA_API int32_t vela_webview_resource_reply_file(uint64_t h, uint64_t rid, int3
 
 VELA_API int32_t vela_webview_snapshot_png(uint64_t h, uint64_t wid, const char *png_path) {
     VelaHostState *host = lookup_host(h);
-    if (!host) return VELA_ERR_INVALID_HANDLE;
-    if (!png_path || !png_path[0]) return VELA_ERR_INVALID_ARG;
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    if (!png_path || !png_path[0]) return fail_err(VELA_ERR_INVALID_ARG, "png_path required");
     EnterCriticalSection(&host->lock);
     VelaWinSlot *s = find_win_locked(host, wid);
+#ifdef VELA_HAS_WEBVIEW2
+    ICoreWebView2 *wv = s ? s->webview : NULL;
+#endif
     LeaveCriticalSection(&host->lock);
-    if (!s) return VELA_ERR_INVALID_HANDLE;
-    return fail_err(VELA_ERR_UNSUPPORTED, "snapshot_png not implemented on Windows leaf shim");
+    if (!s) return fail_err(VELA_ERR_INVALID_HANDLE, "unknown window");
+#ifdef VELA_HAS_WEBVIEW2
+    if (!wv) return fail_err(VELA_ERR_UNSUPPORTED, "WebView2 view not yet initialized");
+    IStream *stream = NULL;
+    std::wstring wp = utf8_to_wide(png_path);
+    HRESULT hr = SHCreateStreamOnFileEx(wp.c_str(), STGM_CREATE | STGM_WRITE | STGM_SHARE_DENY_WRITE, FILE_ATTRIBUTE_NORMAL, TRUE, NULL, &stream);
+    if (FAILED(hr) || !stream) return fail_err(VELA_ERR_PLATFORM, "SHCreateStreamOnFileEx failed");
+    class SnapCb : public ICoreWebView2CapturePreviewCompletedHandler {
+        std::atomic<ULONG> ref_{1};
+        IStream *st_;
+    public:
+        explicit SnapCb(IStream *st) : st_(st) {}
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+            if (!ppv) return E_POINTER;
+            if (riid == IID_IUnknown || riid == IID_ICoreWebView2CapturePreviewCompletedHandler) { *ppv = this; AddRef(); return S_OK; }
+            *ppv = NULL; return E_NOINTERFACE;
+        }
+        ULONG STDMETHODCALLTYPE AddRef() override { return ++ref_; }
+        ULONG STDMETHODCALLTYPE Release() override { ULONG r = --ref_; if (r == 0) { if (st_) st_->Release(); delete this; } return r; }
+        HRESULT STDMETHODCALLTYPE Invoke(HRESULT) override { return S_OK; }
+    };
+    SnapCb *cb = new SnapCb(stream);
+    hr = wv->CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, stream, cb);
+    cb->Release();
+    if (FAILED(hr)) return fail_err(VELA_ERR_PLATFORM, "CapturePreview failed");
+    return fail_err(VELA_OK, "");
+#else
+    return fail_err(VELA_ERR_UNSUPPORTED, "WebView2 headers unavailable");
+#endif
 }
 
 VELA_API int32_t vela_platform_wake(uint64_t h) {
@@ -1235,13 +1325,23 @@ VELA_API int32_t vela_window_set_effect(uint64_t h, uint64_t wid, int32_t effect
     if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
     EnterCriticalSection(&host->lock);
     VelaWinSlot *s = find_win_locked(host, wid);
+    HWND hwnd = s ? s->hwnd : NULL;
     LeaveCriticalSection(&host->lock);
-    if (!s) return fail_err(VELA_ERR_INVALID_HANDLE, "unknown window");
-    if (effect_kind == VELA_EFFECT_NONE) return fail_err(VELA_OK, "");
+    if (!s || !hwnd) return fail_err(VELA_ERR_INVALID_HANDLE, "unknown window");
     if (effect_kind < VELA_EFFECT_NONE || effect_kind > VELA_EFFECT_ACRYLIC) {
         return fail_err(VELA_ERR_INVALID_ARG, "unknown effect_kind");
     }
-    return fail_err(VELA_ERR_UNSUPPORTED, "DWM backdrop effects not yet wired on Windows leaf shim");
+    int val = 1; /* DWMSBT_DISABLE */
+    if (effect_kind == VELA_EFFECT_MICA) val = 2;
+    else if (effect_kind == VELA_EFFECT_ACRYLIC) val = 3;
+    else if (effect_kind == VELA_EFFECT_VIBRANCY_SIDEBAR || effect_kind == VELA_EFFECT_VIBRANCY_HUD) {
+        return fail_err(VELA_ERR_UNSUPPORTED, "macOS vibrancy unsupported on Windows; use MICA/ACRYLIC");
+    }
+    HRESULT hr = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &val, sizeof(val));
+    if (FAILED(hr)) {
+        return fail_err(VELA_ERR_UNSUPPORTED, "DWM system backdrop unsupported on this Windows build");
+    }
+    return fail_err(VELA_OK, "");
 }
 
 VELA_API int32_t vela_platform_system_theme(uint64_t h) {
@@ -1335,9 +1435,34 @@ VELA_API int32_t vela_webview_clear_data(uint64_t h, uint64_t wid) {
     if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
     EnterCriticalSection(&host->lock);
     VelaWinSlot *s = find_win_locked(host, wid);
+#ifdef VELA_HAS_WEBVIEW2
+    ICoreWebView2 *wv = s ? s->webview : NULL;
+#endif
     LeaveCriticalSection(&host->lock);
     if (!s) return fail_err(VELA_ERR_INVALID_HANDLE, "unknown window");
-    return fail_err(VELA_ERR_UNSUPPORTED, "clear_data not yet wired on Windows leaf shim");
+#ifdef VELA_HAS_WEBVIEW2
+    if (!wv) return fail_err(VELA_ERR_UNSUPPORTED, "WebView2 view not yet initialized");
+    ICoreWebView2_13 *wv13 = NULL;
+    if (FAILED(wv->QueryInterface(IID_PPV_ARGS(&wv13))) || !wv13) {
+        return fail_err(VELA_ERR_UNSUPPORTED, "WebView2 runtime lacks ICoreWebView2_13 profile API");
+    }
+    ICoreWebView2Profile *prof = NULL;
+    ICoreWebView2Profile2 *prof2 = NULL;
+    HRESULT hr = wv13->get_Profile(&prof);
+    if (SUCCEEDED(hr) && prof) {
+        hr = prof->QueryInterface(IID_PPV_ARGS(&prof2));
+        if (SUCCEEDED(hr) && prof2) {
+            hr = prof2->ClearBrowsingDataAll(NULL);
+            prof2->Release();
+        }
+        prof->Release();
+    }
+    wv13->Release();
+    if (FAILED(hr)) return fail_err(VELA_ERR_UNSUPPORTED, "ClearBrowsingDataAll unsupported on WebView2 profile");
+    return fail_err(VELA_OK, "");
+#else
+    return fail_err(VELA_ERR_UNSUPPORTED, "WebView2 headers unavailable");
+#endif
 }
 
 VELA_API int32_t vela_webview_print_pdf(uint64_t h, uint64_t wid, const char *pdf_path) {
@@ -1347,9 +1472,38 @@ VELA_API int32_t vela_webview_print_pdf(uint64_t h, uint64_t wid, const char *pd
     if (!pdf_path || !pdf_path[0]) return fail_err(VELA_ERR_INVALID_ARG, "pdf_path required");
     EnterCriticalSection(&host->lock);
     VelaWinSlot *s = find_win_locked(host, wid);
+#ifdef VELA_HAS_WEBVIEW2
+    ICoreWebView2 *wv = s ? s->webview : NULL;
+#endif
     LeaveCriticalSection(&host->lock);
     if (!s) return fail_err(VELA_ERR_INVALID_HANDLE, "unknown window");
-    return fail_err(VELA_ERR_UNSUPPORTED, "print_pdf not yet wired on Windows leaf shim");
+#ifdef VELA_HAS_WEBVIEW2
+    if (!wv) return fail_err(VELA_ERR_UNSUPPORTED, "WebView2 view not yet initialized");
+    ICoreWebView2_7 *wv7 = NULL;
+    if (FAILED(wv->QueryInterface(IID_PPV_ARGS(&wv7))) || !wv7) {
+        return fail_err(VELA_ERR_UNSUPPORTED, "WebView2 runtime lacks ICoreWebView2_7 PrintToPdf");
+    }
+    class PdfCb : public ICoreWebView2PrintToPdfCompletedHandler {
+        std::atomic<ULONG> ref_{1};
+    public:
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+            if (!ppv) return E_POINTER;
+            if (riid == IID_IUnknown || riid == IID_ICoreWebView2PrintToPdfCompletedHandler) { *ppv = this; AddRef(); return S_OK; }
+            *ppv = NULL; return E_NOINTERFACE;
+        }
+        ULONG STDMETHODCALLTYPE AddRef() override { return ++ref_; }
+        ULONG STDMETHODCALLTYPE Release() override { ULONG r = --ref_; if (r == 0) delete this; return r; }
+        HRESULT STDMETHODCALLTYPE Invoke(HRESULT, BOOL) override { return S_OK; }
+    };
+    PdfCb *cb = new PdfCb();
+    HRESULT hr = wv7->PrintToPdf(utf8_to_wide(pdf_path).c_str(), NULL, cb);
+    cb->Release();
+    wv7->Release();
+    if (FAILED(hr)) return fail_err(VELA_ERR_PLATFORM, "PrintToPdf failed");
+    return fail_err(VELA_OK, "");
+#else
+    return fail_err(VELA_ERR_UNSUPPORTED, "WebView2 headers unavailable");
+#endif
 }
 
 VELA_API int32_t vela_window_set_drag_drop(uint64_t h, uint64_t wid, int32_t enabled) {
@@ -1460,7 +1614,8 @@ VELA_API int32_t vela_tray_set(uint64_t h, int32_t visible, const char *tooltip)
     nid.cbSize = sizeof(nid);
     nid.hWnd = hwnd;
     nid.uID = 1;
-    nid.uFlags = NIF_ICON | NIF_TIP;
+    nid.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
+    nid.uCallbackMessage = VELA_WM_TRAY;
     nid.hIcon = LoadIconW(NULL, MAKEINTRESOURCEW(32512));
     std::wstring wtip = utf8_to_wide(tooltip ? tooltip : "Vela");
     size_t n = wtip.size();
@@ -1710,6 +1865,215 @@ VELA_API int32_t vela_pty_close(uint64_t h, uint64_t pty_id) {
         CloseHandle(h_proc);
     }
     if (h_thr) CloseHandle(h_thr);
+    return fail_err(VELA_OK, "");
+}
+
+VELA_API int32_t vela_window_start_drag(uint64_t h, uint64_t wid) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    EnterCriticalSection(&host->lock);
+    VelaWinSlot *s = find_win_locked(host, wid);
+    HWND hwnd = s ? s->hwnd : NULL;
+    LeaveCriticalSection(&host->lock);
+    if (!hwnd) return fail_err(VELA_ERR_INVALID_HANDLE, "unknown window");
+    ReleaseCapture();
+    SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+    return fail_err(VELA_OK, "");
+}
+
+VELA_API int32_t vela_webview_open_devtools(uint64_t h, uint64_t wid) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    EnterCriticalSection(&host->lock);
+    VelaWinSlot *s = find_win_locked(host, wid);
+#ifdef VELA_HAS_WEBVIEW2
+    ICoreWebView2 *wv = s ? s->webview : NULL;
+#endif
+    LeaveCriticalSection(&host->lock);
+    if (!s) return fail_err(VELA_ERR_INVALID_HANDLE, "unknown window");
+#ifdef VELA_HAS_WEBVIEW2
+    if (!wv) return fail_err(VELA_ERR_UNSUPPORTED, "WebView2 view not yet initialized");
+    wv->OpenDevToolsWindow();
+    return fail_err(VELA_OK, "");
+#else
+    return fail_err(VELA_ERR_UNSUPPORTED, "WebView2 headers unavailable");
+#endif
+}
+
+VELA_API int32_t vela_menu_popup(uint64_t h, uint64_t wid, const char *items_spec) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    if (!items_spec) return fail_err(VELA_ERR_INVALID_ARG, "items_spec NULL");
+    EnterCriticalSection(&host->lock);
+    VelaWinSlot *s = find_win_locked(host, wid);
+    HWND hwnd = s ? s->hwnd : NULL;
+    LeaveCriticalSection(&host->lock);
+    if (!hwnd) return fail_err(VELA_ERR_INVALID_HANDLE, "unknown window");
+
+    HMENU popup = CreatePopupMenu();
+    host->popup_item_count = 0;
+    const char *p = items_spec;
+    while (*p && host->popup_item_count < 64) {
+        const char *nl = strchr(p, '\n');
+        std::string line = nl ? std::string(p, (size_t)(nl - p)) : std::string(p);
+        if (!line.empty()) {
+            size_t t1 = line.find('\t');
+            std::string mid = (t1 == std::string::npos) ? line : line.substr(0, t1);
+            std::string rest = (t1 == std::string::npos) ? "" : line.substr(t1 + 1);
+            size_t t2 = rest.find('\t');
+            std::string mlabel = (t2 == std::string::npos) ? rest : rest.substr(0, t2);
+            if (mid == "---" || mlabel.empty()) {
+                AppendMenuW(popup, MF_SEPARATOR, 0, NULL);
+            } else {
+                int32_t idx = host->popup_item_count++;
+                snprintf(host->popup_item_ids[idx], sizeof(host->popup_item_ids[idx]), "%s", mid.c_str());
+                AppendMenuW(popup, MF_STRING, (UINT_PTR)(2000 + idx), utf8_to_wide(mlabel.c_str()).c_str());
+            }
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    POINT pt = {0, 0};
+    GetCursorPos(&pt);
+    TrackPopupMenu(popup, TPM_LEFTALIGN | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, NULL);
+    DestroyMenu(popup);
+    return fail_err(VELA_OK, "");
+}
+
+VELA_API int32_t vela_single_instance_try_lock(uint64_t h, const char *lock_id) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return -fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!lock_id || !lock_id[0]) return -fail_err(VELA_ERR_INVALID_ARG, "lock_id required");
+    std::string mname = "Local\\VelaInstance_";
+    for (size_t i = 0; lock_id[i] && mname.size() < 96; i++) {
+        char ch = lock_id[i];
+        bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '.';
+        mname.push_back(ok ? ch : '_');
+    }
+    std::wstring wm = utf8_to_wide(mname.c_str());
+    HANDLE mtx = CreateMutexW(NULL, TRUE, wm.c_str());
+    if (!mtx) return -fail_err(VELA_ERR_PLATFORM, "CreateMutexW failed");
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        CloseHandle(mtx);
+        fail_err(VELA_OK, "");
+        return 0;
+    }
+    EnterCriticalSection(&host->lock);
+    if (host->instance_mutex) {
+        ReleaseMutex(host->instance_mutex);
+        CloseHandle(host->instance_mutex);
+    }
+    host->instance_mutex = mtx;
+    LeaveCriticalSection(&host->lock);
+    fail_err(VELA_OK, "");
+    return 1;
+}
+
+VELA_API int32_t vela_single_instance_unlock(uint64_t h) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    EnterCriticalSection(&host->lock);
+    HANDLE mtx = host->instance_mutex;
+    host->instance_mutex = NULL;
+    LeaveCriticalSection(&host->lock);
+    if (mtx) {
+        ReleaseMutex(mtx);
+        CloseHandle(mtx);
+    }
+    return fail_err(VELA_OK, "");
+}
+
+VELA_API int32_t vela_notification_send(uint64_t h, const char *title, const char *body, int32_t silent) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!title || !title[0]) return fail_err(VELA_ERR_INVALID_ARG, "title required");
+    if (!host->tray_active || !host->tray_hwnd) {
+        return fail_err(VELA_ERR_UNSUPPORTED, "Windows balloon notification requires an active tray icon");
+    }
+    NOTIFYICONDATAW nid{};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = host->tray_hwnd;
+    nid.uID = 1;
+    nid.uFlags = NIF_INFO;
+    nid.dwInfoFlags = silent ? (NIIF_INFO | NIIF_NOSOUND) : NIIF_INFO;
+    std::wstring wt = utf8_to_wide(title);
+    std::wstring wb = utf8_to_wide(body ? body : "");
+    wcsncpy_s(nid.szInfoTitle, wt.c_str(), _TRUNCATE);
+    wcsncpy_s(nid.szInfo, wb.c_str(), _TRUNCATE);
+    if (!Shell_NotifyIconW(NIM_MODIFY, &nid)) return fail_err(VELA_ERR_PLATFORM, "Shell_NotifyIconW NIF_INFO failed");
+    return fail_err(VELA_OK, "");
+}
+
+VELA_API int32_t vela_keychain_set(uint64_t h, const char *service, const char *account, const char *secret) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!service || !service[0] || !account || !account[0] || !secret) return fail_err(VELA_ERR_INVALID_ARG, "service/account/secret required");
+    std::string target = std::string(service) + "/" + std::string(account);
+    std::wstring wt = utf8_to_wide(target.c_str());
+    std::wstring wu = utf8_to_wide(account);
+    CREDENTIALW cred{};
+    cred.Type = CRED_TYPE_GENERIC;
+    cred.TargetName = &wt[0];
+    cred.CredentialBlobSize = (DWORD)strlen(secret);
+    cred.CredentialBlob = (LPBYTE)secret;
+    cred.Persist = CRED_PERSIST_LOCAL_MACHINE;
+    cred.UserName = &wu[0];
+    if (!CredWriteW(&cred, 0)) return fail_err(VELA_ERR_PLATFORM, "CredWriteW failed");
+    return fail_err(VELA_OK, "");
+}
+
+VELA_API int32_t vela_keychain_has(uint64_t h, const char *service, const char *account) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return -fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!service || !service[0] || !account || !account[0]) return -fail_err(VELA_ERR_INVALID_ARG, "service/account required");
+    std::string target = std::string(service) + "/" + std::string(account);
+    std::wstring wt = utf8_to_wide(target.c_str());
+    PCREDENTIALW pcred = NULL;
+    if (CredReadW(wt.c_str(), CRED_TYPE_GENERIC, 0, &pcred)) {
+        CredFree(pcred);
+        fail_err(VELA_OK, "");
+        return 1;
+    }
+    if (GetLastError() == ERROR_NOT_FOUND) {
+        fail_err(VELA_OK, "");
+        return 0;
+    }
+    return -fail_err(VELA_ERR_PLATFORM, "CredReadW failed");
+}
+
+VELA_API int32_t vela_keychain_delete(uint64_t h, const char *service, const char *account) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!service || !service[0] || !account || !account[0]) return fail_err(VELA_ERR_INVALID_ARG, "service/account required");
+    std::string target = std::string(service) + "/" + std::string(account);
+    std::wstring wt = utf8_to_wide(target.c_str());
+    if (!CredDeleteW(wt.c_str(), CRED_TYPE_GENERIC, 0) && GetLastError() != ERROR_NOT_FOUND) {
+        return fail_err(VELA_ERR_PLATFORM, "CredDeleteW failed");
+    }
+    return fail_err(VELA_OK, "");
+}
+
+VELA_API int32_t vela_shortcut_register(uint64_t h, uint32_t shortcut_id, uint32_t modifiers, uint32_t key_code) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    HWND hwnd = first_active_hwnd(host);
+    if (!hwnd) return fail_err(VELA_ERR_UNSUPPORTED, "global hotkey requires an active HWND");
+    if (!RegisterHotKey(hwnd, (int)shortcut_id, modifiers, key_code)) {
+        return fail_err(VELA_ERR_PLATFORM, "RegisterHotKey failed");
+    }
+    return fail_err(VELA_OK, "");
+}
+
+VELA_API int32_t vela_shortcut_unregister(uint64_t h, uint32_t shortcut_id) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    HWND hwnd = first_active_hwnd(host);
+    if (hwnd) UnregisterHotKey(hwnd, (int)shortcut_id);
     return fail_err(VELA_OK, "");
 }
 

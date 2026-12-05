@@ -1,0 +1,201 @@
+# Unit tests for v0.19.0 Tauri-parity features:
+# OsAutostartBackend, ShellService external URL metacharacter defense,
+# App EventBus routing for EV_WINDOW_RESIZED/MOVED/FOCUSED/BLURRED/TRAY_CLICK/SHORTCUT,
+# and bridge/vela_bridge.js + bridge/vela_sdk.js + bridge/vela_sdk.d.ts contracts.
+
+import nox.fs
+import nox.path
+import nox.strings
+import nox.test
+from vela.core.app import App
+from vela.core.config import AppConfig, WindowSpec
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_PERMISSION_DENIED, VelaError
+from vela.platform.adapter import EV_SHORTCUT, EV_TRAY_CLICK, EV_WINDOW_BLURRED, EV_WINDOW_FOCUSED, EV_WINDOW_MOVED, EV_WINDOW_RESIZED, PlatformEvent
+from vela.security.policy import CAP_ALLOW_ALL, PolicyEngine, Provenance
+from vela.services.autostart_power import AutostartService, OsAutostartBackend
+from vela.services.shell import validate_external_url
+from vela.window.registry import WindowRecord
+
+class ParityFakeAdapter:
+    next_h: int
+    queue: list[PlatformEvent]
+    emitted: list[str]
+
+    def __init__(self) -> None:
+        self.next_h = 1
+        self.queue = []
+        self.emitted = []
+
+    def abi_version(self) -> int:
+        return 1
+
+    def probe_capabilities(self) -> int:
+        return 255
+
+    def start(self) -> None:
+        return
+
+    def shutdown(self) -> None:
+        return
+
+    def create_window(self, title: str, width: int, height: int, flags: int) -> int:
+        h: int = self.next_h
+        self.next_h = self.next_h + 1
+        return h
+
+    def destroy_window(self, native_handle: int) -> None:
+        return
+
+    def set_title(self, native_handle: int, title: str) -> None:
+        return
+
+    def set_bounds(self, native_handle: int, x: int, y: int, width: int, height: int) -> None:
+        return
+
+    def load_url(self, native_handle: int, url: str) -> None:
+        return
+
+    def reply_message(self, request_id: int, expected_nav_gen: int, json_reply: str) -> None:
+        return
+
+    def reply_resource(self, request_id: int, status_code: int, mime_type: str, csp: str, body: str) -> None:
+        return
+
+    def emit_event(self, native_handle: int, expected_nav_gen: int, json_payload: str) -> None:
+        xs: list[str] = self.emitted
+        xs.append(json_payload)
+        self.emitted = xs
+
+    def wake(self) -> None:
+        return
+
+    def pump_once(self, timeout_ms: int) -> None:
+        return
+
+    def push_ev(self, ev: PlatformEvent) -> None:
+        q: list[PlatformEvent] = self.queue
+        q.append(ev)
+        self.queue = q
+
+    def poll_event(self) -> PlatformEvent | None:
+        if len(self.queue) == 0:
+            return None
+        ev: PlatformEvent = self.queue[0]
+        rest: list[PlatformEvent] = []
+        i: int = 1
+        while i < len(self.queue):
+            rest.append(self.queue[i])
+            i = i + 1
+        self.queue = rest
+        return ev
+
+def _cleanup(dir_path: str) -> None:
+    if not nox.fs.is_dir(dir_path):
+        return
+    entries: list[str] = nox.fs.read_dir(dir_path)
+    i: int = 0
+    while i < len(entries):
+        sub: str = nox.path.join(dir_path, entries[i])
+        if nox.fs.is_dir(sub):
+            _cleanup(sub)
+        else:
+            nox.fs.remove_file(sub)
+        i = i + 1
+    nox.fs.remove_dir(dir_path)
+
+tmp_root: str = "build/test_v019_tmp"
+_cleanup(tmp_root)
+nox.fs.create_dir(tmp_root)
+
+# 1. OsAutostartBackend create / query / remove in scoped directory
+auto_dir: str = nox.path.join(tmp_root, "autostart")
+nox.fs.create_dir(auto_dir)
+auto_backend: OsAutostartBackend = OsAutostartBackend("dev.vela.parity", "/Applications/Vela.app/Contents/MacOS/Vela", auto_dir)
+auto_svc: AutostartService = AutostartService()
+auto_svc.backend = auto_backend
+pol_a: PolicyEngine = PolicyEngine()
+pol_a.add_allow("autostart.manage", "main", "vela://app")
+pol_a.freeze()
+prov_a: Provenance = Provenance("main", 1, 1, "vela://app", True)
+
+nox.test.assert_true(not auto_backend.query_enabled(), "autostart initially disabled")
+nox.test.assert_true(auto_svc.set_enabled(True, True, prov_a, pol_a, "vela://app", 1), "autostart enabled")
+nox.test.assert_true(auto_backend.query_enabled(), "autostart file created on disk")
+nox.test.assert_true(not auto_svc.set_enabled(False, True, prov_a, pol_a, "vela://app", 1), "autostart disabled")
+nox.test.assert_true(not auto_backend.query_enabled(), "autostart file removed on disable")
+
+# 2. Shell external URL strict metacharacter defense
+nox.test.assert_eq_str(validate_external_url("https://noxlang.com/docs"), "https://noxlang.com/docs", "clean URL passes")
+bad_meta: list[str] = [
+    "https://example.com/?a=1&b=2",
+    "https://example.com/;id",
+    "https://example.com/|sh",
+    "https://example.com/\"q\"",
+    "https://example.com/'q'"
+]
+mi: int = 0
+while mi < len(bad_meta):
+    u: str = bad_meta[mi]
+    mi = mi + 1
+    threw: bool = False
+    try:
+        validate_external_url(u)
+    except VelaError as ve:
+        threw = (ve.code == ERR_INVALID_CONFIG) or (ve.code == ERR_PERMISSION_DENIED)
+    nox.test.assert_true(threw, "rejected shell metacharacter URL: " + u)
+
+# 3. EventBus routing for EV_WINDOW_RESIZED/MOVED/FOCUSED/BLURRED/TRAY_CLICK/SHORTCUT
+adp: ParityFakeAdapter = ParityFakeAdapter()
+app: App = App(AppConfig("dev.vela.parity", "0.19.0", WindowSpec("main", "Parity", 800, 600)), adp)
+app.policy.add_allow("event:vela.window.resized", "main", "vela://app")
+app.policy.add_allow("event:vela.window.moved", "main", "vela://app")
+app.policy.add_allow("event:vela.window.focused", "main", "vela://app")
+app.policy.add_allow("event:vela.window.blurred", "main", "vela://app")
+app.policy.add_allow("event:vela.tray.click", "main", "vela://app")
+app.policy.add_allow("event:vela.shortcut.triggered", "main", "vela://app")
+app.start()
+rec: WindowRecord = app.create_window(WindowSpec("main", "Parity", 800, 600))
+app.events.subscribe("main", rec.webview_id, rec.nav_generation, "vela.window.resized")
+app.events.subscribe("main", rec.webview_id, rec.nav_generation, "vela.window.moved")
+app.events.subscribe("main", rec.webview_id, rec.nav_generation, "vela.window.focused")
+app.events.subscribe("main", rec.webview_id, rec.nav_generation, "vela.window.blurred")
+app.events.subscribe("main", rec.webview_id, rec.nav_generation, "vela.tray.click")
+app.events.subscribe("main", rec.webview_id, rec.nav_generation, "vela.shortcut.triggered")
+
+adp.push_ev(PlatformEvent(EV_WINDOW_RESIZED, rec.native_handle, 0, rec.nav_generation, True, "", "{\"width\":900,\"height\":700}"))
+adp.push_ev(PlatformEvent(EV_WINDOW_MOVED, rec.native_handle, 0, rec.nav_generation, True, "", "{\"x\":50,\"y\":60}"))
+adp.push_ev(PlatformEvent(EV_WINDOW_FOCUSED, rec.native_handle, 0, rec.nav_generation, True, "", "{}"))
+adp.push_ev(PlatformEvent(EV_WINDOW_BLURRED, rec.native_handle, 0, rec.nav_generation, True, "", "{}"))
+adp.push_ev(PlatformEvent(EV_TRAY_CLICK, 0, 0, 0, True, "", "{\"button\":\"left\"}"))
+adp.push_ev(PlatformEvent(EV_SHORTCUT, 0, 0, 0, True, "", "{\"shortcut_id\":1}"))
+
+proc_cnt: int = app.process_pending_events(16)
+nox.test.assert_eq_int(proc_cnt, 6, "processed all 6 new native UI events")
+joined_emitted: str = ""
+ei: int = 0
+while ei < len(adp.emitted):
+    joined_emitted = joined_emitted + adp.emitted[ei]
+    ei = ei + 1
+nox.test.assert_true(nox.strings.contains(joined_emitted, "vela.window.resized"), "emitted vela.window.resized")
+nox.test.assert_true(nox.strings.contains(joined_emitted, "vela.window.moved"), "emitted vela.window.moved")
+nox.test.assert_true(nox.strings.contains(joined_emitted, "vela.window.focused"), "emitted vela.window.focused")
+nox.test.assert_true(nox.strings.contains(joined_emitted, "vela.window.blurred"), "emitted vela.window.blurred")
+nox.test.assert_true(nox.strings.contains(joined_emitted, "vela.tray.click"), "emitted vela.tray.click")
+nox.test.assert_true(nox.strings.contains(joined_emitted, "vela.shortcut.triggered"), "emitted vela.shortcut.triggered")
+app.shutdown()
+
+# 4. Bridge drag region + Typed Frontend SDK contracts
+bridge_js: str = nox.fs.read_to_string("bridge/vela_bridge.js")
+nox.test.assert_true(nox.strings.contains(bridge_js, "data-vela-drag-region") and nox.strings.contains(bridge_js, "vela.window.start_drag"), "bridge supports data-vela-drag-region")
+nox.test.assert_true(nox.fs.is_file("bridge/vela_sdk.js") and nox.fs.is_file("bridge/vela_sdk.d.ts"), "SDK JS and TypeScript declaration files exist")
+sdk_js: str = nox.fs.read_to_string("bridge/vela_sdk.js")
+sdk_dts: str = nox.fs.read_to_string("bridge/vela_sdk.d.ts")
+mods: list[str] = ["windowApi", "fsApi", "dialogApi", "clipboardApi", "shellApi", "notificationApi", "storeApi", "eventsApi", "ptyApi"]
+ki: int = 0
+while ki < len(mods):
+    mname: str = mods[ki]
+    ki = ki + 1
+    nox.test.assert_true(nox.strings.contains(sdk_js, mname) and nox.strings.contains(sdk_dts, mname), "SDK exports " + mname)
+
+_cleanup(tmp_root)
+print("v019_tauri_parity_test: PASS")

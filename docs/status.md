@@ -447,6 +447,20 @@ Executed identical-contract release builds (`benchmarks/competitors/`) on `Mac16
   - Created [`vela/platform/windows/services.nox`](../vela/platform/windows/services.nox), [`vela/platform/linux/services.nox`](../vela/platform/linux/services.nox), [`vela/services/pty.nox`](../vela/services/pty.nox) (`PtySessionManager`), added `MacOSPtyBackend` in [`vela/platform/macos/services.nox`](../vela/platform/macos/services.nox), `get_bounds_json` in platform `adapter.nox` files, and `resize_window` / `set_window_bounds` in [`vela/core/app.nox`](../vela/core/app.nox).
 - **3. Real Windows MSI Packaging & CI Matrix**:
   - Added `render_wix_v3_msi_manifest` + `package_windows_msi` (`candle.exe`/`light.exe`) in [`vela/packager/windows.nox`](../vela/packager/windows.nox), `--format windows-msi` in [`vela/cli/main.nox`](../vela/cli/main.nox), and `VelaDemo-0.18.0.msi` build verification + `-lutil` in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
-- **4. Verification**:
+- **4. Verification (COMPLETE — `CI` `47563513431` 6/6 PASS, `Security Gates` `47563513523` PASS)**:
   - **Local (macOS arm64 — PASS)**: `noxc check`, ASan/UBSan `vela_abi_test: PASS (ABI v1, caps=0xff)`, `noxc test tests/` -> `41 passed, 0 failed (41 total)` (including [`v018_backends_and_pty_test.nox`](../tests/unit/v018_backends_and_pty_test.nox) & [`macos_live_pty_and_bounds_test.nox`](../tests/contract/macos_live_pty_and_bounds_test.nox)), `noxc build -o build/vela vela/cli/main.nox` (`vela 0.18.0`), and `./build/vela measure-source --json` (`prod_nox_loc: 9571` / `67.70%`, `all_nox_pct: 74.19%`).
+  - **Cross-OS CI (`47563513431`, commit `01b7a0e`) — 6/6 PASS**: Windows (`vela_abi_test: PASS (ABI v1, caps=0xd3)` + `webview2_live_probe: PASS` + WiX Toolset v3.14 **`VelaDemo-0.18.0.msi` (`2236416 bytes`)**), Linux (`velademo_0.18.0_amd64.deb` + `dpkg -i` verified), macOS (`✓`), and `Core Nox & Unit Tests` (`ubuntu-latest`, `macos-latest`, `windows-latest`). Tagged `v0.18.0` and submitted via `noxc publish mburakmmm/vela --ref v0.18.0 --source mixed` (`Release Gate & Publish`: `47564413931`).
+
+---
+
+## v0.19.0 Tauri-Parity Desktop Services, Window Events, SDK & Live Watch (2026-12-05)
+
+- **1. Native Window Lifecycle Events, Drag Region, DevTools & Context Menus**:
+  - Extended [`native/include/vela_platform.h`](../native/include/vela_platform.h), [`native/macos/vela_macos.m`](../native/macos/vela_macos.m), [`native/windows/vela_windows.cpp`](../native/windows/vela_windows.cpp), [`native/linux/vela_linux.c`](../native/linux/vela_linux.c), and [`vela/core/app.nox`](../vela/core/app.nox) with `EV_WINDOW_{RESIZED,MOVED,FOCUSED,BLURRED}`, `EV_TRAY_CLICK`, `EV_SHORTCUT`, `vela_window_start_drag`, `vela_webview_open_devtools`, and `vela_menu_popup`.
+- **2. Windows & Linux Parity + OS Desktop Backends**:
+  - Wired Windows `DwmSetWindowAttribute` (Mica/Acrylic), WebView2 `ClearBrowsingDataAll` / `PrintToPdf` / `CapturePreview`, `CreateMutexW`, `CredWriteW`, `RegisterHotKey`; Linux GTK `drag_drop`, WebKit `webkit_print_operation_print`, `flock`, `notify-send`; macOS `flock`, `Security.framework` Keychain, `NSEvent` shortcut monitor; plus [`vela/services/autostart_power.nox`](../vela/services/autostart_power.nox) (`OsAutostartBackend`) and [`vela/services/shell.nox`](../vela/services/shell.nox) (`open_external_url_live`).
+- **3. Typed Frontend SDK & Workspace `vela dev --watch`**:
+  - Added `[data-vela-drag-region]` to [`bridge/vela_bridge.js`](../bridge/vela_bridge.js), created [`bridge/vela_sdk.js`](../bridge/vela_sdk.js) & [`bridge/vela_sdk.d.ts`](../bridge/vela_sdk.d.ts), and upgraded [`vela/cli/main.nox`](../vela/cli/main.nox) `_cmd_dev` to workspace-wide `ScopedFsWatcher`.
+- **4. Verification**:
+  - **Local (macOS arm64 — PASS)**: `noxc check`, `node --check`, ASan/UBSan `vela_abi_test: PASS (ABI v1, caps=0xff)`, `noxc test tests/` -> `43 passed, 0 failed (43 total)` (including [`v019_tauri_parity_test.nox`](../tests/unit/v019_tauri_parity_test.nox) & [`macos_live_v019_parity_test.nox`](../tests/contract/macos_live_v019_parity_test.nox)), `noxc build -o build/vela vela/cli/main.nox` (`vela 0.19.0`), and `./build/vela measure-source --json` (`prod_nox_loc: 10004` / `63.53%`, `all_nox_pct: 70.71%`).
   - **Windows & Linux CI Verification**: `PENDING CI RUN` (awaiting `origin/main` workflow results).

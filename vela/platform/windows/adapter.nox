@@ -37,6 +37,11 @@ extern def vela_screen_get_monitors_json(host_handle: int) -> ptr from "build/ve
 extern def vela_screen_cursor_pos_json(host_handle: int) -> ptr from "build/vela_windows.dll"
 extern def vela_menu_set_app_menu(host_handle: int, items_spec: str) -> i32 from "build/vela_windows.dll"
 extern def vela_tray_set(host_handle: int, visible: i32, tooltip: str) -> i32 from "build/vela_windows.dll"
+extern def vela_window_start_drag(host_handle: int, window_id: int) -> i32 from "build/vela_windows.dll"
+extern def vela_webview_open_devtools(host_handle: int, window_id: int) -> i32 from "build/vela_windows.dll"
+extern def vela_menu_popup(host_handle: int, window_id: int, items_spec: str) -> i32 from "build/vela_windows.dll"
+extern def vela_single_instance_try_lock(host_handle: int, lock_id: str) -> i32 from "build/vela_windows.dll"
+extern def vela_single_instance_unlock(host_handle: int) -> i32 from "build/vela_windows.dll"
 
 extern def vela_platform_wake(host_handle: int) -> i32 from "build/vela_windows.dll"
 extern def vela_platform_pump_once(host_handle: int, timeout_ms: i32) -> i32 from "build/vela_windows.dll"
@@ -203,6 +208,32 @@ class WindowsPlatformAdapter:
         if rc != 0:
             _raise_win_err("vela_window_get_bounds_json", rc)
         return nox.ffi.cstr(p)
+
+    def start_drag(self, native_handle: int) -> None:
+        rc: int = int(vela_window_start_drag(self.host_handle, native_handle))
+        if rc != 0:
+            _raise_win_err("vela_window_start_drag", rc)
+
+    def open_devtools(self, native_handle: int) -> None:
+        rc: int = int(vela_webview_open_devtools(self.host_handle, native_handle))
+        if rc != 0:
+            _raise_win_err("vela_webview_open_devtools", rc)
+
+    def popup_menu(self, native_handle: int, items_spec: str) -> None:
+        rc: int = int(vela_menu_popup(self.host_handle, native_handle, items_spec))
+        if rc != 0:
+            _raise_win_err("vela_menu_popup", rc)
+
+    def try_single_instance_lock(self, lock_id: str) -> bool:
+        r: int = int(vela_single_instance_try_lock(self.host_handle, lock_id))
+        if r < 0:
+            _raise_win_err("vela_single_instance_try_lock", -r)
+        return r != 0
+
+    def unlock_single_instance(self) -> None:
+        rc: int = int(vela_single_instance_unlock(self.host_handle))
+        if rc != 0:
+            _raise_win_err("vela_single_instance_unlock", rc)
 
     def emit_event(self, native_handle: int, expected_nav_gen: int, json_payload: str) -> None:
         rc: int = int(vela_webview_eval_bridge_event(self.host_handle, native_handle, expected_nav_gen, json_payload))
