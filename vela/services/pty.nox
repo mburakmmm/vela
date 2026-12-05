@@ -1,0 +1,182 @@
+# Vela embedded PTY session service (allowlisted shells, scoped cwd, bounded quota, policy-gated).
+
+import nox.fs
+import nox.path
+import nox.strings
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_INVALID_STATE, ERR_NOT_FOUND, ERR_PAYLOAD_TOO_LARGE, ERR_PERMISSION_DENIED, VelaError
+from vela.security.path import validate_scoped_path
+from vela.security.policy import PolicyEngine, Provenance
+
+MAX_PTY_WRITE_BYTES: int = 65536
+
+protocol PtyBackend:
+    def spawn_pty(self, shell_path: str, cwd: str, cols: int, rows: int) -> int:
+        pass
+
+    def write_pty(self, pty_id: int, data: str) -> None:
+        pass
+
+    def read_pty(self, pty_id: int, max_bytes: int) -> str:
+        pass
+
+    def resize_pty(self, pty_id: int, cols: int, rows: int) -> None:
+        pass
+
+    def is_pty_alive(self, pty_id: int) -> bool:
+        pass
+
+    def close_pty(self, pty_id: int) -> None:
+        pass
+
+class InMemoryPtyBackend:
+    next_id: int
+    alive: dict[int, bool]
+    buffers: dict[int, str]
+    last_cols: dict[int, int]
+    last_rows: dict[int, int]
+
+    def __init__(self) -> None:
+        self.next_id = 1
+        self.alive = {}
+        self.buffers = {}
+        self.last_cols = {}
+        self.last_rows = {}
+
+    def spawn_pty(self, shell_path: str, cwd: str, cols: int, rows: int) -> int:
+        pid: int = self.next_id
+        self.next_id = self.next_id + 1
+        self.alive[pid] = True
+        self.buffers[pid] = "spawned:" + shell_path + "@" + cwd
+        self.last_cols[pid] = cols
+        self.last_rows[pid] = rows
+        return pid
+
+    def write_pty(self, pty_id: int, data: str) -> None:
+        if not pty_id in self.alive or not self.alive[pty_id]:
+            raise VelaError(ERR_NOT_FOUND, "pty session not active: " + str(pty_id))
+        self.buffers[pty_id] = self.buffers[pty_id] + "|" + data
+
+    def read_pty(self, pty_id: int, max_bytes: int) -> str:
+        if not pty_id in self.alive:
+            raise VelaError(ERR_NOT_FOUND, "unknown pty session: " + str(pty_id))
+        cur: str = self.buffers[pty_id]
+        if len(cur) > max_bytes:
+            out: str = cur[0:max_bytes]
+            self.buffers[pty_id] = cur[max_bytes:len(cur)]
+            return out
+        self.buffers[pty_id] = ""
+        return cur
+
+    def resize_pty(self, pty_id: int, cols: int, rows: int) -> None:
+        if not pty_id in self.alive:
+            raise VelaError(ERR_NOT_FOUND, "unknown pty session: " + str(pty_id))
+        self.last_cols[pty_id] = cols
+        self.last_rows[pty_id] = rows
+
+    def is_pty_alive(self, pty_id: int) -> bool:
+        if not pty_id in self.alive:
+            return False
+        return self.alive[pty_id]
+
+    def close_pty(self, pty_id: int) -> None:
+        if pty_id in self.alive:
+            self.alive[pty_id] = False
+
+class PtySessionManager:
+    backend: PtyBackend
+    workspace_root: str
+    allowed_shells: list[str]
+    max_sessions: int
+    active_ids: dict[int, bool]
+
+    def __init__(self, backend: PtyBackend, workspace_root: str, allowed_shells: list[str], max_sessions: int = 8) -> None:
+        if max_sessions <= 0 or max_sessions > 16:
+            raise VelaError(ERR_INVALID_CONFIG, "max_sessions must be in 1..16")
+        if not nox.fs.is_dir(workspace_root):
+            nox.fs.create_dir(workspace_root)
+        self.backend = backend
+        self.workspace_root = nox.path.canonicalize(workspace_root)
+        self.allowed_shells = allowed_shells
+        self.max_sessions = max_sessions
+        self.active_ids = {}
+
+    def _is_shell_allowed(self, shell_path: str) -> bool:
+        s: str = nox.strings.trim(shell_path)
+        if len(s) == 0:
+            return False
+        i: int = 0
+        while i < len(self.allowed_shells):
+            if self.allowed_shells[i] == s:
+                return True
+            i = i + 1
+        return False
+
+    def _resolve_cwd(self, relative_cwd: str) -> str:
+        t: str = nox.strings.trim(relative_cwd)
+        if len(t) == 0 or t == ".":
+            return self.workspace_root
+        resolved: str = validate_scoped_path(self.workspace_root, t)
+        if not nox.fs.is_dir(resolved):
+            raise VelaError(ERR_NOT_FOUND, "pty cwd directory does not exist: " + t)
+        return resolved
+
+    def _validate_size(self, cols: int, rows: int) -> None:
+        if cols < 10 or cols > 500 or rows < 4 or rows > 200:
+            raise VelaError(ERR_INVALID_CONFIG, "pty dimensions out of bounds (cols 10..500, rows 4..200)")
+
+    def spawn_session(self, shell_path: str, relative_cwd: str, cols: int, rows: int, prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> int:
+        policy.authorize("pty.spawn", prov, expected_origin, expected_nav_gen)
+        if len(self.active_ids) >= self.max_sessions:
+            raise VelaError(ERR_INVALID_STATE, "pty session quota reached")
+        if not self._is_shell_allowed(shell_path):
+            raise VelaError(ERR_PERMISSION_DENIED, "pty shell not allowlisted: " + shell_path)
+        self._validate_size(cols, rows)
+        cwd: str = self._resolve_cwd(relative_cwd)
+        pty_id: int = self.backend.spawn_pty(nox.strings.trim(shell_path), cwd, cols, rows)
+        self.active_ids[pty_id] = True
+        return pty_id
+
+    def write(self, pty_id: int, data: str, prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> None:
+        policy.authorize("pty.write", prov, expected_origin, expected_nav_gen)
+        if not pty_id in self.active_ids:
+            raise VelaError(ERR_NOT_FOUND, "unknown pty session: " + str(pty_id))
+        if nox.strings.byte_len(data) > MAX_PTY_WRITE_BYTES:
+            raise VelaError(ERR_PAYLOAD_TOO_LARGE, "pty write payload exceeds 64 KiB")
+        self.backend.write_pty(pty_id, data)
+
+    def read(self, pty_id: int, max_bytes: int, prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> str:
+        policy.authorize("pty.read", prov, expected_origin, expected_nav_gen)
+        if not pty_id in self.active_ids:
+            raise VelaError(ERR_NOT_FOUND, "unknown pty session: " + str(pty_id))
+        if max_bytes <= 0 or max_bytes > MAX_PTY_WRITE_BYTES:
+            raise VelaError(ERR_INVALID_CONFIG, "pty read max_bytes must be 1..65536")
+        return self.backend.read_pty(pty_id, max_bytes)
+
+    def resize(self, pty_id: int, cols: int, rows: int, prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> None:
+        policy.authorize("pty.resize", prov, expected_origin, expected_nav_gen)
+        if not pty_id in self.active_ids:
+            raise VelaError(ERR_NOT_FOUND, "unknown pty session: " + str(pty_id))
+        self._validate_size(cols, rows)
+        self.backend.resize_pty(pty_id, cols, rows)
+
+    def is_alive(self, pty_id: int) -> bool:
+        if not pty_id in self.active_ids:
+            return False
+        return self.backend.is_pty_alive(pty_id)
+
+    def close(self, pty_id: int, prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> None:
+        policy.authorize("pty.close", prov, expected_origin, expected_nav_gen)
+        if not pty_id in self.active_ids:
+            return
+        self.backend.close_pty(pty_id)
+        del self.active_ids[pty_id]
+
+    def close_all(self) -> None:
+        ids: list[int] = []
+        for pid in self.active_ids:
+            ids.append(pid)
+        i: int = 0
+        while i < len(ids):
+            self.backend.close_pty(ids[i])
+            del self.active_ids[ids[i]]
+            i = i + 1

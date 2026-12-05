@@ -174,6 +174,15 @@ VELA_API const char *vela_screen_cursor_pos_json(uint64_t host_handle);
 VELA_API int32_t vela_menu_set_app_menu(uint64_t host_handle, const char *items_spec);
 VELA_API int32_t vela_tray_set(uint64_t host_handle, int32_t visible, const char *tooltip);
 
+/* v0.18.0 window bounds query and embedded PTY terminal leaf hooks. */
+VELA_API const char *vela_window_get_bounds_json(uint64_t host_handle, uint64_t window_id);
+VELA_API uint64_t vela_pty_spawn(uint64_t host_handle, const char *shell_path, const char *cwd, int32_t cols, int32_t rows);
+VELA_API int32_t vela_pty_write(uint64_t host_handle, uint64_t pty_id, const char *utf8_data, int32_t data_len);
+VELA_API const char *vela_pty_read(uint64_t host_handle, uint64_t pty_id, int32_t max_bytes);
+VELA_API int32_t vela_pty_resize(uint64_t host_handle, uint64_t pty_id, int32_t cols, int32_t rows);
+VELA_API int32_t vela_pty_is_alive(uint64_t host_handle, uint64_t pty_id);
+VELA_API int32_t vela_pty_close(uint64_t host_handle, uint64_t pty_id);
+
 #ifdef __cplusplus
 }
 #endif

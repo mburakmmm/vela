@@ -123,6 +123,17 @@ class App:
         self.platform.load_url(nh, url)
         return rec
 
+    def set_window_bounds(self, window_id: str, x: int, y: int, width: int, height: int) -> None:
+        if width <= 0 or height <= 0:
+            raise VelaError(ERR_INVALID_CONFIG, "window width and height must be positive")
+        rec: WindowRecord = self.windows.get(window_id)
+        self.platform.set_bounds(rec.native_handle, x, y, width, height)
+        rec.width = width
+        rec.height = height
+
+    def resize_window(self, window_id: str, width: int, height: int) -> None:
+        self.set_window_bounds(window_id, 0, 0, width, height)
+
     def close_window(self, window_id: str) -> None:
         if not self.windows.has_window(window_id):
             return

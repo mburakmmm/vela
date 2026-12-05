@@ -1,0 +1,51 @@
+# Live macOS contract test for real forkpty + NSWindow get_bounds_json.
+
+import nox.json
+import nox.strings
+import nox.test
+import nox.time
+from nox.json import JsonValue
+from vela.platform.adapter import WIN_FLAG_EPHEMERAL_PROFILE, WIN_FLAG_HIDDEN, WIN_FLAG_RESIZABLE
+from vela.platform.macos.adapter import MacOSPlatformAdapter
+from vela.platform.macos.services import MacOSPtyBackend
+
+mac: MacOSPlatformAdapter = MacOSPlatformAdapter()
+mac.start()
+
+# 1. Live forkpty session test (/bin/sh echo, resize, wait/read, close)
+pty: MacOSPtyBackend = MacOSPtyBackend(mac.host_handle)
+pid: int = pty.spawn_pty("/bin/sh", "", 80, 24)
+nox.test.assert_true(pid > 0, "forkpty spawned valid pty id")
+nox.test.assert_true(pty.is_pty_alive(pid), "spawned /bin/sh pty is alive")
+
+pty.resize_pty(pid, 100, 30)
+pty.write_pty(pid, "echo vela_pty_ok\n")
+
+collected: str = ""
+attempts: int = 0
+while attempts < 50 and not nox.strings.contains(collected, "vela_pty_ok"):
+    chunk: str = pty.read_pty(pid, 4096)
+    if len(chunk) > 0:
+        collected = collected + chunk
+    else:
+        nox.time.sleep_ms(20)
+    attempts = attempts + 1
+
+nox.test.assert_true(nox.strings.contains(collected, "vela_pty_ok"), "live PTY echoed vela_pty_ok")
+pty.close_pty(pid)
+nox.test.assert_true(not pty.is_pty_alive(pid), "closed PTY is no longer alive")
+
+# 2. Live hidden NSWindow set_bounds + get_bounds_json check
+wid: int = mac.create_window("Bounds Probe", 320, 240, WIN_FLAG_HIDDEN + WIN_FLAG_RESIZABLE + WIN_FLAG_EPHEMERAL_PROFILE)
+nox.test.assert_true(wid > 0, "hidden window created for bounds probe")
+mac.set_bounds(wid, 100, 120, 640, 480)
+b_json: str = mac.get_bounds_json(wid)
+b_obj: JsonValue = nox.json.parse(b_json)
+bw: int = nox.json.read_int(nox.json.get(b_obj, "width"))
+bh: int = nox.json.read_int(nox.json.get(b_obj, "height"))
+nox.test.assert_eq_int(bw, 640, "window bounds width matches 640")
+nox.test.assert_eq_int(bh, 480, "window bounds height matches 480")
+
+mac.destroy_window(wid)
+mac.shutdown()
+print("macos_live_pty_and_bounds_test: PASS (pty=ok, bounds=640x480)")

@@ -112,6 +112,13 @@ int main(void) {
     assert(vela_platform_destroy(0) == VELA_ERR_INVALID_HANDLE);
 
     /* Stale handle after destroy fails cleanly */
+    /* Null-host / invalid-handle checks for v0.18.0 bounds and PTY hooks */
+    const char *bounds_zero = vela_window_get_bounds_json(0ULL, 1ULL);
+    assert(bounds_zero != NULL);
+    assert(vela_last_error_code() == VELA_ERR_INVALID_HANDLE);
+    assert(vela_pty_spawn(0ULL, "/bin/sh", "", 80, 24) == 0ULL);
+    assert(vela_pty_close(0ULL, 1ULL) == VELA_ERR_INVALID_HANDLE);
+
     assert(vela_window_destroy(host, 1ULL) == VELA_ERR_INVALID_HANDLE);
 
     printf("vela_abi_test: PASS (ABI v%u, caps=0x%x)\n", vela_platform_abi_version(), caps);

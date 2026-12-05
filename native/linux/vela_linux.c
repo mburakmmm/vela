@@ -11,15 +11,23 @@
 #include <webkit2/webkit2.h>
 #include "vela_platform.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
+#include <pty.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #define VELA_EVENT_QUEUE_CAP 1024u
 #define VELA_MAX_WINDOWS 128u
 #define VELA_MAX_PENDING_REQS 512u
+#define VELA_MAX_PTYS 16u
 #define VELA_HOST_MAGIC 0x56454C414C494E58ULL
 
 static int32_t g_last_err_code = VELA_OK;
@@ -55,8 +63,16 @@ typedef struct {
     struct VelaHostState *host;
 } VelaWinSlot;
 
+typedef struct {
+    uint64_t pty_id;
+    int32_t active;
+    int32_t exited;
+    int master_fd;
+    pid_t pid;
+} VelaPtySlot;
+
 typedef struct VelaHostState {
-    uint64_t magic, handle_id, next_window_id, next_request_id;
+    uint64_t magic, handle_id, next_window_id, next_request_id, next_pty_id;
     int32_t closed, has_current, gtk_ready, gtk_thread_started;
     int32_t call_pending, call_done, stop_thread;
     pthread_t main_thread, gtk_thread;
@@ -65,6 +81,7 @@ typedef struct VelaHostState {
     void (*call_fn)(void *);
     void *call_arg;
     VelaWinSlot windows[VELA_MAX_WINDOWS];
+    VelaPtySlot ptys[VELA_MAX_PTYS];
     VelaPendingReq pending[VELA_MAX_PENDING_REQS];
     VelaQueuedEvent queue[VELA_EVENT_QUEUE_CAP], current_event;
     uint32_t q_head, q_tail, q_count;
@@ -405,6 +422,7 @@ uint64_t vela_platform_create(uint32_t expected_abi) {
     g_host->handle_id = g_next_host_id++;
     g_host->next_window_id = 1;
     g_host->next_request_id = 1;
+    g_host->next_pty_id = 1;
     g_host->main_thread = pthread_self();
     pthread_mutex_init(&g_host->lock, NULL);
     pthread_mutex_init(&g_host->call_lock, NULL);
@@ -455,6 +473,19 @@ int32_t vela_platform_destroy(uint64_t h) {
     }
 
     pthread_mutex_lock(&host->lock);
+    for (uint32_t pi = 0; pi < VELA_MAX_PTYS; pi++) {
+        VelaPtySlot *ps = &host->ptys[pi];
+        if (ps->active) {
+            if (ps->master_fd >= 0) close(ps->master_fd);
+            if (!ps->exited && ps->pid > 0) {
+                kill(ps->pid, SIGHUP);
+                waitpid(ps->pid, NULL, WNOHANG);
+            }
+            memset(ps, 0, sizeof(*ps));
+            ps->master_fd = -1;
+            ps->pid = -1;
+        }
+    }
     while (host->q_count > 0) {
         free_ev(&host->queue[host->q_head]);
         host->q_head = (host->q_head + 1u) % VELA_EVENT_QUEUE_CAP;
@@ -1327,4 +1358,206 @@ int32_t vela_tray_set(uint64_t h, int32_t visible, const char *tooltip) {
     if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
     if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
     return fail_err(VELA_ERR_UNSUPPORTED, "tray unsupported without AppIndicator portal");
+}
+
+static void do_window_get_bounds_json(void *arg) {
+    VelaLinuxCall *c = (VelaLinuxCall *)arg;
+    pthread_mutex_lock(&c->host->lock);
+    VelaWinSlot *s = find_win_locked(c->host, c->wid);
+    GtkWidget *win = s ? s->window : NULL;
+    pthread_mutex_unlock(&c->host->lock);
+    if (!win) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid window"); c->out_s = "{}"; return; }
+    gint x = 0, y = 0, w = 0, h = 0;
+    gtk_window_get_position(GTK_WINDOW(win), &x, &y);
+    gtk_window_get_size(GTK_WINDOW(win), &w, &h);
+    char buf[128];
+    snprintf(buf, sizeof(buf), "{\"x\":%d,\"y\":%d,\"width\":%d,\"height\":%d}", (int)x, (int)y, (int)w, (int)h);
+    fail_err(VELA_OK, "");
+    c->out_s = set_linux_service_str(c->host, buf);
+}
+
+const char *vela_window_get_bounds_json(uint64_t h, uint64_t wid) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return "{}"; }
+    if (!is_main_thread(host)) { fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required"); return "{}"; }
+    VelaLinuxCall c = {0};
+    c.host = host; c.wid = wid;
+    gtk_run_sync(host, do_window_get_bounds_json, &c);
+    return c.out_s ? c.out_s : "{}";
+}
+
+static VelaPtySlot *find_pty_locked(VelaHostState *host, uint64_t pid_id) {
+    if (!pid_id) return NULL;
+    for (uint32_t i = 0; i < VELA_MAX_PTYS; i++) {
+        if (host->ptys[i].active && host->ptys[i].pty_id == pid_id) return &host->ptys[i];
+    }
+    return NULL;
+}
+
+uint64_t vela_pty_spawn(uint64_t h, const char *shell_path, const char *cwd, int32_t cols, int32_t rows) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return 0; }
+    if (!shell_path || !shell_path[0]) { fail_err(VELA_ERR_INVALID_ARG, "shell_path required"); return 0; }
+    if (cols < 10 || cols > 500 || rows < 4 || rows > 200) { fail_err(VELA_ERR_INVALID_ARG, "cols/rows out of range"); return 0; }
+
+    pthread_mutex_lock(&host->lock);
+    VelaPtySlot *free_slot = NULL;
+    for (uint32_t i = 0; i < VELA_MAX_PTYS; i++) {
+        if (!host->ptys[i].active) { free_slot = &host->ptys[i]; break; }
+    }
+    pthread_mutex_unlock(&host->lock);
+    if (!free_slot) { fail_err(VELA_ERR_QUEUE_FULL, "pty slot limit reached"); return 0; }
+
+    struct winsize ws;
+    memset(&ws, 0, sizeof(ws));
+    ws.ws_row = (unsigned short)rows;
+    ws.ws_col = (unsigned short)cols;
+    int master_fd = -1;
+    pid_t pid = forkpty(&master_fd, NULL, NULL, &ws);
+    if (pid < 0) {
+        fail_err(VELA_ERR_PLATFORM, "forkpty failed");
+        return 0;
+    }
+    if (pid == 0) {
+        if (cwd && cwd[0]) {
+            if (chdir(cwd) != 0) _exit(126);
+        }
+        setenv("TERM", "xterm-256color", 1);
+        execl(shell_path, shell_path, (char *)NULL);
+        _exit(127);
+    }
+    int flags = fcntl(master_fd, F_GETFL, 0);
+    if (flags >= 0) fcntl(master_fd, F_SETFL, flags | O_NONBLOCK);
+
+    pthread_mutex_lock(&host->lock);
+    uint64_t new_id = 0;
+    VelaPtySlot *slot = NULL;
+    for (uint32_t i = 0; i < VELA_MAX_PTYS; i++) {
+        if (!host->ptys[i].active) { slot = &host->ptys[i]; break; }
+    }
+    if (slot) {
+        new_id = host->next_pty_id++;
+        slot->active = 1;
+        slot->exited = 0;
+        slot->pty_id = new_id;
+        slot->master_fd = master_fd;
+        slot->pid = pid;
+    }
+    pthread_mutex_unlock(&host->lock);
+    if (!new_id) {
+        close(master_fd);
+        kill(pid, SIGHUP);
+        waitpid(pid, NULL, 0);
+        fail_err(VELA_ERR_QUEUE_FULL, "pty slot limit reached");
+        return 0;
+    }
+    fail_err(VELA_OK, "");
+    return new_id;
+}
+
+int32_t vela_pty_write(uint64_t h, uint64_t pty_id, const char *utf8_data, int32_t data_len) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!utf8_data || data_len < 0) return fail_err(VELA_ERR_INVALID_ARG, "invalid pty write data");
+    if (data_len == 0) return fail_err(VELA_OK, "");
+    pthread_mutex_lock(&host->lock);
+    VelaPtySlot *s = find_pty_locked(host, pty_id);
+    int fd = s ? s->master_fd : -1;
+    pthread_mutex_unlock(&host->lock);
+    if (fd < 0) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid pty id");
+    ssize_t wr = write(fd, utf8_data, (size_t)data_len);
+    if (wr < 0) return fail_err(VELA_ERR_PLATFORM, "pty write failed");
+    return fail_err(VELA_OK, "");
+}
+
+const char *vela_pty_read(uint64_t h, uint64_t pty_id, int32_t max_bytes) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return ""; }
+    if (max_bytes <= 0) { fail_err(VELA_ERR_INVALID_ARG, "max_bytes must be positive"); return ""; }
+    int32_t cap = max_bytes > 65536 ? 65536 : max_bytes;
+    pthread_mutex_lock(&host->lock);
+    VelaPtySlot *s = find_pty_locked(host, pty_id);
+    int fd = s ? s->master_fd : -1;
+    pthread_mutex_unlock(&host->lock);
+    if (fd < 0) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid pty id"); return ""; }
+    char *buf = (char *)malloc((size_t)cap + 1u);
+    if (!buf) { fail_err(VELA_ERR_PLATFORM, "oom"); return ""; }
+    ssize_t n = read(fd, buf, (size_t)cap);
+    if (n < 0) {
+        free(buf);
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EIO) {
+            fail_err(VELA_OK, "");
+            return set_linux_service_str(host, "");
+        }
+        fail_err(VELA_ERR_PLATFORM, "pty read failed");
+        return "";
+    }
+    buf[n] = '\0';
+    for (ssize_t i = 0; i < n; i++) {
+        if (buf[i] == '\0') buf[i] = ' ';
+    }
+    fail_err(VELA_OK, "");
+    const char *res = set_linux_service_str(host, buf);
+    free(buf);
+    return res;
+}
+
+int32_t vela_pty_resize(uint64_t h, uint64_t pty_id, int32_t cols, int32_t rows) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (cols < 10 || cols > 500 || rows < 4 || rows > 200) return fail_err(VELA_ERR_INVALID_ARG, "cols/rows out of range");
+    pthread_mutex_lock(&host->lock);
+    VelaPtySlot *s = find_pty_locked(host, pty_id);
+    int fd = s ? s->master_fd : -1;
+    pthread_mutex_unlock(&host->lock);
+    if (fd < 0) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid pty id");
+    struct winsize ws;
+    memset(&ws, 0, sizeof(ws));
+    ws.ws_row = (unsigned short)rows;
+    ws.ws_col = (unsigned short)cols;
+    if (ioctl(fd, TIOCSWINSZ, &ws) != 0) return fail_err(VELA_ERR_PLATFORM, "TIOCSWINSZ failed");
+    return fail_err(VELA_OK, "");
+}
+
+int32_t vela_pty_is_alive(uint64_t h, uint64_t pty_id) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return 0; }
+    pthread_mutex_lock(&host->lock);
+    VelaPtySlot *s = find_pty_locked(host, pty_id);
+    if (!s) { pthread_mutex_unlock(&host->lock); fail_err(VELA_OK, ""); return 0; }
+    int32_t alive = 0;
+    if (!s->exited && s->pid > 0) {
+        int st = 0;
+        pid_t r = waitpid(s->pid, &st, WNOHANG);
+        if (r == 0) {
+            alive = 1;
+        } else {
+            s->exited = 1;
+            s->pid = -1;
+            alive = 0;
+        }
+    }
+    pthread_mutex_unlock(&host->lock);
+    fail_err(VELA_OK, "");
+    return alive;
+}
+
+int32_t vela_pty_close(uint64_t h, uint64_t pty_id) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    pthread_mutex_lock(&host->lock);
+    VelaPtySlot *s = find_pty_locked(host, pty_id);
+    if (!s) { pthread_mutex_unlock(&host->lock); return fail_err(VELA_ERR_INVALID_HANDLE, "invalid pty id"); }
+    int fd = s->master_fd;
+    pid_t pid = s->exited ? -1 : s->pid;
+    memset(s, 0, sizeof(*s));
+    s->master_fd = -1;
+    s->pid = -1;
+    pthread_mutex_unlock(&host->lock);
+    if (fd >= 0) close(fd);
+    if (pid > 0) {
+        kill(pid, SIGHUP);
+        waitpid(pid, NULL, WNOHANG);
+    }
+    return fail_err(VELA_OK, "");
 }

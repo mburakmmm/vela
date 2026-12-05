@@ -12,5 +12,6 @@ def plugin_command_specs() -> list[PluginCommandDef]:
     specs: list[PluginCommandDef] = []
     specs.append(PluginCommandDef("websocket.connect", "mutate"))
     specs.append(PluginCommandDef("websocket.send", "mutate"))
+    specs.append(PluginCommandDef("websocket.recv", "read"))
     specs.append(PluginCommandDef("websocket.close", "mutate"))
     return specs

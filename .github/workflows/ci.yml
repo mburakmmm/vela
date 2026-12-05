@@ -78,6 +78,9 @@ jobs:
             vela/platform/windows/adapter.nox \
             vela/services/fs.nox \
             vela/services/fs_watch.nox \
+            vela/services/sqlite_store.nox \
+            vela/services/ws_client.nox \
+            vela/services/pty.nox \
             vela/services/storage.nox \
             vela/services/shell.nox \
             vela/services/process_runner.nox \
@@ -270,7 +273,7 @@ jobs:
           gcc -shared -fPIC -g -Wall -Wextra -Werror \
             -I native/include $(pkg-config --cflags webkit2gtk-4.1 gtk+-3.0) \
             native/linux/vela_linux.c \
-            $(pkg-config --libs webkit2gtk-4.1 gtk+-3.0) -lpthread \
+            $(pkg-config --libs webkit2gtk-4.1 gtk+-3.0) -lpthread -lutil \
             -o build/libvela_linux.so
           ls -lh build/libvela_linux.so
 
@@ -287,6 +290,7 @@ jobs:
           WEBKIT_DISABLE_DMABUF_RENDERER: "1"
         run: |
           noxc check vela/platform/linux/adapter.nox
+          noxc check vela/platform/linux/services.nox
           noxc check tests/linux/xvfb_webview_probe.nox
           noxc build -o build/xvfb_probe tests/linux/xvfb_webview_probe.nox
           set +e
@@ -302,10 +306,10 @@ jobs:
       - name: Build real Linux .deb package, install via dpkg, and verify
         run: |
           noxc build -o build/vela vela/cli/main.nox
-          ./build/vela package --format linux-deb --name VelaDemo --version 0.17.0 --id dev.vela.demo --bin build/vela --shim build/libvela_linux.so --out-dir build/deb_out
-          dpkg-deb --info build/deb_out/velademo_0.17.0_amd64.deb
-          dpkg-deb --contents build/deb_out/velademo_0.17.0_amd64.deb
-          sudo dpkg -i build/deb_out/velademo_0.17.0_amd64.deb
+          ./build/vela package --format linux-deb --name VelaDemo --version 0.18.0 --id dev.vela.demo --bin build/vela --shim build/libvela_linux.so --out-dir build/deb_out
+          dpkg-deb --info build/deb_out/velademo_0.18.0_amd64.deb
+          dpkg-deb --contents build/deb_out/velademo_0.18.0_amd64.deb
+          sudo dpkg -i build/deb_out/velademo_0.18.0_amd64.deb
           test -f /usr/lib/velademo/libvela_linux.so
           /usr/bin/velademo version
 
@@ -352,9 +356,20 @@ jobs:
         run: |
           $env:PATH = "$PWD\build;$env:PATH"
           noxc check vela/platform/windows/adapter.nox
+          noxc check vela/platform/windows/services.nox
           noxc check tests/windows/webview2_live_probe.nox
           noxc build -o build\webview2_probe.exe tests/windows/webview2_live_probe.nox
           .\build\webview2_probe.exe
           $ec = $LASTEXITCODE
           Write-Host "webview2_probe exit code: $ec"
           if ($ec -ne 0) { exit $ec }
+
+      - name: Build real Windows MSI installer via WiX Toolset v3.14
+        shell: powershell
+        run: |
+          noxc build -o build\vela.exe vela/cli/main.nox
+          .\build\vela.exe package --format windows-msi --name VelaDemo --version 0.18.0 --bin build\vela.exe --shim build\vela_windows.dll --out-dir build\msi_out
+          if (-not (Test-Path "build\msi_out\VelaDemo-0.18.0.msi")) { throw "Missing build\msi_out\VelaDemo-0.18.0.msi" }
+          $msi = Get-Item "build\msi_out\VelaDemo-0.18.0.msi"
+          if ($msi.Length -le 0) { throw "Empty MSI installer" }
+          Write-Host "MSI built: $($msi.FullName) ($($msi.Length) bytes)"

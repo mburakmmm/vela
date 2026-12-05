@@ -17,6 +17,7 @@ extern def vela_window_create(host_handle: int, title: str, width: i32, height: 
 extern def vela_window_destroy(host_handle: int, window_id: int) -> i32 from "build/libvela_macos.dylib"
 extern def vela_window_set_title(host_handle: int, window_id: int, title: str) -> i32 from "build/libvela_macos.dylib"
 extern def vela_window_set_bounds(host_handle: int, window_id: int, x: i32, y: i32, w: i32, h: i32) -> i32 from "build/libvela_macos.dylib"
+extern def vela_window_get_bounds_json(host_handle: int, window_id: int) -> ptr from "build/libvela_macos.dylib"
 extern def vela_window_set_state(host_handle: int, window_id: int, state_op: i32) -> i32 from "build/libvela_macos.dylib"
 extern def vela_window_set_effect(host_handle: int, window_id: int, effect_kind: i32) -> i32 from "build/libvela_macos.dylib"
 extern def vela_platform_system_theme(host_handle: int) -> i32 from "build/libvela_macos.dylib"
@@ -195,6 +196,13 @@ class MacOSPlatformAdapter:
         rc: int = int(vela_tray_set(self.host_handle, vis, tooltip))
         if rc != 0:
             _raise_platform_err("vela_tray_set", rc)
+
+    def get_bounds_json(self, native_handle: int) -> str:
+        p: ptr = vela_window_get_bounds_json(self.host_handle, native_handle)
+        rc: int = int(vela_last_error_code())
+        if rc != 0:
+            _raise_platform_err("vela_window_get_bounds_json", rc)
+        return nox.ffi.cstr(p)
 
     def emit_event(self, native_handle: int, expected_nav_gen: int, json_payload: str) -> None:
         rc: int = int(vela_webview_eval_bridge_event(self.host_handle, native_handle, expected_nav_gen, json_payload))

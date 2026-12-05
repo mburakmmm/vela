@@ -1,0 +1,146 @@
+# Vela scoped parameterized SQLite store backed by nox.sqlite.
+
+import nox.fs
+import nox.json
+import nox.path
+import nox.sqlite
+import nox.strings
+from nox.db import Row, Statement
+from nox.json import JsonWriter
+from nox.sqlite import Connection, SqliteError
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_INVALID_STATE, ERR_PERMISSION_DENIED, ERR_PLATFORM, VelaError
+from vela.security.path import validate_scoped_path
+
+def _valid_table_ident(name: str) -> bool:
+    trimmed: str = nox.strings.trim(name)
+    n: int = nox.strings.byte_len(trimmed)
+    if n == 0 or n > 64:
+        return False
+    i: int = 0
+    while i < n:
+        b: int = nox.strings.byte_at(trimmed, i)
+        ok: bool = (b >= 97 and b <= 122) or (b >= 65 and b <= 90) or (b >= 48 and b <= 57) or b == 95
+        if not ok:
+            return False
+        i = i + 1
+    return True
+
+def _valid_key_ident(name: str) -> bool:
+    trimmed: str = nox.strings.trim(name)
+    n: int = nox.strings.byte_len(trimmed)
+    if n == 0 or n > 128:
+        return False
+    i: int = 0
+    while i < n:
+        b: int = nox.strings.byte_at(trimmed, i)
+        ok: bool = (b >= 97 and b <= 122) or (b >= 65 and b <= 90) or (b >= 48 and b <= 57) or b == 95 or b == 45 or b == 46
+        if not ok:
+            return False
+        i = i + 1
+    return True
+
+class ScopedSqliteStore:
+    root_dir: str
+    relative_db_file: str
+    db_path: str
+    conn: Connection
+    is_open: bool
+
+    def __init__(self, root_dir: str, relative_db_file: str = "vela_store.db") -> None:
+        if nox.strings.contains(relative_db_file, ";") or nox.strings.contains(relative_db_file, ".."):
+            raise VelaError(ERR_INVALID_CONFIG, "invalid sqlite database relative path")
+        self.root_dir = root_dir
+        self.relative_db_file = relative_db_file
+        if not nox.fs.is_dir(root_dir):
+            nox.fs.create_dir(root_dir)
+        self.db_path = validate_scoped_path(root_dir, relative_db_file)
+        parent: str = nox.path.dirname(self.db_path)
+        if len(parent) > 0 and not nox.fs.is_dir(parent):
+            nox.fs.create_dir(parent)
+        try:
+            self.conn = nox.sqlite.open(self.db_path)
+            self.is_open = True
+        except SqliteError as se:
+            raise VelaError(ERR_PLATFORM, "failed to open sqlite store: " + str(se))
+
+    def _require_open(self) -> None:
+        if not self.is_open:
+            raise VelaError(ERR_INVALID_STATE, "sqlite store is closed")
+
+    def ensure_table(self, table: str) -> None:
+        self._require_open()
+        if not _valid_table_ident(table):
+            raise VelaError(ERR_INVALID_CONFIG, "invalid sqlite table identifier")
+        try:
+            self.conn.execute("CREATE TABLE IF NOT EXISTS \"" + table + "\" (k TEXT PRIMARY KEY, v TEXT NOT NULL)")
+        except SqliteError as se:
+            raise VelaError(ERR_PLATFORM, "sqlite ensure_table failed: " + str(se))
+
+    def put(self, table: str, key: str, value: str) -> int:
+        if not _valid_table_ident(table):
+            raise VelaError(ERR_INVALID_CONFIG, "invalid sqlite table identifier")
+        if not _valid_key_ident(key):
+            raise VelaError(ERR_INVALID_CONFIG, "invalid sqlite row key")
+        self.ensure_table(table)
+        try:
+            stmt: Statement = self.conn.prepare("INSERT INTO \"" + table + "\" (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v")
+            stmt.bind_str(0, key)
+            stmt.bind_str(1, value)
+            return stmt.execute()
+        except SqliteError as se:
+            raise VelaError(ERR_PLATFORM, "sqlite put failed: " + str(se))
+
+    def delete(self, table: str, key: str) -> int:
+        if not _valid_table_ident(table):
+            raise VelaError(ERR_INVALID_CONFIG, "invalid sqlite table identifier")
+        if not _valid_key_ident(key):
+            raise VelaError(ERR_INVALID_CONFIG, "invalid sqlite row key")
+        self.ensure_table(table)
+        try:
+            stmt: Statement = self.conn.prepare("DELETE FROM \"" + table + "\" WHERE k = ?")
+            stmt.bind_str(0, key)
+            return stmt.execute()
+        except SqliteError as se:
+            raise VelaError(ERR_PLATFORM, "sqlite delete failed: " + str(se))
+
+    def query_json(self, table: str, key: str = "") -> str:
+        if not _valid_table_ident(table):
+            raise VelaError(ERR_INVALID_CONFIG, "invalid sqlite table identifier")
+        self.ensure_table(table)
+        rows: list[Row] = []
+        try:
+            if len(key) > 0:
+                if not _valid_key_ident(key):
+                    raise VelaError(ERR_INVALID_CONFIG, "invalid sqlite row key")
+                stmt: Statement = self.conn.prepare("SELECT k, v FROM \"" + table + "\" WHERE k = ? ORDER BY k ASC")
+                stmt.bind_str(0, key)
+                rows = stmt.query()
+            else:
+                rows = self.conn.query("SELECT k, v FROM \"" + table + "\" ORDER BY k ASC")
+        except SqliteError as se:
+            raise VelaError(ERR_PLATFORM, "sqlite query failed: " + str(se))
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("rows")
+        w.begin_array()
+        i: int = 0
+        while i < len(rows):
+            r: Row = rows[i]
+            i = i + 1
+            w.begin_object()
+            w.write_key("key")
+            w.write_string(r.get_str(0))
+            w.write_key("value")
+            w.write_string(r.get_str(1))
+            w.end_object()
+        w.end_array()
+        w.end_object()
+        return w.build()
+
+    def close(self) -> None:
+        if self.is_open:
+            try:
+                self.conn.close()
+            except SqliteError:
+                pass
+            self.is_open = False

@@ -20,11 +20,11 @@ from vela.core.errors import VelaError
 from vela.packager.linux import DEFAULT_LINUX_ICON_PATH, package_linux_deb, render_appimage_apprun, render_deb_control, render_desktop_entry, render_rpm_spec
 from vela.packager.macos import DEFAULT_MACOS_ICON_PATH, MacOSBundleSpec, create_macos_dmg, package_macos_app, resolve_macos_icon_path, sign_macos_bundle, verify_macos_dmg, verify_macos_signature
 from vela.packager.sbom import write_sbom_bundle
-from vela.packager.windows import DEFAULT_WINDOWS_ICON_PATH, render_nsis_script, render_windows_manifest, render_wix_msi_manifest
+from vela.packager.windows import DEFAULT_WINDOWS_ICON_PATH, find_wix_tool, package_windows_msi, render_nsis_script, render_windows_manifest, render_wix_msi_manifest, render_wix_v3_msi_manifest
 from vela.plugin.registry import OfficialPluginEntry, add_plugin_to_project, list_project_plugins, official_plugin_catalog, remove_plugin_from_project, set_plugin_enabled
 from vela.plugin.sdk import PluginAuditReport, VelaPluginSpec, audit_plugin_manifest, parse_plugin_manifest_json, scaffold_plugin_package
 
-VELA_CLI_VERSION: str = "0.17.0"
+VELA_CLI_VERSION: str = "0.18.0"
 
 def _resolve_exe(prog: str) -> str:
     if nox.strings.contains(prog, "/") or nox.strings.contains(prog, "\\"):
@@ -442,8 +442,15 @@ def _cmd_package(argc: int) -> int:
         if fmt == "windows-msi":
             if not nox.fs.is_dir(out_dir):
                 nox.fs.create_dir(out_dir)
-            nox.fs.write_string_atomic(nox.path.join(out_dir, name + ".wxs"), render_wix_msi_manifest(name, version, "6D632F88-3F45-4A84-9F9B-000000000001", name + ".exe"))
-            print("vela package: generated Windows WiX v4 MSI manifest in " + out_dir + " (Windows MSI build NOT VERIFIED)")
+            win_shim_src: str = nox.strings.trim(shim_path)
+            if len(win_shim_src) == 0 and nox.fs.is_file("build/vela_windows.dll"):
+                win_shim_src = "build/vela_windows.dll"
+            if nox.fs.is_file(bin_path) and len(find_wix_tool("candle.exe")) > 0 and len(find_wix_tool("light.exe")) > 0:
+                msi_out: str = package_windows_msi(name, version, "6D632F88-3F45-4A84-9F9B-000000000001", bin_path, win_shim_src, out_dir)
+                print("vela package: created " + msi_out)
+                return 0
+            nox.fs.write_string_atomic(nox.path.join(out_dir, name + ".wxs"), render_wix_v3_msi_manifest(name, version, "6D632F88-3F45-4A84-9F9B-000000000001", name + ".exe", win_shim_src))
+            print("vela package: generated Windows WiX v3 MSI manifest in " + out_dir + " (WiX candle.exe/light.exe unavailable on host)")
             return 0
         if fmt == "linux-deb":
             if not nox.fs.is_dir(out_dir):

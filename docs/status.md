@@ -431,6 +431,22 @@ Executed identical-contract release builds (`benchmarks/competitors/`) on `Mac16
   - Created [`vela/services/fs_watch.nox`](../vela/services/fs_watch.nox) and [`vela/services/process_runner.nox`](../vela/services/process_runner.nox), verified via [`tests/unit/ide_services_and_security_test.nox`](../tests/unit/ide_services_and_security_test.nox).
 - **4. Linux `.deb` Shim Bundling & Benchmark Version Sync**:
   - Updated [`vela/packager/linux.nox`](../vela/packager/linux.nox) (`shim_path`), [`vela/cli/main.nox`](../vela/cli/main.nox) (`--shim`), and [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) (`dpkg -i` verification), and dynamically synced [`benchmarks/competitors/run_comparison.nox`](../benchmarks/competitors/run_comparison.nox) to `nox.json`.
-- **5. Local & CI Verification Status**:
+- **5. Local & Cross-OS CI Verification (COMPLETE — `CI` `47561834343` 6/6 PASS, `Security Gates` `47561834413` PASS)**:
   - **Local (macOS arm64 — PASS)**: `noxc check`, ASan/UBSan `vela_abi_test: PASS (ABI v1, caps=0xff)`, `noxc test tests/` -> `39 passed, 0 failed (39 total)`, `noxc build -o build/vela vela/cli/main.nox`, and `./build/vela measure-source --json` (`prod_nox_loc: 8781` / `69.39%`, `all_nox_pct: 75.77%`).
+  - **Cross-OS CI (`47561834343`, commit `7cacd6c`) — 6/6 PASS**: Windows (`vela_abi_test: PASS (ABI v1, caps=0xd3)` + `webview2_live_probe: PASS (origin=vela://app, nav_gen=1)`), Linux (`vela_abi_test: PASS (ABI v1, caps=0xd3)` + `xvfb_webview_probe: PASS (origin=vela://app, nav_gen=2)` + `dpkg -i velademo_0.17.0_amd64.deb` bundling `/usr/lib/velademo/libvela_linux.so` + `/usr/bin/velademo version` -> `vela 0.17.0`), macOS (`✓`), and `Core Nox & Unit Tests` (`ubuntu-latest`, `macos-latest`, `windows-latest`). Tagged `v0.17.0` and submitted via `noxc publish mburakmmm/vela --ref v0.17.0 --source mixed` (`id=a0a0afa4-220e-4f52-b1a9-947886451d51`).
+
+---
+
+## v0.18.0 Real Backends, Embedded PTY, Bounds & Windows MSI (2026-12-05)
+
+- **1. Real `nox.sqlite`, `nox.http`, and `nox.websocket` Backends**:
+  - Created [`vela/services/sqlite_store.nox`](../vela/services/sqlite_store.nox) (`ScopedSqliteStore`) and wired real SQLite persistence + `websocket.recv` ([`vela/services/ws_client.nox`](../vela/services/ws_client.nox)) into [`vela/plugin/official_handlers.nox`](../vela/plugin/official_handlers.nox), [`vela/plugin/registry.nox`](../vela/plugin/registry.nox), and [`packages/vela-plugin-websocket/plugin.json`](../packages/vela-plugin-websocket/plugin.json).
+  - Added `NoxHttpExecutor` (`nox.http.request` + DNS pinning + response cap) in [`vela/services/http_sidecar.nox`](../vela/services/http_sidecar.nox).
+- **2. Cross-OS Window Bounds & Embedded PTY Terminal (`forkpty` / `ConPTY`)**:
+  - Extended [`native/include/vela_platform.h`](../native/include/vela_platform.h), [`native/macos/vela_macos.m`](../native/macos/vela_macos.m), [`native/linux/vela_linux.c`](../native/linux/vela_linux.c), [`native/windows/vela_windows.cpp`](../native/windows/vela_windows.cpp), and [`tests/abi/vela_abi_test.c`](../tests/abi/vela_abi_test.c) with `vela_window_get_bounds_json` and `vela_pty_{spawn,write,read,resize,is_alive,close}`.
+  - Created [`vela/platform/windows/services.nox`](../vela/platform/windows/services.nox), [`vela/platform/linux/services.nox`](../vela/platform/linux/services.nox), [`vela/services/pty.nox`](../vela/services/pty.nox) (`PtySessionManager`), added `MacOSPtyBackend` in [`vela/platform/macos/services.nox`](../vela/platform/macos/services.nox), `get_bounds_json` in platform `adapter.nox` files, and `resize_window` / `set_window_bounds` in [`vela/core/app.nox`](../vela/core/app.nox).
+- **3. Real Windows MSI Packaging & CI Matrix**:
+  - Added `render_wix_v3_msi_manifest` + `package_windows_msi` (`candle.exe`/`light.exe`) in [`vela/packager/windows.nox`](../vela/packager/windows.nox), `--format windows-msi` in [`vela/cli/main.nox`](../vela/cli/main.nox), and `VelaDemo-0.18.0.msi` build verification + `-lutil` in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
+- **4. Verification**:
+  - **Local (macOS arm64 — PASS)**: `noxc check`, ASan/UBSan `vela_abi_test: PASS (ABI v1, caps=0xff)`, `noxc test tests/` -> `41 passed, 0 failed (41 total)` (including [`v018_backends_and_pty_test.nox`](../tests/unit/v018_backends_and_pty_test.nox) & [`macos_live_pty_and_bounds_test.nox`](../tests/contract/macos_live_pty_and_bounds_test.nox)), `noxc build -o build/vela vela/cli/main.nox` (`vela 0.18.0`), and `./build/vela measure-source --json` (`prod_nox_loc: 9571` / `67.70%`, `all_nox_pct: 74.19%`).
   - **Windows & Linux CI Verification**: `PENDING CI RUN` (awaiting `origin/main` workflow results).

@@ -1,0 +1,139 @@
+# Vela WebSocket transport backed by nox.websocket with bounded sessions and frame checks.
+
+import nox.strings
+import nox.websocket
+from nox.websocket import WebSocketClient, WebSocketError
+from vela.core.errors import ERR_INVALID_STATE, ERR_NOT_FOUND, ERR_PAYLOAD_TOO_LARGE, ERR_PERMISSION_DENIED, ERR_PLATFORM, VelaError
+
+protocol WebSocketTransport:
+    def connect(self, url: str) -> str:
+        pass
+
+    def send(self, session_id: str, payload: str) -> int:
+        pass
+
+    def recv(self, session_id: str) -> str:
+        pass
+
+    def close(self, session_id: str) -> bool:
+        pass
+
+class InMemoryWebSocketTransport:
+    sessions: dict[str, str]
+    inbox: dict[str, list[str]]
+    next_id: int
+    max_frame_bytes: int
+
+    def __init__(self, max_frame_bytes: int = 65536) -> None:
+        self.sessions = {}
+        self.inbox = {}
+        self.next_id = 1
+        self.max_frame_bytes = max_frame_bytes
+
+    def connect(self, url: str) -> str:
+        sid: str = "ws-" + str(self.next_id)
+        self.next_id = self.next_id + 1
+        self.sessions[sid] = url
+        self.inbox[sid] = []
+        return sid
+
+    def send(self, session_id: str, payload: str) -> int:
+        if not session_id in self.sessions:
+            raise VelaError(ERR_NOT_FOUND, "unknown websocket session: " + session_id)
+        nb: int = nox.strings.byte_len(payload)
+        if nb > self.max_frame_bytes:
+            raise VelaError(ERR_PAYLOAD_TOO_LARGE, "websocket frame exceeds max_frame_bytes")
+        q: list[str] = self.inbox[session_id]
+        q.append(payload)
+        self.inbox[session_id] = q
+        return nb
+
+    def recv(self, session_id: str) -> str:
+        if not session_id in self.sessions:
+            raise VelaError(ERR_NOT_FOUND, "unknown websocket session: " + session_id)
+        q: list[str] = self.inbox[session_id]
+        if len(q) == 0:
+            return ""
+        msg: str = q[0]
+        rest: list[str] = []
+        i: int = 1
+        while i < len(q):
+            rest.append(q[i])
+            i = i + 1
+        self.inbox[session_id] = rest
+        return msg
+
+    def close(self, session_id: str) -> bool:
+        if not session_id in self.sessions:
+            return False
+        del self.sessions[session_id]
+        if session_id in self.inbox:
+            del self.inbox[session_id]
+        return True
+
+class NoxWebSocketTransport:
+    sessions: dict[str, WebSocketClient]
+    next_id: int
+    max_sessions: int
+    max_frame_bytes: int
+    allow_ws_plaintext: bool
+
+    def __init__(self, max_sessions: int = 16, max_frame_bytes: int = 65536, allow_ws_plaintext: bool = False) -> None:
+        self.sessions = {}
+        self.next_id = 1
+        self.max_sessions = max_sessions
+        self.max_frame_bytes = max_frame_bytes
+        self.allow_ws_plaintext = allow_ws_plaintext
+
+    def connect(self, url: str) -> str:
+        trimmed: str = nox.strings.trim(url)
+        low: str = nox.strings.lower(trimmed)
+        if not nox.strings.starts_with(low, "wss://"):
+            if not (self.allow_ws_plaintext and nox.strings.starts_with(low, "ws://")):
+                raise VelaError(ERR_PERMISSION_DENIED, "websocket requires wss:// scheme")
+        if len(self.sessions) >= self.max_sessions:
+            raise VelaError(ERR_INVALID_STATE, "websocket session quota reached")
+        try:
+            client: WebSocketClient = nox.websocket.connect(trimmed)
+            sid: str = "ws-" + str(self.next_id)
+            self.next_id = self.next_id + 1
+            self.sessions[sid] = client
+            return sid
+        except WebSocketError as we:
+            raise VelaError(ERR_PLATFORM, "websocket connect failed: " + str(we))
+
+    def send(self, session_id: str, payload: str) -> int:
+        if not session_id in self.sessions:
+            raise VelaError(ERR_NOT_FOUND, "unknown websocket session: " + session_id)
+        nb: int = nox.strings.byte_len(payload)
+        if nb > self.max_frame_bytes:
+            raise VelaError(ERR_PAYLOAD_TOO_LARGE, "websocket frame exceeds max_frame_bytes")
+        client: WebSocketClient = self.sessions[session_id]
+        try:
+            return client.send_text(payload)
+        except WebSocketError as we:
+            raise VelaError(ERR_PLATFORM, "websocket send failed: " + str(we))
+
+    def recv(self, session_id: str) -> str:
+        if not session_id in self.sessions:
+            raise VelaError(ERR_NOT_FOUND, "unknown websocket session: " + session_id)
+        client: WebSocketClient = self.sessions[session_id]
+        try:
+            msg: str = client.recv()
+            if nox.strings.byte_len(msg) > self.max_frame_bytes:
+                raise VelaError(ERR_PAYLOAD_TOO_LARGE, "received websocket frame exceeds max_frame_bytes")
+            return msg
+        except WebSocketError as we:
+            raise VelaError(ERR_PLATFORM, "websocket recv failed: " + str(we))
+
+    def close(self, session_id: str) -> bool:
+        if not session_id in self.sessions:
+            return False
+        client: WebSocketClient = self.sessions[session_id]
+        try:
+            if client.is_open():
+                client.close()
+        except WebSocketError:
+            pass
+        del self.sessions[session_id]
+        return True

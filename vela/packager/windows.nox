@@ -1,7 +1,12 @@
-# Vela Windows packaging manifest and NSIS installer script generator (Windows host execution NOT VERIFIED).
+# Vela Windows packaging manifest, NSIS script generator, and WiX Toolset v3.14 MSI packager.
 
+import nox.fs
+import nox.os
+import nox.path
+import nox.process
 import nox.strings
-from vela.core.errors import ERR_INVALID_CONFIG, VelaError
+from nox.process import Command, Output, ProcessError
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_PLATFORM, VelaError
 
 DEFAULT_WINDOWS_ICON_PATH: str = "assets/brand/vela-icon.ico"
 
@@ -25,3 +30,81 @@ def render_wix_msi_manifest(app_name: str, version: str, upgrade_guid: str, exe_
     if len(nox.strings.trim(app_name)) == 0 or len(nox.strings.trim(version)) == 0 or len(nox.strings.trim(upgrade_guid)) == 0 or len(nox.strings.trim(exe_name)) == 0:
         raise VelaError(ERR_INVALID_CONFIG, "app_name, version, upgrade_guid, and exe_name required for WiX MSI")
     return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + "<Wix xmlns=\"http://wixtoolset.org/schemas/v4/wxs\">\n" + "  <Package Name=\"" + app_name + "\" Version=\"" + version + "\" Manufacturer=\"Vela Contributors\" UpgradeCode=\"" + upgrade_guid + "\" Scope=\"perUser\">\n" + "    <MajorUpgrade DowngradeErrorMessage=\"A newer version of " + app_name + " is already installed.\" />\n" + "    <StandardDirectory Id=\"LocalAppDataFolder\">\n" + "      <Directory Id=\"INSTALLFOLDER\" Name=\"" + app_name + "\">\n" + "        <Component Id=\"MainExecutable\">\n" + "          <File Source=\"" + exe_name + "\" KeyPath=\"yes\" />\n" + "        </Component>\n" + "      </Directory>\n" + "    </StandardDirectory>\n" + "  </Package>\n" + "</Wix>\n"
+
+def _msi_numeric_version(raw: str) -> str:
+    core: str = nox.strings.trim(raw)
+    if nox.strings.contains(core, "-"):
+        core = nox.strings.splitn(core, "-", 2)[0]
+    if len(core) == 0:
+        return "0.1.0"
+    return core
+
+def find_wix_tool(exe_name: str) -> str:
+    fallback: str = "C:\\Program Files (x86)\\WiX Toolset v3.14\\bin\\" + exe_name
+    if nox.fs.is_file(fallback):
+        return fallback
+    try:
+        path_env: str = nox.os.getenv("PATH")
+        dirs: list[str] = nox.strings.split(path_env, ";")
+        i: int = 0
+        while i < len(dirs):
+            d: str = nox.strings.trim(dirs[i])
+            i = i + 1
+            if len(d) > 0:
+                cand: str = nox.path.join(d, exe_name)
+                if nox.fs.is_file(cand):
+                    return cand
+    except nox.os.OsError:
+        pass
+    return ""
+
+def render_wix_v3_msi_manifest(app_name: str, version: str, upgrade_guid: str, exe_path: str, shim_path: str = "") -> str:
+    if len(nox.strings.trim(app_name)) == 0 or len(nox.strings.trim(version)) == 0 or len(nox.strings.trim(upgrade_guid)) == 0 or len(nox.strings.trim(exe_path)) == 0:
+        raise VelaError(ERR_INVALID_CONFIG, "app_name, version, upgrade_guid, and exe_path required for WiX v3 MSI")
+    ver_num: str = _msi_numeric_version(version)
+    reg_key: str = "Software\\Vela Contributors\\" + app_name
+    shim_comp: str = ""
+    shim_ref: str = ""
+    if len(nox.strings.trim(shim_path)) > 0:
+        shim_comp = "            <Component Id=\"PlatformShimDll\" Guid=\"B8C7F940-8A74-4F92-9A2B-000000000002\">\n" + "              <RegistryValue Root=\"HKCU\" Key=\"" + reg_key + "\" Name=\"shim_installed\" Type=\"integer\" Value=\"1\" KeyPath=\"yes\" />\n" + "              <File Id=\"PlatformShimFile\" Source=\"" + shim_path + "\" />\n" + "            </Component>\n"
+        shim_ref = "      <ComponentRef Id=\"PlatformShimDll\" />\n"
+    return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + "<Wix xmlns=\"http://schemas.microsoft.com/wix/2006/wi\">\n" + "  <Product Id=\"*\" Name=\"" + app_name + "\" Language=\"1033\" Version=\"" + ver_num + "\" Manufacturer=\"Vela Contributors\" UpgradeCode=\"" + upgrade_guid + "\">\n" + "    <Package InstallerVersion=\"500\" Compressed=\"yes\" InstallScope=\"perUser\" />\n" + "    <MajorUpgrade DowngradeErrorMessage=\"A newer version of [ProductName] is already installed.\" />\n" + "    <MediaTemplate EmbedCab=\"yes\" />\n" + "    <Directory Id=\"TARGETDIR\" Name=\"SourceDir\">\n" + "      <Directory Id=\"LocalAppDataFolder\">\n" + "        <Directory Id=\"ProgramsFolder\" Name=\"Programs\">\n" + "          <Directory Id=\"INSTALLFOLDER\" Name=\"" + app_name + "\">\n" + "            <Component Id=\"MainExecutable\" Guid=\"B8C7F940-8A74-4F92-9A2B-000000000001\">\n" + "              <RegistryValue Root=\"HKCU\" Key=\"" + reg_key + "\" Name=\"installed\" Type=\"integer\" Value=\"1\" KeyPath=\"yes\" />\n" + "              <File Id=\"MainExeFile\" Source=\"" + exe_path + "\" />\n" + "              <RemoveFolder Id=\"RemoveInstallFolder\" On=\"uninstall\" />\n" + "              <RemoveFolder Id=\"RemoveProgramsFolder\" Directory=\"ProgramsFolder\" On=\"uninstall\" />\n" + "            </Component>\n" + shim_comp + "          </Directory>\n" + "        </Directory>\n" + "      </Directory>\n" + "    </Directory>\n" + "    <Feature Id=\"ProductFeature\" Title=\"" + app_name + "\" Level=\"1\">\n" + "      <ComponentRef Id=\"MainExecutable\" />\n" + shim_ref + "    </Feature>\n" + "  </Product>\n" + "</Wix>\n"
+
+def package_windows_msi(app_name: str, version: str, upgrade_guid: str, exe_path: str, shim_path: str, out_dir: str) -> str:
+    if not nox.fs.is_file(exe_path):
+        raise VelaError(ERR_INVALID_CONFIG, "Windows binary not found for MSI packaging: " + exe_path)
+    candle_exe: str = find_wix_tool("candle.exe")
+    light_exe: str = find_wix_tool("light.exe")
+    if len(candle_exe) == 0 or len(light_exe) == 0:
+        raise VelaError(ERR_PLATFORM, "WiX Toolset v3 candle.exe/light.exe not found on PATH")
+    if not nox.fs.is_dir(out_dir):
+        nox.fs.create_dir(out_dir)
+    wxs_path: str = nox.path.join(out_dir, app_name + ".wxs")
+    wixobj_path: str = nox.path.join(out_dir, app_name + ".wixobj")
+    msi_path: str = nox.path.join(out_dir, app_name + "-" + version + ".msi")
+    trimmed_shim: str = nox.strings.trim(shim_path)
+    if len(trimmed_shim) > 0 and not nox.fs.is_file(trimmed_shim):
+        raise VelaError(ERR_INVALID_CONFIG, "Windows shim DLL not found for MSI packaging: " + trimmed_shim)
+    nox.fs.write_string_atomic(wxs_path, render_wix_v3_msi_manifest(app_name, version, upgrade_guid, exe_path, trimmed_shim))
+    try:
+        c_cmd: Command = Command(candle_exe)
+        c_cmd.arg("-nologo")
+        c_cmd.arg("-o")
+        c_cmd.arg(wixobj_path)
+        c_cmd.arg(wxs_path)
+        c_out: Output = c_cmd.run()
+        if not c_out.success():
+            raise VelaError(ERR_PLATFORM, "WiX candle.exe failed: " + c_out.stdout + " " + c_out.stderr)
+        l_cmd: Command = Command(light_exe)
+        l_cmd.arg("-nologo")
+        l_cmd.arg("-o")
+        l_cmd.arg(msi_path)
+        l_cmd.arg(wixobj_path)
+        l_out: Output = l_cmd.run()
+        if not l_out.success():
+            raise VelaError(ERR_PLATFORM, "WiX light.exe failed: " + l_out.stdout + " " + l_out.stderr)
+    except ProcessError as pe:
+        raise VelaError(ERR_PLATFORM, "WiX MSI invocation failed: " + str(pe))
+    if not nox.fs.is_file(msi_path):
+        raise VelaError(ERR_PLATFORM, "WiX light.exe completed without producing " + msi_path)
+    return msi_path

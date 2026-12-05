@@ -1,0 +1,134 @@
+# Vela Linux native Clipboard, Dialog, and forkpty backends backed by build/libvela_linux.so.
+
+import nox.ffi
+import nox.strings
+from vela.core.errors import ERR_PLATFORM, VelaError
+from vela.platform.linux.adapter import vela_last_error_code, vela_last_error_message
+
+extern def vela_clipboard_get_text(host_handle: int) -> ptr from "build/libvela_linux.so"
+extern def vela_clipboard_set_text(host_handle: int, utf8_text: str) -> i32 from "build/libvela_linux.so"
+extern def vela_dialog_open_file(host_handle: int, title: str, multiple: i32) -> ptr from "build/libvela_linux.so"
+extern def vela_dialog_open_folder(host_handle: int, title: str) -> ptr from "build/libvela_linux.so"
+extern def vela_dialog_save_file(host_handle: int, title: str, default_name: str) -> ptr from "build/libvela_linux.so"
+extern def vela_dialog_message_box(host_handle: int, title: str, body: str, kind: str) -> i32 from "build/libvela_linux.so"
+
+extern def vela_pty_spawn(host_handle: int, shell_path: str, cwd: str, cols: i32, rows: i32) -> int from "build/libvela_linux.so"
+extern def vela_pty_write(host_handle: int, pty_id: int, utf8_data: str, data_len: i32) -> i32 from "build/libvela_linux.so"
+extern def vela_pty_read(host_handle: int, pty_id: int, max_bytes: i32) -> ptr from "build/libvela_linux.so"
+extern def vela_pty_resize(host_handle: int, pty_id: int, cols: i32, rows: i32) -> i32 from "build/libvela_linux.so"
+extern def vela_pty_is_alive(host_handle: int, pty_id: int) -> i32 from "build/libvela_linux.so"
+extern def vela_pty_close(host_handle: int, pty_id: int) -> i32 from "build/libvela_linux.so"
+
+def _raise_linux_svc_err(context: str, rc: int) -> None:
+    msg: str = nox.ffi.cstr(vela_last_error_message())
+    raise VelaError(ERR_PLATFORM, context + " rc=" + str(rc) + " " + msg)
+
+class LinuxClipboardBackend:
+    host_handle: int
+
+    def __init__(self, host_handle: int) -> None:
+        self.host_handle = host_handle
+
+    def is_supported(self) -> bool:
+        return self.host_handle != 0
+
+    def read_text_raw(self) -> str:
+        p: ptr = vela_clipboard_get_text(self.host_handle)
+        rc: int = int(vela_last_error_code())
+        if rc != 0:
+            _raise_linux_svc_err("vela_clipboard_get_text", rc)
+        return nox.ffi.cstr(p)
+
+    def write_text_raw(self, text: str) -> None:
+        rc: int = int(vela_clipboard_set_text(self.host_handle, text))
+        if rc != 0:
+            _raise_linux_svc_err("vela_clipboard_set_text", rc)
+
+class LinuxDialogBackend:
+    host_handle: int
+
+    def __init__(self, host_handle: int) -> None:
+        self.host_handle = host_handle
+
+    def is_supported(self) -> bool:
+        return self.host_handle != 0
+
+    def open_file_dialog(self, title: str, multiple: bool) -> list[str]:
+        mult: i32 = i32(1) if multiple else i32(0)
+        p: ptr = vela_dialog_open_file(self.host_handle, title, mult)
+        rc: int = int(vela_last_error_code())
+        if rc != 0:
+            _raise_linux_svc_err("vela_dialog_open_file", rc)
+        raw: str = nox.ffi.cstr(p)
+        if len(raw) == 0:
+            return []
+        parts: list[str] = nox.strings.split(raw, "\n")
+        res: list[str] = []
+        i: int = 0
+        while i < len(parts):
+            if len(parts[i]) > 0:
+                res.append(parts[i])
+            i = i + 1
+        return res
+
+    def open_folder_dialog(self, title: str) -> str:
+        p: ptr = vela_dialog_open_folder(self.host_handle, title)
+        rc: int = int(vela_last_error_code())
+        if rc != 0:
+            _raise_linux_svc_err("vela_dialog_open_folder", rc)
+        return nox.ffi.cstr(p)
+
+    def save_file_dialog(self, title: str, default_name: str) -> str:
+        p: ptr = vela_dialog_save_file(self.host_handle, title, default_name)
+        rc: int = int(vela_last_error_code())
+        if rc != 0:
+            _raise_linux_svc_err("vela_dialog_save_file", rc)
+        return nox.ffi.cstr(p)
+
+    def show_message(self, title: str, body: str, kind: str) -> bool:
+        rc: int = int(vela_dialog_message_box(self.host_handle, title, body, kind))
+        if rc != 0:
+            _raise_linux_svc_err("vela_dialog_message_box", rc)
+        return True
+
+class LinuxPtyBackend:
+    host_handle: int
+
+    def __init__(self, host_handle: int) -> None:
+        self.host_handle = host_handle
+
+    def spawn_pty(self, shell_path: str, cwd: str, cols: int, rows: int) -> int:
+        pid: int = vela_pty_spawn(self.host_handle, shell_path, cwd, i32(cols), i32(rows))
+        rc: int = int(vela_last_error_code())
+        if pid == 0 or rc != 0:
+            _raise_linux_svc_err("vela_pty_spawn", rc)
+        return pid
+
+    def write_pty(self, pty_id: int, data: str) -> None:
+        rc: int = int(vela_pty_write(self.host_handle, pty_id, data, i32(nox.strings.byte_len(data))))
+        if rc != 0:
+            _raise_linux_svc_err("vela_pty_write", rc)
+
+    def read_pty(self, pty_id: int, max_bytes: int) -> str:
+        p: ptr = vela_pty_read(self.host_handle, pty_id, i32(max_bytes))
+        rc: int = int(vela_last_error_code())
+        if rc != 0:
+            _raise_linux_svc_err("vela_pty_read", rc)
+        return nox.ffi.cstr(p)
+
+    def resize_pty(self, pty_id: int, cols: int, rows: int) -> None:
+        rc: int = int(vela_pty_resize(self.host_handle, pty_id, i32(cols), i32(rows)))
+        if rc != 0:
+            _raise_linux_svc_err("vela_pty_resize", rc)
+
+    def is_pty_alive(self, pty_id: int) -> bool:
+        alive: int = int(vela_pty_is_alive(self.host_handle, pty_id))
+        rc: int = int(vela_last_error_code())
+        if rc != 0:
+            _raise_linux_svc_err("vela_pty_is_alive", rc)
+        return alive != 0
+
+    def close_pty(self, pty_id: int) -> None:
+        rc: int = int(vela_pty_close(self.host_handle, pty_id))
+        if rc != 0:
+            _raise_linux_svc_err("vela_pty_close", rc)

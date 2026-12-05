@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.18.0 (2026-12-05 — Real SQLite/HTTP/WebSocket Backends, Embedded PTY, Bounds & Windows MSI)
+
+- **Real Nox Stdlib Plugin Backends (`nox.sqlite`, `nox.http`, `nox.websocket`)**:
+  - Created `vela/services/sqlite_store.nox` (`ScopedSqliteStore` backed by `nox.sqlite` with 0-based positional `?` parameter binding and strict identifier validation) and wired it into `sql.execute` / `sql.query` in `vela/plugin/official_handlers.nox`.
+  - Added `NoxHttpExecutor` (`nox.http.request` + DNS pinning + response byte cap) in `vela/services/http_sidecar.nox`.
+  - Created `vela/services/ws_client.nox` (`WebSocketTransport`, `InMemoryWebSocketTransport`, `NoxWebSocketTransport` via `nox.websocket`) and added `websocket.recv` to `packages/vela-plugin-websocket` and `vela/plugin/registry.nox`.
+- **Cross-OS Embedded PTY Terminal & Window Bounds**:
+  - Added `vela_window_get_bounds_json` and `vela_pty_{spawn,write,read,resize,is_alive,close}` to `native/include/vela_platform.h`, `native/macos/vela_macos.m` (`forkpty` + `NSWindow`), `native/linux/vela_linux.c` (`forkpty` + GTK pthread bounds), and `native/windows/vela_windows.cpp` (`ConPTY` `CreatePseudoConsole` + `GetWindowRect`).
+  - Created `vela/platform/windows/services.nox`, `vela/platform/linux/services.nox`, `vela/services/pty.nox` (`PtySessionManager` with shell allowlist, scoped `cwd`, capability policy, and `close_all()`), updated `vela/platform/macos/services.nox` (`MacOSPtyBackend`) and platform `adapter.nox` (`get_bounds_json`), and added `resize_window` / `set_window_bounds` to `vela/core/app.nox`.
+- **Real Windows WiX v3.14 MSI Packager & CI Verification**:
+  - Added `render_wix_v3_msi_manifest` and `package_windows_msi` (`candle.exe` / `light.exe`) to `vela/packager/windows.nox`, wired `--format windows-msi` in `vela/cli/main.nox`, and added real `VelaDemo-0.18.0.msi` packaging verification in `.github/workflows/ci.yml`.
+- **Verification**:
+  - Added `tests/unit/v018_backends_and_pty_test.nox` and `tests/contract/macos_live_pty_and_bounds_test.nox`.
+
 ## 0.17.0 (2026-12-05 — Security Boundaries, IDE Foundation & Linux .deb Distribution)
 
 - **Trust Boundaries & Two-Phase Atomic Plugin Loading**:

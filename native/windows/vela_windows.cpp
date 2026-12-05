@@ -8,6 +8,9 @@
  * - Uses official WebView2.h + dynamic WebView2Loader.dll lookup.
  */
 #define VELA_BUILDING_DLL 1
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -39,6 +42,7 @@
 #define VELA_EVENT_QUEUE_CAP 1024u
 #define VELA_MAX_WINDOWS 128u
 #define VELA_MAX_PENDING_REQS 512u
+#define VELA_MAX_PTYS 16u
 #define VELA_HOST_MAGIC 0x56454C4157494E31ULL
 #define VELA_WM_WAKEUP (WM_APP + 17)
 
@@ -112,13 +116,24 @@ typedef struct {
     char pending_url[1024];
 } VelaWinSlot;
 
+typedef struct {
+    uint64_t pty_id;
+    int32_t active;
+    HPCON hpc;
+    HANDLE in_write;
+    HANDLE out_read;
+    HANDLE h_process;
+    HANDLE h_thread;
+} VelaPtySlot;
+
 typedef struct VelaHostState {
-    uint64_t magic, handle_id, next_window_id, next_request_id;
+    uint64_t magic, handle_id, next_window_id, next_request_id, next_pty_id;
     int32_t closed, has_current, com_inited;
     DWORD main_thread_id;
     CRITICAL_SECTION lock;
     HMODULE wv2_loader;
     VelaWinSlot windows[VELA_MAX_WINDOWS];
+    VelaPtySlot ptys[VELA_MAX_PTYS];
     VelaPendingReq pending[VELA_MAX_PENDING_REQS];
     VelaQueuedEvent queue[VELA_EVENT_QUEUE_CAP], current_event;
     uint32_t q_head, q_tail, q_count;
@@ -625,6 +640,7 @@ VELA_API uint64_t vela_platform_create(uint32_t expected_abi) {
     g_host->handle_id = g_next_host_id++;
     g_host->next_window_id = 1;
     g_host->next_request_id = 1;
+    g_host->next_pty_id = 1;
     g_host->main_thread_id = GetCurrentThreadId();
     g_host->dbg_veh = AddVectoredExceptionHandler(1, vela_win_dbg_print_veh);
     InitializeCriticalSection(&g_host->lock);
@@ -651,6 +667,20 @@ VELA_API int32_t vela_platform_destroy(uint64_t h) {
 
     EnterCriticalSection(&host->lock);
     for (uint32_t i = 0; i < VELA_MAX_WINDOWS; i++) destroy_slot_locked(host, &host->windows[i]);
+    for (uint32_t pi = 0; pi < VELA_MAX_PTYS; pi++) {
+        VelaPtySlot *ps = &host->ptys[pi];
+        if (ps->active) {
+            if (ps->in_write) CloseHandle(ps->in_write);
+            if (ps->out_read) CloseHandle(ps->out_read);
+            if (ps->hpc) ClosePseudoConsole(ps->hpc);
+            if (ps->h_process) {
+                TerminateProcess(ps->h_process, 0);
+                CloseHandle(ps->h_process);
+            }
+            if (ps->h_thread) CloseHandle(ps->h_thread);
+            memset(ps, 0, sizeof(*ps));
+        }
+    }
     while (host->q_count > 0) {
         free_ev(&host->queue[host->q_head]);
         host->q_head = (host->q_head + 1u) % VELA_EVENT_QUEUE_CAP;
@@ -1442,6 +1472,244 @@ VELA_API int32_t vela_tray_set(uint64_t h, int32_t visible, const char *tooltip)
     if (!ok) return fail_err(VELA_ERR_PLATFORM, "Shell_NotifyIconW failed");
     host->tray_active = 1;
     host->tray_hwnd = hwnd;
+    return fail_err(VELA_OK, "");
+}
+
+VELA_API const char *vela_window_get_bounds_json(uint64_t h, uint64_t wid) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return "{}"; }
+    if (!is_main_thread(host)) { fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required"); return "{}"; }
+    EnterCriticalSection(&host->lock);
+    VelaWinSlot *s = find_win_locked(host, wid);
+    HWND hwnd = s ? s->hwnd : NULL;
+    LeaveCriticalSection(&host->lock);
+    if (!hwnd) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid window"); return "{}"; }
+    RECT rc{};
+    if (!GetWindowRect(hwnd, &rc)) { fail_err(VELA_ERR_PLATFORM, "GetWindowRect failed"); return "{}"; }
+    char buf[128];
+    snprintf(buf, sizeof(buf), "{\"x\":%ld,\"y\":%ld,\"width\":%ld,\"height\":%ld}",
+             (long)rc.left, (long)rc.top, (long)(rc.right - rc.left), (long)(rc.bottom - rc.top));
+    fail_err(VELA_OK, "");
+    return set_win_service_str(host, buf);
+}
+
+static VelaPtySlot *find_pty_locked(VelaHostState *host, uint64_t pty_id) {
+    if (!pty_id) return NULL;
+    for (uint32_t i = 0; i < VELA_MAX_PTYS; i++) {
+        if (host->ptys[i].active && host->ptys[i].pty_id == pty_id) return &host->ptys[i];
+    }
+    return NULL;
+}
+
+VELA_API uint64_t vela_pty_spawn(uint64_t h, const char *shell_path, const char *cwd, int32_t cols, int32_t rows) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return 0; }
+    if (!shell_path || !shell_path[0]) { fail_err(VELA_ERR_INVALID_ARG, "shell_path required"); return 0; }
+    if (cols < 10 || cols > 500 || rows < 4 || rows > 200) { fail_err(VELA_ERR_INVALID_ARG, "cols/rows out of range"); return 0; }
+
+    EnterCriticalSection(&host->lock);
+    int has_free = 0;
+    for (uint32_t i = 0; i < VELA_MAX_PTYS; i++) {
+        if (!host->ptys[i].active) { has_free = 1; break; }
+    }
+    LeaveCriticalSection(&host->lock);
+    if (!has_free) { fail_err(VELA_ERR_QUEUE_FULL, "pty slot limit reached"); return 0; }
+
+    HANDLE in_read = NULL, in_write = NULL, out_read = NULL, out_write = NULL;
+    if (!CreatePipe(&in_read, &in_write, NULL, 0) || !CreatePipe(&out_read, &out_write, NULL, 0)) {
+        if (in_read) CloseHandle(in_read);
+        if (in_write) CloseHandle(in_write);
+        if (out_read) CloseHandle(out_read);
+        if (out_write) CloseHandle(out_write);
+        fail_err(VELA_ERR_PLATFORM, "CreatePipe failed");
+        return 0;
+    }
+
+    COORD size;
+    size.X = (SHORT)cols;
+    size.Y = (SHORT)rows;
+    HPCON hpc = NULL;
+    HRESULT hr = CreatePseudoConsole(size, in_read, out_write, 0, &hpc);
+    CloseHandle(in_read);
+    CloseHandle(out_write);
+    if (FAILED(hr) || !hpc) {
+        CloseHandle(in_write);
+        CloseHandle(out_read);
+        fail_err(VELA_ERR_PLATFORM, "CreatePseudoConsole failed");
+        return 0;
+    }
+
+    SIZE_T attr_size = 0;
+    InitializeProcThreadAttributeList(NULL, 1, 0, &attr_size);
+    LPPROC_THREAD_ATTRIBUTE_LIST attr_list = (LPPROC_THREAD_ATTRIBUTE_LIST)HeapAlloc(GetProcessHeap(), 0, attr_size);
+    if (!attr_list || !InitializeProcThreadAttributeList(attr_list, 1, 0, &attr_size) ||
+        !UpdateProcThreadAttribute(attr_list, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, hpc, sizeof(HPCON), NULL, NULL)) {
+        if (attr_list) {
+            DeleteProcThreadAttributeList(attr_list);
+            HeapFree(GetProcessHeap(), 0, attr_list);
+        }
+        ClosePseudoConsole(hpc);
+        CloseHandle(in_write);
+        CloseHandle(out_read);
+        fail_err(VELA_ERR_PLATFORM, "ProcThreadAttributeList failed");
+        return 0;
+    }
+
+    STARTUPINFOEXW si{};
+    si.StartupInfo.cb = sizeof(STARTUPINFOEXW);
+    si.lpAttributeList = attr_list;
+    PROCESS_INFORMATION pi{};
+    std::wstring wcmd = utf8_to_wide(shell_path);
+    std::wstring wcwd = (cwd && cwd[0]) ? utf8_to_wide(cwd) : L"";
+    const wchar_t *cwd_ptr = wcwd.empty() ? NULL : wcwd.c_str();
+    BOOL ok = CreateProcessW(NULL, &wcmd[0], NULL, NULL, FALSE, EXTENDED_STARTUPINFO_PRESENT, NULL, cwd_ptr, &si.StartupInfo, &pi);
+    DeleteProcThreadAttributeList(attr_list);
+    HeapFree(GetProcessHeap(), 0, attr_list);
+    if (!ok) {
+        ClosePseudoConsole(hpc);
+        CloseHandle(in_write);
+        CloseHandle(out_read);
+        fail_err(VELA_ERR_PLATFORM, "CreateProcessW ConPTY failed");
+        return 0;
+    }
+
+    EnterCriticalSection(&host->lock);
+    uint64_t new_id = 0;
+    VelaPtySlot *slot = NULL;
+    for (uint32_t i = 0; i < VELA_MAX_PTYS; i++) {
+        if (!host->ptys[i].active) { slot = &host->ptys[i]; break; }
+    }
+    if (slot) {
+        new_id = host->next_pty_id++;
+        slot->active = 1;
+        slot->pty_id = new_id;
+        slot->hpc = hpc;
+        slot->in_write = in_write;
+        slot->out_read = out_read;
+        slot->h_process = pi.hProcess;
+        slot->h_thread = pi.hThread;
+    }
+    LeaveCriticalSection(&host->lock);
+    if (!new_id) {
+        ClosePseudoConsole(hpc);
+        CloseHandle(in_write);
+        CloseHandle(out_read);
+        TerminateProcess(pi.hProcess, 0);
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+        fail_err(VELA_ERR_QUEUE_FULL, "pty slot limit reached");
+        return 0;
+    }
+    fail_err(VELA_OK, "");
+    return new_id;
+}
+
+VELA_API int32_t vela_pty_write(uint64_t h, uint64_t pty_id, const char *utf8_data, int32_t data_len) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!utf8_data || data_len < 0) return fail_err(VELA_ERR_INVALID_ARG, "invalid pty write data");
+    if (data_len == 0) return fail_err(VELA_OK, "");
+    EnterCriticalSection(&host->lock);
+    VelaPtySlot *s = find_pty_locked(host, pty_id);
+    HANDLE h_in = s ? s->in_write : NULL;
+    LeaveCriticalSection(&host->lock);
+    if (!h_in) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid pty id");
+    DWORD written = 0;
+    if (!WriteFile(h_in, utf8_data, (DWORD)data_len, &written, NULL)) {
+        return fail_err(VELA_ERR_PLATFORM, "WriteFile pty failed");
+    }
+    return fail_err(VELA_OK, "");
+}
+
+VELA_API const char *vela_pty_read(uint64_t h, uint64_t pty_id, int32_t max_bytes) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return ""; }
+    if (max_bytes <= 0) { fail_err(VELA_ERR_INVALID_ARG, "max_bytes must be positive"); return ""; }
+    int32_t cap = max_bytes > 65536 ? 65536 : max_bytes;
+    EnterCriticalSection(&host->lock);
+    VelaPtySlot *s = find_pty_locked(host, pty_id);
+    HANDLE h_out = s ? s->out_read : NULL;
+    LeaveCriticalSection(&host->lock);
+    if (!h_out) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid pty id"); return ""; }
+    DWORD avail = 0;
+    if (!PeekNamedPipe(h_out, NULL, 0, NULL, &avail, NULL)) {
+        fail_err(VELA_OK, "");
+        return set_win_service_str(host, "");
+    }
+    if (avail == 0) {
+        fail_err(VELA_OK, "");
+        return set_win_service_str(host, "");
+    }
+    DWORD to_read = avail < (DWORD)cap ? avail : (DWORD)cap;
+    char *buf = (char *)malloc((size_t)to_read + 1u);
+    if (!buf) { fail_err(VELA_ERR_PLATFORM, "oom"); return ""; }
+    DWORD got = 0;
+    if (!ReadFile(h_out, buf, to_read, &got, NULL)) {
+        free(buf);
+        fail_err(VELA_OK, "");
+        return set_win_service_str(host, "");
+    }
+    buf[got] = '\0';
+    for (DWORD i = 0; i < got; i++) {
+        if (buf[i] == '\0') buf[i] = ' ';
+    }
+    fail_err(VELA_OK, "");
+    const char *res = set_win_service_str(host, buf);
+    free(buf);
+    return res;
+}
+
+VELA_API int32_t vela_pty_resize(uint64_t h, uint64_t pty_id, int32_t cols, int32_t rows) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (cols < 10 || cols > 500 || rows < 4 || rows > 200) return fail_err(VELA_ERR_INVALID_ARG, "cols/rows out of range");
+    EnterCriticalSection(&host->lock);
+    VelaPtySlot *s = find_pty_locked(host, pty_id);
+    HPCON hpc = s ? s->hpc : NULL;
+    LeaveCriticalSection(&host->lock);
+    if (!hpc) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid pty id");
+    COORD sz;
+    sz.X = (SHORT)cols;
+    sz.Y = (SHORT)rows;
+    if (FAILED(ResizePseudoConsole(hpc, sz))) return fail_err(VELA_ERR_PLATFORM, "ResizePseudoConsole failed");
+    return fail_err(VELA_OK, "");
+}
+
+VELA_API int32_t vela_pty_is_alive(uint64_t h, uint64_t pty_id) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return 0; }
+    EnterCriticalSection(&host->lock);
+    VelaPtySlot *s = find_pty_locked(host, pty_id);
+    HANDLE h_proc = s ? s->h_process : NULL;
+    LeaveCriticalSection(&host->lock);
+    if (!h_proc) { fail_err(VELA_OK, ""); return 0; }
+    DWORD code = 0;
+    int32_t alive = (GetExitCodeProcess(h_proc, &code) && code == STILL_ACTIVE) ? 1 : 0;
+    fail_err(VELA_OK, "");
+    return alive;
+}
+
+VELA_API int32_t vela_pty_close(uint64_t h, uint64_t pty_id) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    EnterCriticalSection(&host->lock);
+    VelaPtySlot *s = find_pty_locked(host, pty_id);
+    if (!s) { LeaveCriticalSection(&host->lock); return fail_err(VELA_ERR_INVALID_HANDLE, "invalid pty id"); }
+    HPCON hpc = s->hpc;
+    HANDLE in_w = s->in_write;
+    HANDLE out_r = s->out_read;
+    HANDLE h_proc = s->h_process;
+    HANDLE h_thr = s->h_thread;
+    memset(s, 0, sizeof(*s));
+    LeaveCriticalSection(&host->lock);
+    if (in_w) CloseHandle(in_w);
+    if (out_r) CloseHandle(out_r);
+    if (hpc) ClosePseudoConsole(hpc);
+    if (h_proc) {
+        TerminateProcess(h_proc, 0);
+        CloseHandle(h_proc);
+    }
+    if (h_thr) CloseHandle(h_thr);
     return fail_err(VELA_OK, "");
 }
 

@@ -1,0 +1,167 @@
+# Unit tests for v0.18.0 backends: ScopedSqliteStore, NoxHttpExecutor SSRF, WebSocketTransport/recv, PtySessionManager, and WiX v3 MSI manifest.
+
+import nox.fs
+import nox.json
+import nox.path
+import nox.strings
+import nox.test
+from nox.json import JsonValue
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_NOT_FOUND, ERR_PATH_INVALID, ERR_PERMISSION_DENIED, ERR_PLATFORM, VelaError
+from vela.packager.windows import render_wix_v3_msi_manifest
+from vela.plugin.official_handlers import OfficialPluginServices, register_official_plugin_handlers
+from vela.ipc.dispatcher import CommandDispatcher
+from vela.security.policy import PolicyEngine, Provenance
+from vela.services.http_sidecar import NoxHttpExecutor, OutboundHttpPolicy
+from vela.services.pty import InMemoryPtyBackend, PtySessionManager
+from vela.services.sqlite_store import ScopedSqliteStore
+from vela.services.ws_client import InMemoryWebSocketTransport
+
+def _cleanup(dir_path: str) -> None:
+    if not nox.fs.is_dir(dir_path):
+        return
+    entries: list[str] = nox.fs.read_dir(dir_path)
+    i: int = 0
+    while i < len(entries):
+        sub: str = nox.path.join(dir_path, entries[i])
+        if nox.fs.is_dir(sub):
+            _cleanup(sub)
+        else:
+            nox.fs.remove_file(sub)
+        i = i + 1
+    nox.fs.remove_dir(dir_path)
+
+tmp_root: str = "build/test_v018_tmp"
+_cleanup(tmp_root)
+nox.fs.create_dir(tmp_root)
+
+# 1. Real ScopedSqliteStore persistence across close + reopen & injection blocking
+store: ScopedSqliteStore = ScopedSqliteStore(tmp_root, "ide_state.db")
+nox.test.assert_eq_int(store.put("workspace_notes", "k1", "alpha"), 1, "sqlite put inserted row")
+nox.test.assert_eq_int(store.put("workspace_notes", "k2", "beta"), 1, "sqlite put inserted second row")
+q1: str = store.query_json("workspace_notes", "k1")
+nox.test.assert_true(nox.strings.contains(q1, "alpha"), "sqlite query returned alpha")
+store.close()
+
+reopened: ScopedSqliteStore = ScopedSqliteStore(tmp_root, "ide_state.db")
+q_re: str = reopened.query_json("workspace_notes", "")
+nox.test.assert_true(nox.strings.contains(q_re, "alpha") and nox.strings.contains(q_re, "beta"), "sqlite persisted across close+reopen")
+nox.test.assert_eq_int(reopened.put("workspace_notes", "k1", "alpha-updated"), 1, "sqlite upsert updated row")
+nox.test.assert_eq_int(reopened.delete("workspace_notes", "k2"), 1, "sqlite delete removed k2")
+q_after: str = reopened.query_json("workspace_notes", "")
+nox.test.assert_true(nox.strings.contains(q_after, "alpha-updated") and not nox.strings.contains(q_after, "beta"), "sqlite reflects update and delete")
+
+inj_err: bool = False
+try:
+    reopened.query_json("notes; DROP TABLE users", "")
+except VelaError as ve_inj:
+    inj_err = ve_inj.code == ERR_INVALID_CONFIG
+nox.test.assert_true(inj_err, "sql table injection rejected")
+reopened.close()
+
+# 2. NoxHttpExecutor SSRF protection + DNS pinning rejection
+http_pol: OutboundHttpPolicy = OutboundHttpPolicy(["api.example.com", "nonexistent.invalid"], ["GET", "POST"], False, 2)
+http_exec: NoxHttpExecutor = NoxHttpExecutor(http_pol, 300, 65536, True)
+ssrf1: bool = False
+try:
+    http_exec.execute("https://127.0.0.1/secret", "GET", "")
+except VelaError as he1:
+    ssrf1 = he1.code == ERR_PERMISSION_DENIED
+nox.test.assert_true(ssrf1, "NoxHttpExecutor blocked loopback IP")
+
+ssrf2: bool = False
+try:
+    http_exec.execute("https://169.254.169.254/latest/meta-data", "GET", "")
+except VelaError as he2:
+    ssrf2 = he2.code == ERR_PERMISSION_DENIED
+nox.test.assert_true(ssrf2, "NoxHttpExecutor blocked cloud metadata IP")
+
+dns_fail: bool = False
+try:
+    http_exec.execute("https://nonexistent.invalid/v1/ping", "GET", "")
+except VelaError as he3:
+    dns_fail = he3.code == ERR_PERMISSION_DENIED
+nox.test.assert_true(dns_fail, "NoxHttpExecutor failed closed on unresolved DNS")
+
+# 3. WebSocket transport + websocket.recv via CommandDispatcher
+pol: PolicyEngine = PolicyEngine()
+disp: CommandDispatcher = CommandDispatcher()
+svc_dir: str = nox.path.join(tmp_root, "plugin_svc")
+svc: OfficialPluginServices = OfficialPluginServices(pol, "vela://app", svc_dir, "dev.vela.v018")
+ws_mem: InMemoryWebSocketTransport = InMemoryWebSocketTransport(65536)
+svc.ws_transport = ws_mem
+pol.add_allow("websocket.connect", "main", "vela://app")
+pol.add_allow("websocket.send", "main", "vela://app")
+pol.add_allow("websocket.recv", "main", "vela://app")
+pol.add_allow("websocket.close", "main", "vela://app")
+register_official_plugin_handlers("websocket", disp, svc)
+disp.freeze()
+prov: Provenance = Provenance("main", 1, 1, "vela://app", True)
+
+rw1: str = disp.dispatch("{\"v\":1,\"kind\":\"req\",\"id\":\"1\",\"cmd\":\"websocket.connect\",\"args\":{\"url\":\"wss://ws.example.com/ide\"}}", prov, "vela://app", 1, pol, 100, False)
+nox.test.assert_true(nox.strings.contains(rw1, "\"session_id\":\"ws-1\""), "ws connect created ws-1")
+rw2: str = disp.dispatch("{\"v\":1,\"kind\":\"req\",\"id\":\"2\",\"cmd\":\"websocket.send\",\"args\":{\"session_id\":\"ws-1\",\"payload\":\"lsp-init\"}}", prov, "vela://app", 1, pol, 101, False)
+nox.test.assert_true(nox.strings.contains(rw2, "\"sent_bytes\":8"), "ws send recorded 8 bytes")
+rw3: str = disp.dispatch("{\"v\":1,\"kind\":\"req\",\"id\":\"3\",\"cmd\":\"websocket.recv\",\"args\":{\"session_id\":\"ws-1\"}}", prov, "vela://app", 1, pol, 102, False)
+nox.test.assert_true(nox.strings.contains(rw3, "lsp-init"), "websocket.recv dequeued payload")
+rw_ssrf: str = disp.dispatch("{\"v\":1,\"kind\":\"req\",\"id\":\"4\",\"cmd\":\"websocket.connect\",\"args\":{\"url\":\"wss://localhost:9000/\"}}", prov, "vela://app", 1, pol, 103, False)
+nox.test.assert_true(nox.strings.contains(rw_ssrf, ERR_PERMISSION_DENIED), "ws SSRF blocked localhost")
+rw4: str = disp.dispatch("{\"v\":1,\"kind\":\"req\",\"id\":\"5\",\"cmd\":\"websocket.close\",\"args\":{\"session_id\":\"ws-1\"}}", prov, "vela://app", 1, pol, 104, False)
+nox.test.assert_true(nox.strings.contains(rw4, "\"closed\":true"), "ws closed session")
+svc.sql_store.close()
+
+# 4. PtySessionManager fail-closed security, bounds, and lifecycle
+pty_ws: str = nox.path.join(tmp_root, "pty_workspace")
+nox.fs.create_dir(pty_ws)
+pty_mgr: PtySessionManager = PtySessionManager(InMemoryPtyBackend(), pty_ws, ["/bin/sh", "/bin/zsh"], 4)
+
+pty_denied: bool = False
+try:
+    pty_mgr.spawn_session("/bin/sh", ".", 80, 24, prov, pol, "vela://app", 1)
+except VelaError as pe1:
+    pty_denied = pe1.code == ERR_PERMISSION_DENIED
+nox.test.assert_true(pty_denied, "pty.spawn denied without capability")
+
+pol.add_allow("pty.spawn", "main", "vela://app")
+pol.add_allow("pty.write", "main", "vela://app")
+pol.add_allow("pty.read", "main", "vela://app")
+pol.add_allow("pty.resize", "main", "vela://app")
+pol.add_allow("pty.close", "main", "vela://app")
+
+bad_shell: bool = False
+try:
+    pty_mgr.spawn_session("/usr/bin/python3", ".", 80, 24, prov, pol, "vela://app", 1)
+except VelaError as pe2:
+    bad_shell = pe2.code == ERR_PERMISSION_DENIED
+nox.test.assert_true(bad_shell, "non-allowlisted shell rejected")
+
+bad_cwd: bool = False
+try:
+    pty_mgr.spawn_session("/bin/sh", "../../etc", 80, 24, prov, pol, "vela://app", 1)
+except VelaError as pe3:
+    bad_cwd = pe3.code == ERR_PATH_INVALID or pe3.code == ERR_PERMISSION_DENIED or pe3.code == ERR_NOT_FOUND or pe3.code == ERR_INVALID_CONFIG
+nox.test.assert_true(bad_cwd, "cwd traversal rejected")
+
+bad_dims: bool = False
+try:
+    pty_mgr.spawn_session("/bin/sh", ".", 5, 24, prov, pol, "vela://app", 1)
+except VelaError as pe4:
+    bad_dims = pe4.code == ERR_INVALID_CONFIG
+nox.test.assert_true(bad_dims, "out-of-bounds pty cols rejected")
+
+pid1: int = pty_mgr.spawn_session("/bin/sh", ".", 80, 24, prov, pol, "vela://app", 1)
+nox.test.assert_true(pid1 == 1 and pty_mgr.is_alive(pid1), "pty session spawned")
+pty_mgr.write(pid1, "ls -la", prov, pol, "vela://app", 1)
+out_p: str = pty_mgr.read(pid1, 4096, prov, pol, "vela://app", 1)
+nox.test.assert_true(nox.strings.contains(out_p, "ls -la"), "pty read reflects write")
+pty_mgr.resize(pid1, 120, 40, prov, pol, "vela://app", 1)
+pty_mgr.close_all()
+nox.test.assert_true(not pty_mgr.is_alive(pid1), "pty close_all stopped session")
+
+# 5. WiX v3.14 MSI manifest validation
+wxs: str = render_wix_v3_msi_manifest("VelaDemo", "0.18.0", "6D632F88-3F45-4A84-9F9B-000000000001", "build\\vela.exe", "build\\vela_windows.dll")
+nox.test.assert_true(nox.strings.contains(wxs, "http://schemas.microsoft.com/wix/2006/wi"), "WiX v3 namespace present")
+nox.test.assert_true(nox.strings.contains(wxs, "KeyPath=\"yes\"") and nox.strings.contains(wxs, "RemoveFolder"), "WiX perUser HKCU ICE rules satisfied")
+nox.test.assert_true(nox.strings.contains(wxs, "vela_windows.dll"), "WiX manifest includes platform shim DLL")
+
+_cleanup(tmp_root)
+print("v018_backends_and_pty_test: PASS")

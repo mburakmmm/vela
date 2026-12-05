@@ -2,12 +2,16 @@
 
 import nox.dns
 import nox.fs
+import nox.http
 import nox.ip
+import nox.json
 import nox.strings
 from nox.dns import DnsError
+from nox.http import HttpError, HttpResponse
 from nox.ip import IpAddress, IpError
+from nox.json import JsonWriter
 from nox.process import Command, Output, ProcessError
-from vela.core.errors import ERR_INVALID_CONFIG, ERR_NOT_FOUND, ERR_PERMISSION_DENIED, VelaError
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_NOT_FOUND, ERR_PAYLOAD_TOO_LARGE, ERR_PERMISSION_DENIED, ERR_PLATFORM, VelaError
 from vela.security.policy import PolicyEngine, Provenance
 
 SIDECAR_STOPPED: int = 0
@@ -237,3 +241,36 @@ class SidecarManager:
     def stop_all(self) -> None:
         for name in self.specs:
             self.specs[name].state = SIDECAR_STOPPED
+
+class NoxHttpExecutor:
+    policy: OutboundHttpPolicy
+    timeout_ms: int
+    max_response_bytes: int
+    enforce_dns_pinning: bool
+
+    def __init__(self, policy: OutboundHttpPolicy, timeout_ms: int = 10000, max_response_bytes: int = 2097152, enforce_dns_pinning: bool = True) -> None:
+        self.policy = policy
+        self.timeout_ms = timeout_ms
+        self.max_response_bytes = max_response_bytes
+        self.enforce_dns_pinning = enforce_dns_pinning
+
+    def execute(self, url: str, method: str, body: str) -> str:
+        validated: str = validate_outbound_url(url, method, self.policy)
+        connect_ip: str = ""
+        if self.enforce_dns_pinning:
+            connect_ip = resolve_and_validate_outbound_url(validated, method, self.policy, self.timeout_ms)
+        m_up: str = nox.strings.upper(nox.strings.trim(method))
+        try:
+            resp: HttpResponse = nox.http.request(m_up, validated, body, {}, self.timeout_ms, connect_ip, "")
+            if nox.strings.byte_len(resp.body) > self.max_response_bytes:
+                raise VelaError(ERR_PAYLOAD_TOO_LARGE, "outbound HTTP response exceeds max_response_bytes")
+            w: JsonWriter = JsonWriter()
+            w.begin_object()
+            w.write_key("status")
+            w.write_int(resp.status)
+            w.write_key("body")
+            w.write_string(resp.body)
+            w.end_object()
+            return w.build()
+        except HttpError as he:
+            raise VelaError(ERR_PLATFORM, "outbound HTTP request failed: " + str(he))
