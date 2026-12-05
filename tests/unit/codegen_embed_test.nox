@@ -1,3 +1,5 @@
+import nox.base64
+import nox.bytes
 import nox.crypto
 import nox.fs
 import nox.os
@@ -6,6 +8,7 @@ import nox.process
 import nox.strings
 import nox.test
 from nox.process import Command, Output, ProcessError
+from vela.assets.provider import AssetProvider, AssetResponse
 from vela.codegen.embed import generate_embedded_assets_source, write_or_check_embedded_assets
 from vela.core.errors import ERR_INVALID_CONFIG, VelaError
 
@@ -47,6 +50,8 @@ def _cleanup_tree(dir_path: str) -> None:
             nox.fs.remove_file(p)
     nox.fs.remove_dir(dir_path)
 
+if not nox.fs.is_dir("build"):
+    nox.fs.create_dir("build")
 tmp_root: str = "build/test_embed_assets"
 _cleanup_tree(tmp_root)
 nox.fs.create_dir(tmp_root)
@@ -56,6 +61,11 @@ nox.fs.create_dir(nox.path.join(tmp_root, "assets/styles"))
 nox.fs.write_string_atomic(nox.path.join(tmp_root, "assets/index.html"), "<!doctype html>\n<html><title>Vela \"Embed\"</title></html>\n")
 nox.fs.write_string_atomic(nox.path.join(tmp_root, "assets/app.js"), "console.log(\"line1\\nline2\\t'ok'\");\n")
 nox.fs.write_string_atomic(nox.path.join(tmp_root, "assets/styles/main.css"), "body { color: #111; }\n")
+bin_payload: str = nox.bytes.str_from_list([0, 1, 2, 0, 255, 137, 80, 78, 71, 13, 10, 26, 10])
+nox.fs.write_string_atomic(nox.path.join(tmp_root, "assets/probe.bin"), bin_payload)
+has_png: bool = nox.fs.is_file("assets/brand/vela-icon-256.png")
+if has_png:
+    nox.fs.copy("assets/brand/vela-icon-256.png", nox.path.join(tmp_root, "assets/icon.png"))
 
 out_nox: str = nox.path.join(tmp_root, "embedded_assets.nox")
 bridge: str = "bridge/vela_bridge.js"
@@ -64,9 +74,26 @@ bridge: str = "bridge/vela_bridge.js"
 src1: str = generate_embedded_assets_source(nox.path.join(tmp_root, "assets"), bridge)
 src2: str = generate_embedded_assets_source(nox.path.join(tmp_root, "assets"), bridge)
 nox.test.assert_eq_str(nox.crypto.sha256(src1), nox.crypto.sha256(src2), "embed source generation is deterministic")
-nox.test.assert_true(nox.strings.contains(src1, "EMBEDDED_ASSET_COUNT: int = 4"), "4 embedded assets (3 files + bridge)")
+expected_cnt: str = "EMBEDDED_ASSET_COUNT: int = 6" if has_png else "EMBEDDED_ASSET_COUNT: int = 5"
+nox.test.assert_true(nox.strings.contains(src1, expected_cnt), "all text + binary assets embedded")
 nox.test.assert_true(nox.strings.contains(src1, "\"/__vela/bridge.js\""), "bridge mounted at /__vela/bridge.js")
 nox.test.assert_true(nox.strings.contains(src1, "\"/styles/main.css\""), "nested asset path preserved")
+nox.test.assert_true(nox.strings.contains(src1, "register_base64(\"/probe.bin\""), "binary NUL asset uses register_base64")
+if has_png:
+    nox.test.assert_true(nox.strings.contains(src1, "register_base64(\"/icon.png\""), "PNG asset uses register_base64")
+
+# Byte-for-byte fidelity check through AssetProvider.register_base64
+prov: AssetProvider = AssetProvider()
+prov.register_base64("/probe.bin", nox.base64.encode(bin_payload))
+bin_resp: AssetResponse = prov.resolve("/probe.bin", "default-src 'none'")
+nox.test.assert_eq_int(nox.strings.byte_len(bin_resp.body), nox.strings.byte_len(bin_payload), "binary NUL asset byte_len exact")
+nox.test.assert_eq_str(nox.crypto.sha256(bin_resp.body), nox.crypto.sha256(bin_payload), "binary NUL asset sha256 exact")
+if has_png:
+    orig_png: str = nox.fs.read_to_string("assets/brand/vela-icon-256.png")
+    prov.register_base64("/icon.png", nox.base64.encode(orig_png))
+    png_resp: AssetResponse = prov.resolve("/icon.png", "default-src 'none'")
+    nox.test.assert_eq_int(nox.strings.byte_len(png_resp.body), nox.strings.byte_len(orig_png), "PNG byte_len exact")
+    nox.test.assert_eq_str(nox.crypto.sha256(png_resp.body), nox.crypto.sha256(orig_png), "PNG sha256 exact")
 nox.test.assert_true(nox.strings.contains(src1, "def register_embedded_assets(provider: AssetProvider) -> None:"), "AssetProvider helper emitted")
 nox.test.assert_true(nox.strings.contains(src1, "def register_embedded_app_assets(app: App) -> None:"), "App helper emitted")
 

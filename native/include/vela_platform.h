@@ -99,7 +99,8 @@ VELA_API int32_t vela_webview_resource_reply(uint64_t host_handle, uint64_t requ
 VELA_API int32_t vela_webview_resource_reply_file(uint64_t host_handle, uint64_t request_id, int32_t status_code, const char *mime_type, const char *csp_header, const char *canonical_file_path);
 VELA_API int32_t vela_webview_snapshot_png(uint64_t host_handle, uint64_t window_id, const char *png_path);
 
-/* Event loop & main-thread event queue draining (caller thread: OS main thread). */
+/* Event loop & main-thread event queue draining (caller thread: OS main thread; wake is thread-safe). */
+VELA_API int32_t vela_platform_wake(uint64_t host_handle);
 VELA_API int32_t vela_platform_pump_once(uint64_t host_handle, int32_t timeout_ms);
 VELA_API int32_t vela_platform_poll_event(uint64_t host_handle);
 VELA_API int32_t vela_event_kind(uint64_t host_handle);

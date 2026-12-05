@@ -1,9 +1,10 @@
 # Vela deterministic asset manifest and custom-origin resource provider.
 
+import nox.base64
 import nox.crypto
 import nox.path
 import nox.strings
-from vela.core.errors import ERR_INVALID_STATE, VelaError
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_INVALID_STATE, VelaError
 from vela.security.path import validate_asset_path
 
 def mime_for_path(path: str) -> str:
@@ -78,6 +79,13 @@ class AssetProvider:
         digest: str = nox.crypto.sha256(body)
         nbytes: int = nox.strings.byte_len(body)
         self.entries[canonical] = AssetEntry(canonical, mime, body, digest, nbytes)
+
+    def register_base64(self, raw_path: str, b64_body: str, mime_override: str = "") -> None:
+        try:
+            raw_bytes: str = nox.base64.decode(b64_body)
+            self.register(raw_path, raw_bytes, mime_override)
+        except nox.base64.Base64Error as be:
+            raise VelaError(ERR_INVALID_CONFIG, "invalid base64 embedded asset: " + str(be))
 
     def freeze(self) -> None:
         self.frozen = True

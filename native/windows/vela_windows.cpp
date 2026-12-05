@@ -850,6 +850,13 @@ VELA_API int32_t vela_webview_snapshot_png(uint64_t h, uint64_t wid, const char 
     return fail_err(VELA_ERR_UNSUPPORTED, "snapshot_png not implemented on Windows leaf shim");
 }
 
+VELA_API int32_t vela_platform_wake(uint64_t h) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    PostThreadMessageW(host->main_thread_id, VELA_WM_WAKEUP, 0, 0);
+    return VELA_OK;
+}
+
 VELA_API int32_t vela_platform_pump_once(uint64_t h, int32_t timeout_ms) {
     VelaHostState *host = lookup_host(h);
     if (!host) return VELA_ERR_INVALID_HANDLE;

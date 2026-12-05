@@ -25,6 +25,7 @@ extern def vela_webview_resource_reply(host_handle: int, request_id: int, status
 extern def vela_webview_resource_reply_file(host_handle: int, request_id: int, status_code: i32, mime_type: str, csp_header: str, file_path: str) -> i32 from "build/vela_windows.dll"
 extern def vela_webview_snapshot_png(host_handle: int, window_id: int, png_path: str) -> i32 from "build/vela_windows.dll"
 
+extern def vela_platform_wake(host_handle: int) -> i32 from "build/vela_windows.dll"
 extern def vela_platform_pump_once(host_handle: int, timeout_ms: i32) -> i32 from "build/vela_windows.dll"
 extern def vela_platform_poll_event(host_handle: int) -> i32 from "build/vela_windows.dll"
 extern def vela_event_kind(host_handle: int) -> i32 from "build/vela_windows.dll"
@@ -120,6 +121,10 @@ class WindowsPlatformAdapter:
         rc: int = int(vela_webview_eval_bridge_event(self.host_handle, native_handle, expected_nav_gen, json_payload))
         if rc != 0 and rc != 5:
             _raise_win_err("vela_webview_eval_bridge_event", rc)
+
+    def wake(self) -> None:
+        if self.host_handle != 0:
+            vela_platform_wake(self.host_handle)
 
     def pump_once(self, timeout_ms: int) -> None:
         rc: int = int(vela_platform_pump_once(self.host_handle, i32(timeout_ms)))

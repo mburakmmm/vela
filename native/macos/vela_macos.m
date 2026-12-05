@@ -534,6 +534,33 @@ int32_t vela_webview_snapshot_png(uint64_t h, uint64_t wid, const char *png_path
     return VELA_OK;
 }
 
+int32_t vela_platform_wake(uint64_t h) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    int32_t need_wake = 0;
+    pthread_mutex_lock(&host->lock);
+    if (!host->wake_posted) {
+        host->wake_posted = 1;
+        need_wake = 1;
+    }
+    pthread_mutex_unlock(&host->lock);
+    if (need_wake) {
+        if ([NSThread isMainThread]) {
+            if (NSApp) {
+                @autoreleasepool {
+                    NSEvent *wake = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                                                       location:NSZeroPoint modifierFlags:0 timestamp:0
+                                                   windowNumber:0 context:nil subtype:VELA_WAKE_SUBTYPE data1:0 data2:0];
+                    if (wake) [NSApp postEvent:wake atStart:NO];
+                }
+            }
+        } else {
+            CFRunLoopWakeUp(CFRunLoopGetMain());
+        }
+    }
+    return VELA_OK;
+}
+
 int32_t vela_platform_pump_once(uint64_t h, int32_t timeout_ms) {
     VelaHostState *host = lookup_host_main(h);
     if (!host) return VELA_ERR_INVALID_HANDLE;

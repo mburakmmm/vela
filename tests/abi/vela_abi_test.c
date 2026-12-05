@@ -39,6 +39,8 @@ int main(void) {
     assert(vela_window_nav_generation(host, 999999ULL) == 0);
     assert(vela_platform_poll_event(host) == 0);
     assert(vela_event_kind(host) == VELA_EVENT_NONE);
+    assert(vela_platform_wake(0) == VELA_ERR_INVALID_HANDLE);
+    assert(vela_platform_wake(host) == VELA_OK);
 
     /* Clipboard & dialog leaf ABI validation (invalid handle / NULL arg without UI modal) */
     assert(vela_clipboard_set_text(0, "x") == VELA_ERR_INVALID_HANDLE);

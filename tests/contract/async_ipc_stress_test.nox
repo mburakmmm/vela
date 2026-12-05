@@ -1,0 +1,180 @@
+# Async IPC stress & completion-driven wakeup contract test:
+# 1. Dispatches 64 concurrent spawn tasks (max_in_flight=64) via standard App.process_pending_events
+# 2. Verifies every task calls PlatformAdapter.wake() upon completion and all 64 resolve cleanly
+# 3. Verifies 65th concurrent task rejects cleanly with ERR_RATE_LIMITED without leaking in_flight_count
+# 4. Verifies 32-task navigation cancellation storm cleans up tasks & slots completely
+
+import nox.strings
+import nox.tasks
+import nox.test
+import nox.time
+from vela.core.app import App
+from vela.core.config import AppConfig, WindowSpec
+from vela.ipc.dispatcher import CMD_READ, CommandContext, CommandSpec
+from vela.platform.adapter import EVENT_IPC_MESSAGE, PlatformEvent
+from vela.window.registry import WindowRecord
+
+class StressFakePlatform:
+    next_handle: int
+    wake_calls: int
+    queue: list[PlatformEvent]
+    replies: dict[int, str]
+
+    def __init__(self) -> None:
+        self.next_handle = 900
+        self.wake_calls = 0
+        self.queue = []
+        self.replies = {}
+
+    def abi_version(self) -> int:
+        return 1
+
+    def probe_capabilities(self) -> int:
+        return 255
+
+    def start(self) -> None:
+        return
+
+    def shutdown(self) -> None:
+        return
+
+    def create_window(self, title: str, width: int, height: int, flags: int) -> int:
+        h: int = self.next_handle
+        self.next_handle = self.next_handle + 1
+        return h
+
+    def destroy_window(self, native_handle: int) -> None:
+        return
+
+    def set_title(self, native_handle: int, title: str) -> None:
+        return
+
+    def set_bounds(self, native_handle: int, x: int, y: int, width: int, height: int) -> None:
+        return
+
+    def load_url(self, native_handle: int, url: str) -> None:
+        return
+
+    def reply_message(self, request_id: int, expected_nav_gen: int, json_reply: str) -> None:
+        self.replies[request_id] = json_reply
+
+    def reply_resource(self, request_id: int, status_code: int, mime_type: str, csp: str, body: str) -> None:
+        return
+
+    def emit_event(self, native_handle: int, expected_nav_gen: int, json_payload: str) -> None:
+        return
+
+    def wake(self) -> None:
+        self.wake_calls = self.wake_calls + 1
+
+    def pump_once(self, timeout_ms: int) -> None:
+        return
+
+    def push_event(self, ev: PlatformEvent) -> None:
+        q: list[PlatformEvent] = self.queue
+        q.append(ev)
+        self.queue = q
+
+    def poll_event(self) -> PlatformEvent | None:
+        if len(self.queue) == 0:
+            return None
+        ev: PlatformEvent = self.queue[0]
+        rest: list[PlatformEvent] = []
+        i: int = 1
+        while i < len(self.queue):
+            rest.append(self.queue[i])
+            i = i + 1
+        self.queue = rest
+        return ev
+
+async def _stress_work(delay_ms: int, req_id: str) -> str:
+    elapsed: int = 0
+    while elapsed < delay_ms:
+        nox.tasks.checkpoint()
+        nox.time.sleep_ms(10)
+        elapsed = elapsed + 10
+    return "{\"id\":" + "\"" + req_id + "\"}"
+
+class StressAsyncHandler:
+    delay_ms: int
+
+    def __init__(self, delay_ms: int) -> None:
+        self.delay_ms = delay_ms
+
+    def start(self, ctx: CommandContext) -> Task[str]:
+        return spawn _stress_work(self.delay_ms, ctx.request_id)
+
+fake: StressFakePlatform = StressFakePlatform()
+win: WindowSpec = WindowSpec("main", "Async Stress", 640, 480)
+# Allow rate_limit_burst=200 so 64-req concurrency quota is exercised cleanly without token-bucket throttling
+cfg: AppConfig = AppConfig("dev.vela.asyncstress", "0.10.0", win, False, "vela", "app", False, 1048576, 1048576, 64, 1000, 200)
+app: App = App(cfg, fake)
+
+app.register_async_command(CommandSpec("stress.op", CMD_READ, 65536, 5000), StressAsyncHandler(30))
+app.register_async_command(CommandSpec("stress.hold", CMD_READ, 65536, 5000), StressAsyncHandler(200))
+app.grant_command("stress.op", "main")
+app.grant_command("stress.hold", "main")
+
+app.start()
+rec: WindowRecord = app.create_window(win)
+
+# 1. Queue 64 concurrent async tasks + 1 overflow (65th)
+i: int = 1
+while i <= 65:
+    cmd_name: str = "stress.op"
+    wire: str = "{\"v\":1,\"kind\":\"req\",\"id\":\"s" + str(i) + "\",\"cmd\":\"" + cmd_name + "\",\"args\":{}}"
+    fake.push_event(PlatformEvent(EVENT_IPC_MESSAGE, rec.native_handle, i, 1, True, "vela://app", wire))
+    i = i + 1
+
+app.process_pending_events(128)
+nox.test.assert_eq_int(len(app.in_flight_async), 64, "64 concurrent tasks accepted up to max_in_flight")
+nox.test.assert_eq_int(app.dispatcher.in_flight_count(rec.webview_id), 64, "dispatcher in_flight == 64")
+nox.test.assert_true(65 in fake.replies, "65th request rejected immediately")
+nox.test.assert_true(nox.strings.contains(fake.replies[65], "ERR_RATE_LIMITED"), "65th request gets ERR_RATE_LIMITED")
+
+# Pump until all 64 complete and check wakeups
+spin: int = 0
+while spin < 80 and len(app.in_flight_async) > 0:
+    nox.time.sleep_ms(10)
+    app.process_pending_events(64)
+    spin = spin + 1
+
+nox.test.assert_eq_int(len(app.in_flight_async), 0, "all 64 concurrent async tasks completed")
+nox.test.assert_eq_int(app.dispatcher.in_flight_count(rec.webview_id), 0, "in_flight_count back to 0")
+nox.test.assert_eq_int(app.tasks.active_count(), 0, "executor active_count == 0")
+nox.test.assert_true(fake.wake_calls >= 64, "completion-driven platform.wake invoked >= 64 times: " + str(fake.wake_calls))
+
+ok_i: int = 1
+while ok_i <= 64:
+    nox.test.assert_true(ok_i in fake.replies, "reply present for req " + str(ok_i))
+    nox.test.assert_true(nox.strings.contains(fake.replies[ok_i], "\"ok\":true"), "reply ok for req " + str(ok_i))
+    ok_i = ok_i + 1
+
+# 2. 32-task navigation cancellation storm
+fake.replies = {}
+ci: int = 1
+while ci <= 32:
+    wire_h: str = "{\"v\":1,\"kind\":\"req\",\"id\":\"c" + str(ci) + "\",\"cmd\":\"stress.hold\",\"args\":{}}"
+    fake.push_event(PlatformEvent(EVENT_IPC_MESSAGE, rec.native_handle, 100 + ci, 1, True, "vela://app", wire_h))
+    ci = ci + 1
+
+app.process_pending_events(64)
+nox.test.assert_eq_int(len(app.in_flight_async), 32, "32 slow tasks active before cancellation storm")
+nox.test.assert_eq_int(app.dispatcher.in_flight_count(rec.webview_id), 32, "in_flight == 32 before storm")
+
+new_ng: int = app.handle_navigation("main")
+nox.test.assert_eq_int(new_ng, 2, "nav gen bumped to 2")
+nox.test.assert_eq_int(len(app.in_flight_async), 0, "all 32 cancelled cleanly on navigation")
+nox.test.assert_eq_int(app.dispatcher.in_flight_count(rec.webview_id), 0, "in_flight == 0 after cancellation storm")
+nox.test.assert_eq_int(app.tasks.active_count(), 0, "executor active_count == 0 after cancellation storm")
+
+si: int = 1
+while si <= 32:
+    nox.test.assert_true((100 + si) in fake.replies, "cancelled reply sent for " + str(100 + si))
+    nox.test.assert_true(nox.strings.contains(fake.replies[100 + si], "ERR_CANCELLED"), "ERR_CANCELLED on storm task " + str(si))
+    si = si + 1
+
+# Give cooperative cancellation one tick to unwind cleanly before shutdown
+nox.time.sleep_ms(20)
+app.shutdown()
+print("async_ipc_stress_test: PASS (64 concurrent, wake_calls=" + str(fake.wake_calls) + ")")

@@ -1,11 +1,25 @@
 # Vela 100% Nox static asset embedding code generator + drift detector.
 
+import nox.base64
 import nox.crypto
 import nox.fs
 import nox.path
 import nox.strings
 from vela.core.errors import ERR_INVALID_CONFIG, VelaError
 from vela.security.path import validate_asset_path
+
+def _is_binary_asset(mount_path: str, body: str) -> bool:
+    ext: str = nox.strings.lower(nox.path.extension(mount_path))
+    if ext == ".png" or ext == ".jpg" or ext == ".jpeg" or ext == ".gif" or ext == ".webp" or ext == ".ico" or ext == ".icns" or ext == ".wasm" or ext == ".woff2" or ext == ".woff" or ext == ".ttf" or ext == ".otf" or ext == ".pdf" or ext == ".bin" or ext == ".zip":
+        return True
+    n: int = nox.strings.byte_len(body)
+    i: int = 0
+    while i < n:
+        b: int = nox.strings.byte_at(body, i)
+        if b == 0 or (b < 9) or (b >= 14 and b < 32) or b == 127:
+            return True
+        i = i + 1
+    return False
 
 def _escape_nox_string(s: str) -> str:
     out: str = nox.strings.replace(s, "\\", "\\\\")
@@ -109,9 +123,14 @@ def generate_embedded_assets_source(assets_dir: str, bridge_path: str = "", brid
         body: str = nox.fs.read_to_string(dpath)
         digest: str = nox.crypto.sha256(body)
         manifest_lines.append(mpath + ":" + digest)
-        escaped: str = _escape_nox_string(body)
-        register_lines.append("    provider.register(" + _escape_nox_string(mpath) + ", " + escaped + ")")
-        register_app_lines.append("    app.register_asset(" + _escape_nox_string(mpath) + ", " + escaped + ")")
+        if _is_binary_asset(mpath, body):
+            b64: str = nox.base64.encode(body)
+            register_lines.append("    provider.register_base64(" + _escape_nox_string(mpath) + ", \"" + b64 + "\")")
+            register_app_lines.append("    app.register_asset_base64(" + _escape_nox_string(mpath) + ", \"" + b64 + "\")")
+        else:
+            escaped: str = _escape_nox_string(body)
+            register_lines.append("    provider.register(" + _escape_nox_string(mpath) + ", " + escaped + ")")
+            register_app_lines.append("    app.register_asset(" + _escape_nox_string(mpath) + ", " + escaped + ")")
 
     manifest_raw: str = nox.strings.join(manifest_lines, "\n")
     if len(manifest_lines) > 0:

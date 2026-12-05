@@ -49,6 +49,9 @@ class _BenchPlatform:
     def emit_event(self, native_handle: int, expected_nav_gen: int, json_payload: str) -> None:
         return
 
+    def wake(self) -> None:
+        return
+
     def pump_once(self, timeout_ms: int) -> None:
         return
 

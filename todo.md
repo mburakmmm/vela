@@ -160,3 +160,37 @@ Hedef: Platformdan bağımsız çekirdeği %100 `.nox` olarak kurmak, origin/fra
 - [ ] `LICENSE`, `NOTICE`, CycloneDX SBOM, SHA256 doğrulama toplamları ve build provenance.
 - [ ] Tüm Tier 1 platformlarda tam sertifikasyon: gerçek GUI, kurulu uygulama, negatif güvenlik matrisi, fuzz, 30dk kesintisiz yük, 1000 yaşam döngüsü, erişilebilirlik ve benchmark kapıları.
 - [ ] Proje sahibinin açık onayı sonrasında yetkili CI release iş akışı ile yayın.
+
+---
+
+## Vela 2.0 Hedef Programı (`0.10.x` – `2.0.0`)
+
+Kaynak yol haritası: [`ROADMAP.md`](ROADMAP.md) (Tauri 2.x işlevsellik kapsamı, modüler plugin mimarisi, desktop + mobile 5 platform, minimal core `<= 1 MiB`).
+
+### Faz 0 (`0.10.x`) — Core Hardening & Kabul Kapıları
+- [x] Completion-driven event loop uyandırma (`vela_platform_wake`: macOS/Linux/Windows yaprak hook + `App._await_and_wake` tamamlama uyanışı)
+- [x] Binary-safe `vela embed` & `AssetProvider.register_base64` (`.png`, `.wasm`, `.woff2`, NUL bayt birebir `sha256` + `byte_len` doğrulaması: `tests/unit/codegen_embed_test.nox`)
+- [x] Async IPC stres & hata aktarımı kapısı (`tests/contract/async_ipc_stress_test.nox`: 64 eşzamanlı görev, `wake_calls=96`, 65. istek `ERR_RATE_LIMITED`, 32 görevlik navigasyon iptal fırtınası)
+- [ ] `NOT VERIFIED` Aktif pencere sırasında `WKWebView` XPC helper (`WebContent`/`Networking`/`GPU`) toplam RAM ölçümü
+- [ ] `NOT VERIFIED` Gerçek Windows (`WebView2`) ve Linux (`WebKitGTK 4.1`) canlı WebView sözleşme testleri & optimize edilmiş Tauri A/B kıyası
+- [ ] `NOT VERIFIED` Gerçek imzalı ikili updater swap/kurtarma testi ve gerçek NNI eklenti yükleme yaşam döngüsü
+
+### Faz 1 (`0.11.x`) — Gelişmiş Pencere & UI Yönetimi
+- [ ] `vela.window` tam yaşam döngüsü (minimize, maximize, fullscreen, focus, always-on-top, bounds/state)
+- [ ] `vela.webview` (zoom, cookies, print, download izolasyonu, navigation kontrolleri)
+- [ ] `vela.menu`, `vela.tray`, `vela.effects` (macOS vibrancy, Windows Mica/blur), `vela.screen`, `vela.theme`, `vela.dragdrop`
+
+### Faz 2 & Faz 3 (`0.12.x–0.14.x`) — Modüler Resmi Plugin Ekosistemi & SDK
+- [ ] Dosya & veri plugin'leri: `vela-fs`, `vela-dialog`, `vela-clipboard`, `vela-store`, `vela-sql`, `vela-secure-store`, `vela-keychain`, `vela-persisted-scope`
+- [ ] Ağ & süreç plugin'leri: `vela-http`, `vela-websocket`, `vela-upload`, `vela-shell`, `vela-process`, `vela-sidecar`, `vela-opener`, `vela-localhost` (varsayılan kapalı)
+- [ ] Sistem plugin'leri: `vela-notification`, `vela-shortcut`, `vela-autostart`, `vela-deeplink`, `vela-single-instance`, `vela-os`, `vela-power`, `vela-window-state`, `vela-positioner`, `vela-updater`, `vela-log`, `vela-args`
+- [ ] Plugin SDK (`vela plugin new|add|remove|inspect|audit`), yetki manifestleri ve WASM izole çalıştırma sınırı
+
+### Faz 4 (`0.15.x–0.16.x`) — Geliştirici Deneyimi & Paketleme 2.0
+- [ ] `vela create`, HMR `vela dev`, `vela bundle`, `vela icon`, `vela permissions`, `vela sign`, `vela publish`
+- [ ] Gerçek kurulabilir/kaldırılabilir dağıtımlar: macOS (`.dmg`/`.pkg`/notarization), Windows (`.exe`/`.msi`/`.msix`), Linux (`.deb`/`.rpm`/`AppImage`)
+
+### Faz 5 & Faz 6 (`0.17.x–2.0.0`) — Nox FFI 2.0 & Vela Mobile
+- `BLOCKED` (upstream Nox FFI 2.0 bağımlı) macOS/Windows/Linux C/C++/ObjC shim'lerinin Nox'a taşınması (`>= %95` / `%98` hedefi)
+- `BLOCKED` (upstream Nox iOS/Android compiler target bağımlı) Vela Mobile (`iOS` `WKWebView` + `Android` `System WebView`, `.ipa`/`.apk`/`.aab`, `biometric`/`geolocation`/`barcode`/`nfc`/`haptics`/`camera`/`share`)
+

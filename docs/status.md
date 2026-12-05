@@ -244,3 +244,16 @@ Executed identical-contract release builds (`benchmarks/competitors/`) on `Mac16
   - Replaced hardcoded `/tmp/` temporary paths in `plugin_manager_test.nox`, `updater_ed25519_test.nox`, and `services_fs_and_storage_test.nox` with `build/` paths (`services_fs_and_storage_test.nox` gates `/bin/ln` cleanly on Unix) so Windows Release Gate CI runs cleanly.
   - Added `pendingReplies.delete(reqId)` on timeout in `bridge/vela_bridge.js` and included `assets/brand/` in `.github/workflows/release.yml` release archives.
   - Final `measure-source --json` ratio before `v0.9.2`: `{"prod_nox_loc":5688,"prod_native_loc":2175,"prod_js_loc":208,"prod_total_loc":8071,"prod_nox_pct":"70.47%","all_nox_loc":8390,"all_exec_loc":10957,"all_nox_pct":"76.57%"}`.
+
+
+## Vela 2.0 Roadmap & Faz 0 Package 1 Verification (2026-12-05)
+
+- **Master Roadmap (`ROADMAP.md`, `todo.md`)**: Recorded the Vela 2.0 plan (`0.10.x` Core Hardening -> `0.11.x` Native Desktop -> `0.12.x–0.14.x` Modular Plugins -> `0.15.x–0.16.x` DX/Installers -> `0.17.x–0.18.x` FFI 2.0 `BLOCKED` -> `0.19.x–2.0.0` Mobile `BLOCKED`).
+- **Completion-Driven Event Loop Wakeup (`vela_platform_wake`)**:
+  - Added thread-safe `vela_platform_wake(uint64_t host_handle)` to `native/include/vela_platform.h` and implemented it across `native/macos/vela_macos.m` (`VELA_WAKE_SUBTYPE` / `CFRunLoopWakeUp`), `native/linux/vela_linux.c` (`g_main_context_wakeup`), and `native/windows/vela_windows.cpp` (`PostThreadMessageW`), plus `PlatformAdapter.wake()` and `App._await_and_wake()` in `vela/core/app.nox`.
+  - `./build/vela_abi_test` (ASan + UBSan): `vela_abi_test: PASS (ABI v1, caps=0xff)`.
+- **Binary-Safe `vela embed` & `AssetProvider` (`vela/assets/provider.nox`, `vela/codegen/embed.nox`)**:
+  - Added `register_base64` / `register_asset_base64` (`nox.base64.decode`) and automatic binary detection (`_is_binary_asset`) in `vela/codegen/embed.nox`; verified byte-for-byte `byte_len` and `sha256` roundtrip on a `71K` PNG (`assets/brand/vela-icon-256.png`) and an embedded-NUL `.bin` asset in `tests/unit/codegen_embed_test.nox`.
+- **Async IPC Concurrency Stress & Wakeup Test (`tests/contract/async_ipc_stress_test.nox`)**:
+  - Verified 64 concurrent `spawn` tasks (`wake_calls=96`), 65th overflow rejection (`ERR_RATE_LIMITED`), and 32-task navigation cancellation storm (`in_flight_count=0`, `active_count=0`): `async_ipc_stress_test: PASS (64 concurrent, wake_calls=96)`.
+- **Full Suite**: `noxc test tests/` -> **`27 passed, 0 failed (27 total)`** (no benchmarks run).

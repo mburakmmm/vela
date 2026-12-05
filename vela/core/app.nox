@@ -92,6 +92,11 @@ class App:
             raise VelaError(ERR_INVALID_STATE, "assets must be registered before start")
         self.assets.register(path, body, mime_override)
 
+    def register_asset_base64(self, path: str, b64_body: str, mime_override: str = "") -> None:
+        if self.lifecycle.state != APP_CREATED:
+            raise VelaError(ERR_INVALID_STATE, "assets must be registered before start")
+        self.assets.register_base64(path, b64_body, mime_override)
+
     def start(self) -> None:
         self.lifecycle.begin_start()
         self.policy.freeze()
@@ -217,6 +222,15 @@ class App:
                 rec_c.lifecycle.mark_crashed()
         return processed
 
+    async def _await_and_wake(self, inner: Task[str]) -> str:
+        try:
+            out: str = await inner
+            return out
+        finally:
+            if not inner.is_done():
+                inner.cancel()
+            self.platform.wake()
+
     def _dispatch_ipc_event(self, ev: PlatformEvent, wid: str, now_ms: int) -> None:
         rec: WindowRecord = self.windows.get(wid)
         if self.dispatcher.has_async_commands():
@@ -236,7 +250,8 @@ class App:
                     try:
                         trec: TaskRecord = self.tasks.submit(wid, rec.nav_generation, beg.spec.name, now_ms, beg.spec.timeout_ms)
                         self.tasks.mark_running(trec.task_id)
-                        tsk: Task[str] = ah.start(beg.ctx)
+                        inner_tsk: Task[str] = ah.start(beg.ctx)
+                        tsk: Task[str] = spawn self._await_and_wake(inner_tsk)
                         q: list[PendingAsyncReply] = self.in_flight_async
                         q.append(PendingAsyncReply(trec.task_id, ev.request_id, beg.req_id, wid, rec.webview_id, rec.nav_generation, now_ms + beg.spec.timeout_ms, tsk))
                         self.in_flight_async = q
