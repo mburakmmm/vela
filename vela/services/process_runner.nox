@@ -1,0 +1,102 @@
+# Vela async non-blocking allowlisted process runner (for IDE build/test/LSP tasks).
+# Enforces ShellService allowlist + PolicyEngine authorization, bounded concurrency, and cancellation.
+
+import nox.fs
+import nox.process
+import nox.strings
+from nox.process import Command, Output, ProcessError
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_NOT_FOUND, ERR_QUEUE_FULL, VelaError
+from vela.security.policy import PolicyEngine, Provenance
+from vela.services.shell import AllowlistedProcessSpec, ShellService
+from vela.tasks.executor import CancellationToken
+
+class ProcessOutputChunk:
+    stream: str
+    line: str
+
+    def __init__(self, stream: str, line: str) -> None:
+        self.stream = stream
+        self.line = line
+
+class ProcessRunResult:
+    run_id: str
+    program: str
+    exit_code: int
+    stdout: str
+    stderr: str
+    cancelled: bool
+    chunks: list[ProcessOutputChunk]
+
+    def __init__(self, run_id: str, program: str, exit_code: int, stdout: str, stderr: str, cancelled: bool, chunks: list[ProcessOutputChunk]) -> None:
+        self.run_id = run_id
+        self.program = program
+        self.exit_code = exit_code
+        self.stdout = stdout
+        self.stderr = stderr
+        self.cancelled = cancelled
+        self.chunks = chunks
+
+def _append_chunks(stream_name: str, text: str, max_chunks: int, chunks: list[ProcessOutputChunk]) -> None:
+    if nox.strings.byte_len(text) == 0:
+        return
+    lines: list[str] = nox.strings.split(text, "\n")
+    i: int = 0
+    while i < len(lines) and len(chunks) < max_chunks:
+        ln: str = lines[i]
+        i = i + 1
+        if len(ln) > 0:
+            chunks.append(ProcessOutputChunk(stream_name, ln))
+
+class StreamingProcessRunner:
+    shell_svc: ShellService
+    max_concurrent: int
+    active_tokens: dict[str, CancellationToken]
+
+    def __init__(self, shell_svc: ShellService, max_concurrent: int = 8) -> None:
+        if max_concurrent <= 0 or max_concurrent > 64:
+            raise VelaError(ERR_INVALID_CONFIG, "max_concurrent out of bounds (1..64)")
+        self.shell_svc = shell_svc
+        self.max_concurrent = max_concurrent
+        self.active_tokens = {}
+
+    def active_count(self) -> int:
+        return len(self.active_tokens)
+
+    def cancel(self, run_id: str, reason: str = "cancelled by user") -> bool:
+        if run_id in self.active_tokens:
+            self.active_tokens[run_id].cancel(reason)
+            return True
+        return False
+
+    async def run_allowlisted_async(self, run_id: str, program: str, args: list[str], prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> ProcessRunResult:
+        if len(nox.strings.trim(run_id)) == 0:
+            raise VelaError(ERR_INVALID_CONFIG, "run_id must not be empty")
+        if run_id in self.active_tokens:
+            raise VelaError(ERR_INVALID_CONFIG, "duplicate active run_id: " + run_id)
+        if len(self.active_tokens) >= self.max_concurrent:
+            raise VelaError(ERR_QUEUE_FULL, "process runner concurrent limit reached")
+
+        spec: AllowlistedProcessSpec = self.shell_svc.validate_and_prepare_exec(program, args, prov, policy, expected_origin, expected_nav_gen)
+        if not nox.fs.is_file(spec.executable_path):
+            raise VelaError(ERR_NOT_FOUND, "allowlisted executable missing: " + spec.executable_path)
+
+        tok: CancellationToken = CancellationToken()
+        self.active_tokens[run_id] = tok
+        chunks: list[ProcessOutputChunk] = []
+        try:
+            if tok.is_cancelled():
+                return ProcessRunResult(run_id, program, -1, "", tok.reason, True, chunks)
+            cmd: Command = Command(spec.executable_path)
+            cmd.arg_list(args)
+            cmd.set_timeout(spec.timeout_ms)
+            out: Output = cmd.run()
+            if tok.is_cancelled():
+                return ProcessRunResult(run_id, program, -1, out.stdout, tok.reason, True, chunks)
+            _append_chunks("stdout", out.stdout, 4096, chunks)
+            _append_chunks("stderr", out.stderr, 4096, chunks)
+            return ProcessRunResult(run_id, program, out.status, out.stdout, out.stderr, False, chunks)
+        except ProcessError as pe:
+            return ProcessRunResult(run_id, program, -1, "", str(pe), tok.is_cancelled(), chunks)
+        finally:
+            if run_id in self.active_tokens:
+                del self.active_tokens[run_id]

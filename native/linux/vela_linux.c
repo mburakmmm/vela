@@ -979,6 +979,37 @@ const char *vela_dialog_open_file(uint64_t h, const char *title, int32_t multipl
     return c.out_s ? c.out_s : "";
 }
 
+static void do_dialog_open_folder(void *arg) {
+    VelaLinuxCall *c = (VelaLinuxCall *)arg;
+    GtkFileChooserNative *dlg = gtk_file_chooser_native_new(
+        c->s1 && c->s1[0] ? c->s1 : "Open Folder",
+        first_active_gtk_win(c->host),
+        GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER,
+        "_Open", "_Cancel");
+    if (!dlg) { c->out_s = ""; c->rc = fail_err(VELA_ERR_PLATFORM, "gtk_file_chooser_native_new failed"); return; }
+    gint res = gtk_native_dialog_run(GTK_NATIVE_DIALOG(dlg));
+    if (res == GTK_RESPONSE_ACCEPT) {
+        gchar *fp = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dlg));
+        c->out_s = set_linux_service_str(c->host, fp ? fp : "");
+        if (fp) g_free(fp);
+    } else {
+        c->out_s = "";
+    }
+    g_object_unref(dlg);
+    c->rc = fail_err(VELA_OK, "");
+}
+
+const char *vela_dialog_open_folder(uint64_t h, const char *title) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return ""; }
+    if (!is_main_thread(host)) { fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required"); return ""; }
+    if (!host->gtk_ready) { fail_err(VELA_ERR_UNSUPPORTED, "GTK display unavailable for dialog"); return ""; }
+    VelaLinuxCall c = {0};
+    c.host = host; c.s1 = title;
+    gtk_run_sync(host, do_dialog_open_folder, &c);
+    return c.out_s ? c.out_s : "";
+}
+
 static void do_dialog_save_file(void *arg) {
     VelaLinuxCall *c = (VelaLinuxCall *)arg;
     GtkFileChooserNative *dlg = gtk_file_chooser_native_new(

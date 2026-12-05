@@ -6,7 +6,7 @@
   "execution_model": "in-process",
   "entry": "src/plugin.nox",
   "permissions": ["dialog.open", "dialog.save", "dialog.message"],
-  "commands": ["dialog.open_file", "dialog.save_file", "dialog.message"],
+  "commands": ["dialog.open_file", "dialog.open_folder", "dialog.save_file", "dialog.message"],
   "platforms": ["macos-arm64", "windows-x64", "linux-x64"],
   "description": "Native file open/save panels and message boxes",
   "license": "MIT"

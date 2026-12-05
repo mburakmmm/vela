@@ -1,0 +1,284 @@
+# Unit tests for v0.17.0 production security boundaries, IDE services (FS/watch/async runner),
+# atomic 2-phase plugin loading, EV_FILE_DROP/EV_MENU_CLICK routing, and Linux .deb shim validation.
+
+import nox.base64
+import nox.crypto
+import nox.fs
+import nox.path
+import nox.strings
+import nox.test
+import nox.time
+from vela.core.app import App
+from vela.core.config import AppConfig, WindowSpec
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_PERMISSION_DENIED, ERR_TIMEOUT, ERR_UNSUPPORTED, VelaError
+from vela.packager.linux import package_linux_deb
+from vela.platform.adapter import EV_FILE_DROP, EV_MENU_CLICK, PlatformEvent
+from vela.plugin.official_handlers import OfficialPluginServices
+from vela.plugin.registry import add_plugin_to_project, set_plugin_enabled
+from vela.plugin.runtime import load_authorize_and_register_project_plugins
+from vela.security.policy import PolicyEngine, Provenance
+from vela.services.fs import FsScope, ScopedFsService
+from vela.services.fs_watch import FsWatchChange, ScopedFsWatcher, WATCH_CREATED, WATCH_DELETED, WATCH_MODIFIED
+from vela.services.process_runner import ProcessRunResult, StreamingProcessRunner
+from vela.services.shell import AllowlistedProcessSpec, ShellService
+from vela.window.registry import WindowRecord
+
+class CaptureFakeAdapter:
+    next_h: int
+    queue: list[PlatformEvent]
+    emitted: list[str]
+
+    def __init__(self) -> None:
+        self.next_h = 1
+        self.queue = []
+        self.emitted = []
+
+    def abi_version(self) -> int:
+        return 1
+
+    def probe_capabilities(self) -> int:
+        return 255
+
+    def start(self) -> None:
+        return
+
+    def shutdown(self) -> None:
+        return
+
+    def create_window(self, title: str, width: int, height: int, flags: int) -> int:
+        h: int = self.next_h
+        self.next_h = self.next_h + 1
+        return h
+
+    def destroy_window(self, native_handle: int) -> None:
+        return
+
+    def set_title(self, native_handle: int, title: str) -> None:
+        return
+
+    def set_bounds(self, native_handle: int, x: int, y: int, width: int, height: int) -> None:
+        return
+
+    def load_url(self, native_handle: int, url: str) -> None:
+        return
+
+    def reply_message(self, request_id: int, expected_nav_gen: int, json_reply: str) -> None:
+        return
+
+    def reply_resource(self, request_id: int, status_code: int, mime_type: str, csp: str, body: str) -> None:
+        return
+
+    def emit_event(self, native_handle: int, expected_nav_gen: int, json_payload: str) -> None:
+        xs: list[str] = self.emitted
+        xs.append(json_payload)
+        self.emitted = xs
+
+    def wake(self) -> None:
+        return
+
+    def pump_once(self, timeout_ms: int) -> None:
+        return
+
+    def push_ev(self, ev: PlatformEvent) -> None:
+        q: list[PlatformEvent] = self.queue
+        q.append(ev)
+        self.queue = q
+
+    def poll_event(self) -> PlatformEvent | None:
+        if len(self.queue) == 0:
+            return None
+        ev: PlatformEvent = self.queue[0]
+        rest: list[PlatformEvent] = []
+        i: int = 1
+        while i < len(self.queue):
+            rest.append(self.queue[i])
+            i = i + 1
+        self.queue = rest
+        return ev
+
+def _rm_tree(p: str) -> None:
+    if not nox.fs.is_dir(p):
+        if nox.fs.is_file(p):
+            nox.fs.remove_file(p)
+        return
+    entries: list[str] = nox.fs.read_dir(p)
+    i: int = 0
+    while i < len(entries):
+        _rm_tree(nox.path.join(p, entries[i]))
+        i = i + 1
+    nox.fs.remove_dir(p)
+
+tmp_root: str = "build/test_ide_sec_tmp"
+_rm_tree(tmp_root)
+nox.fs.create_dir(tmp_root)
+
+# 1. Two-phase atomic plugin loading: if second plugin fails audit/grants, first plugin leaves ZERO handlers/grants
+atom_dir: str = nox.path.join(tmp_root, "atomic")
+add_plugin_to_project(atom_dir, "store")
+set_plugin_enabled(atom_dir, "store", True, ["store.read", "store.write"])
+add_plugin_to_project(atom_dir, "fs")
+set_plugin_enabled(atom_dir, "fs", True, ["fs.read"])  # missing fs.write!
+
+wspec: WindowSpec = WindowSpec("main", "IDE", 800, 600)
+cfg_a: AppConfig = AppConfig("dev.vela.ide", "0.17.0", wspec)
+app_a: App = App(cfg_a, CaptureFakeAdapter())
+svc_a: OfficialPluginServices = OfficialPluginServices(app_a.policy, cfg_a.trusted_origin(), nox.path.join(tmp_root, "data_a"))
+
+atom_err: bool = False
+try:
+    load_authorize_and_register_project_plugins(atom_dir, app_a, "main", svc_a)
+except VelaError as ve:
+    atom_err = ve.code == ERR_PERMISSION_DENIED
+nox.test.assert_true(atom_err, "partial failure throws ERR_PERMISSION_DENIED")
+nox.test.assert_true(not app_a.policy.has_capability("store.get", "main", "vela://app"), "atomic rollback left zero policy grants")
+nox.test.assert_true(not "store.get" in app_a.dispatcher.commands, "atomic rollback left zero handlers registered")
+
+# 2. Security trust boundaries: renderer cannot spoof updater now_ms OR global shortcut/autostart consent
+sec_dir: str = nox.path.join(tmp_root, "sec_proj")
+add_plugin_to_project(sec_dir, "shortcut")
+set_plugin_enabled(sec_dir, "shortcut", True, ["shortcut.register"])
+add_plugin_to_project(sec_dir, "autostart")
+set_plugin_enabled(sec_dir, "autostart", True, ["autostart.manage"])
+add_plugin_to_project(sec_dir, "updater")
+set_plugin_enabled(sec_dir, "updater", True, ["updater.check", "updater.apply"])
+
+cfg_s: AppConfig = AppConfig("dev.vela.ide", "0.17.0", wspec)
+app_s: App = App(cfg_s, CaptureFakeAdapter())
+svc_s: OfficialPluginServices = OfficialPluginServices(app_s.policy, cfg_s.trusted_origin(), nox.path.join(tmp_root, "data_s"))
+pub_hex: str = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+svc_s.updater_store.add_pinned_key("release-2026-q4", pub_hex)
+svc_s.updater_current_seq = 900
+svc_s.updater_app_id = "dev.vela.app"
+svc_s.updater_channel = "stable"
+svc_s.updater_target = "macos-arm64"
+
+load_authorize_and_register_project_plugins(sec_dir, app_s, "main", svc_s)
+app_s.start()
+rec_s: WindowRecord = app_s.create_window(wspec)
+prov_s: Provenance = Provenance("main", rec_s.webview_id, rec_s.nav_generation, "vela://app", True)
+
+# Spoofed user_consented=true rejected when host consent is False
+r_sc_deny: str = app_s.dispatcher.dispatch("{\"v\":1,\"kind\":\"req\",\"id\":\"k1\",\"cmd\":\"shortcut.register\",\"args\":{\"accelerator\":\"CmdOrCtrl+K\",\"command\":\"ide.cmd\",\"global\":true,\"user_consented\":true}}", prov_s, "vela://app", rec_s.nav_generation, app_s.policy, 100, False)
+nox.test.assert_true(nox.strings.contains(r_sc_deny, ERR_PERMISSION_DENIED), "global shortcut ignores renderer user_consented=true")
+
+r_as_deny: str = app_s.dispatcher.dispatch("{\"v\":1,\"kind\":\"req\",\"id\":\"a1\",\"cmd\":\"autostart.enable\",\"args\":{\"user_consented\":true}}", prov_s, "vela://app", rec_s.nav_generation, app_s.policy, 101, False)
+nox.test.assert_true(nox.strings.contains(r_as_deny, ERR_PERMISSION_DENIED), "autostart ignores renderer user_consented=true")
+
+# Spoofed now_ms in updater.verify ignored (uses host clock; manifest with expires_at_ms=2000000000000 fails if expired at real time, or let's test expired manifest with spoofed tiny now_ms!)
+# Signer cannot verify an expired manifest even with now_ms=1 in args because args["now_ms"] is ignored.
+sig_hex: str = "8fea06c79745310db201b9a23dd87c584700f9adfdff47356670af8d494aaca414d3785ae761234a33751b5a1669fe8831e41b1330eb34e331ac148010cf9d07"
+sha_ok: str = nox.strings.repeat("a", 64)
+svc_s.updater_now_ms_override = 2100000000000
+r_up_exp: str = app_s.dispatcher.dispatch("{\"v\":1,\"kind\":\"req\",\"id\":\"u1\",\"cmd\":\"updater.verify\",\"args\":{\"app_id\":\"dev.vela.app\",\"version\":\"0.9.1\",\"version_seq\":901,\"channel\":\"stable\",\"target\":\"macos-arm64\",\"sha256_hex\":\"" + sha_ok + "\",\"expires_at_ms\":2000000000000,\"url\":\"https://releases.vela.invalid/v0.9.1.tar.gz\",\"key_id\":\"release-2026-q4\",\"signature_hex\":\"" + sig_hex + "\",\"now_ms\":1000}}", prov_s, "vela://app", rec_s.nav_generation, app_s.policy, 102, False)
+nox.test.assert_true(nox.strings.contains(r_up_exp, ERR_TIMEOUT), "updater ignores attacker-spoofed now_ms=1000")
+
+# Host-set consent succeeds
+svc_s.consent.allow_global_shortcut = True
+svc_s.consent.allow_autostart = True
+r_sc_ok: str = app_s.dispatcher.dispatch("{\"v\":1,\"kind\":\"req\",\"id\":\"k2\",\"cmd\":\"shortcut.register\",\"args\":{\"accelerator\":\"CmdOrCtrl+K\",\"command\":\"ide.cmd\",\"global\":true}}", prov_s, "vela://app", rec_s.nav_generation, app_s.policy, 103, False)
+nox.test.assert_true(nox.strings.contains(r_sc_ok, "\"global\":true"), "host-consented global shortcut succeeds")
+app_s.shutdown()
+
+# 3. EV_FILE_DROP & EV_MENU_CLICK event routing to EventBus -> frontend emit_event
+fake_ui: CaptureFakeAdapter = CaptureFakeAdapter()
+cfg_u: AppConfig = AppConfig("dev.vela.ideui", "0.17.0", wspec)
+app_u: App = App(cfg_u, fake_ui)
+app_u.grant_command("event:vela.file_drop", "main")
+app_u.grant_command("event:vela.menu_click", "main")
+app_u.start()
+rec_u: WindowRecord = app_u.create_window(wspec)
+app_u.events.subscribe("main", rec_u.webview_id, rec_u.nav_generation, "vela.file_drop")
+app_u.events.subscribe("main", rec_u.webview_id, rec_u.nav_generation, "vela.menu_click")
+
+fake_ui.push_ev(PlatformEvent(EV_FILE_DROP, rec_u.native_handle, 0, rec_u.nav_generation, True, "", "/proj/a.nox\n/proj/b.nox"))
+fake_ui.push_ev(PlatformEvent(EV_MENU_CLICK, rec_u.native_handle, 0, rec_u.nav_generation, True, "", "build.run"))
+proc_n: int = app_u.process_pending_events(8)
+nox.test.assert_eq_int(proc_n, 2, "processed file_drop and menu_click")
+nox.test.assert_eq_int(len(fake_ui.emitted), 2, "two UI events emitted to webview")
+nox.test.assert_true(nox.strings.contains(fake_ui.emitted[0], "vela.file_drop") and nox.strings.contains(fake_ui.emitted[0], "/proj/a.nox"), "file_drop payload forwarded")
+nox.test.assert_true(nox.strings.contains(fake_ui.emitted[1], "vela.menu_click") and nox.strings.contains(fake_ui.emitted[1], "build.run"), "menu_click payload forwarded")
+app_u.shutdown()
+
+# 4. IDE ScopedFsService full ops & ScopedFsWatcher
+ws_dir: str = nox.path.join(tmp_root, "workspace")
+nox.fs.create_dir(ws_dir)
+fs_pol: PolicyEngine = PolicyEngine()
+fs_pol.add_allow("fs.read", "main", "vela://app")
+fs_pol.add_allow("fs.write", "main", "vela://app")
+fs_pol.add_allow("fs.list", "main", "vela://app")
+fs_pol.freeze()
+fs_prov: Provenance = Provenance("main", 1, 1, "vela://app", True)
+fs_svc: ScopedFsService = ScopedFsService(FsScope(ws_dir, True, True, True))
+
+fs_svc.mkdir("src/core", fs_prov, fs_pol, "vela://app", 1)
+nox.test.assert_true(fs_svc.is_dir("src/core", fs_prov, fs_pol, "vela://app", 1), "mkdir created nested src/core")
+
+watcher: ScopedFsWatcher = ScopedFsWatcher(FsScope(ws_dir, True, False, True))
+nox.test.assert_eq_int(watcher.snapshot(), 0, "empty workspace initial snapshot")
+
+# Ignored dir (.git) must not trigger changes
+nox.fs.create_dir(nox.path.join(ws_dir, ".git"))
+nox.fs.write_string_atomic(nox.path.join(ws_dir, ".git/HEAD"), "ref: refs/heads/main\n")
+
+fs_svc.write_text_atomic("src/core/app.nox", "def main() -> int: return 0\n", fs_prov, fs_pol, "vela://app", 1)
+ch1: list[FsWatchChange] = watcher.poll_changes()
+nox.test.assert_eq_int(len(ch1), 1, "watcher detected 1 created file and ignored .git")
+nox.test.assert_true(ch1[0].kind == WATCH_CREATED and ch1[0].rel_path == "src/core/app.nox", "created change matches")
+
+fs_svc.write_text_atomic("src/core/app.nox", "def main() -> int: return 1\n", fs_prov, fs_pol, "vela://app", 1)
+ch2: list[FsWatchChange] = watcher.poll_changes()
+nox.test.assert_eq_int(len(ch2), 1, "watcher detected modification")
+nox.test.assert_true(ch2[0].kind == WATCH_MODIFIED, "modified change kind")
+
+fs_svc.rename("src/core/app.nox", "src/core/main.nox", fs_prov, fs_pol, "vela://app", 1)
+nox.test.assert_true(not fs_svc.exists("src/core/app.nox", fs_prov, fs_pol, "vela://app", 1), "old name gone after rename")
+nox.test.assert_true(fs_svc.exists("src/core/main.nox", fs_prov, fs_pol, "vela://app", 1), "new name exists after rename")
+
+# Binary NUL base64 roundtrip
+bin_str: str = "VELA\u0000BIN"
+fs_svc.write_bytes_base64("src/bin.dat", nox.base64.encode(bin_str), fs_prov, fs_pol, "vela://app", 1)
+got_bin: str = nox.base64.decode(fs_svc.read_bytes_base64("src/bin.dat", fs_prov, fs_pol, "vela://app", 1))
+nox.test.assert_true(got_bin == bin_str, "binary NUL base64 roundtrip matches")
+
+nox.test.assert_true(fs_svc.remove_file("src/bin.dat", fs_prov, fs_pol, "vela://app", 1), "remove_file removed bin.dat")
+nox.test.assert_true(fs_svc.remove_dir("src", True, fs_prov, fs_pol, "vela://app", 1), "remove_dir recursive removed src")
+
+ch3: list[FsWatchChange] = watcher.poll_changes()
+nox.test.assert_eq_int(len(ch3), 1, "watcher detected deletion")
+nox.test.assert_true(ch3[0].kind == WATCH_DELETED and ch3[0].rel_path == "src/core/app.nox", "deleted matches previous snapshot")
+
+# 5. StreamingProcessRunner async execution
+if nox.fs.is_file("/bin/echo"):
+    sh_svc: ShellService = ShellService()
+    sh_svc.register_program(AllowlistedProcessSpec("echo", "/bin/echo", ["ide-"], 4, 2000))
+    runner: StreamingProcessRunner = StreamingProcessRunner(sh_svc, 4)
+    sh_pol: PolicyEngine = PolicyEngine()
+    sh_pol.add_allow("shell.exec:echo", "main", "vela://app")
+    sh_pol.freeze()
+    sh_prov: Provenance = Provenance("main", 1, 1, "vela://app", True)
+
+    async def _drive_proc(r: StreamingProcessRunner, p: Provenance, pol: PolicyEngine) -> str:
+        sub: Task[ProcessRunResult] = spawn r.run_allowlisted_async("run-1", "echo", ["ide-hello"], p, pol, "vela://app", 1)
+        res: ProcessRunResult = await sub
+        nox.test.assert_eq_int(res.exit_code, 0, "async runner exit code 0")
+        nox.test.assert_true(nox.strings.contains(res.stdout, "ide-hello"), "async runner captured stdout")
+        nox.test.assert_eq_int(len(res.chunks), 1, "async runner chunked 1 line")
+        return res.stdout
+
+    tsk: Task[str] = spawn _drive_proc(runner, sh_prov, sh_pol)
+    while not tsk.is_done():
+        nox.time.sleep_ms(1)
+    nox.test.assert_eq_int(runner.active_count(), 0, "runner cleaned active token after async run")
+
+# 6. package_linux_deb validates missing shim path explicitly
+shim_err: bool = False
+dummy_b: str = nox.path.join(tmp_root, "dummy_lin_bin")
+nox.fs.write_string_atomic(dummy_b, "bin")
+try:
+    package_linux_deb("Demo", "0.17.0", "dev.vela.demo", dummy_b, tmp_root, "amd64", "", nox.path.join(tmp_root, "missing.so"))
+except VelaError as ve2:
+    shim_err = (ve2.code == ERR_INVALID_CONFIG) or (ve2.code == ERR_UNSUPPORTED)
+nox.test.assert_true(shim_err, "package_linux_deb rejects missing shim or dpkg-deb cleanly")
+
+_rm_tree(tmp_root)
+print("ide_services_and_security_test: PASS")

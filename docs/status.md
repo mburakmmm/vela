@@ -415,3 +415,22 @@ Executed identical-contract release builds (`benchmarks/competitors/`) on `Mac16
   - **6/6 CI jobs passed (`✓`)**: Windows (`vela_abi_test: PASS (ABI v1, caps=0xd3)` + `webview2_live_probe: PASS (origin=vela://app, nav_gen=1)`, `elapsed_ms=2581`), Linux (`xvfb_webview_probe: PASS` + `.deb` verified), macOS (ASan/UBSan + `38/38` tests), and `Core Nox & Unit Tests` (`ubuntu-latest`, `macos-latest`, `windows-latest`).
   - `./build/vela sbom --out build/vela.cdx.json`: `vela sbom: wrote CycloneDX 1.5 SBOM to build/vela.cdx.json`.
   - `./build/vela measure-source --json`: `{"prod_nox_loc":8396,"prod_native_loc":3561,"prod_js_loc":209,"prod_total_loc":12166,"prod_nox_pct":"69.01%","all_nox_loc":12228,"all_exec_loc":16230,"all_nox_pct":"75.34%"}`.
+
+---
+
+## v0.17.0 Security Boundaries, IDE Foundation & Linux .deb Distribution (2026-12-05)
+
+- **1. Trust Boundaries & Atomic Plugin Activation**:
+  - Added `HostConsentPolicy` and host-side `updater_now_ms_override` in [`vela/plugin/official_handlers.nox`](../vela/plugin/official_handlers.nox), blocking renderer payload spoofing (`now_ms`, `user_consented`) for updater, global shortcuts, and autostart.
+  - Refactored `load_and_authorize_project_plugins` and `load_authorize_and_register_project_plugins` in [`vela/plugin/runtime.nox`](../vela/plugin/runtime.nox) to strict two-phase atomic `_validate_enabled_plugins` before mutating `dispatcher`/`policy`.
+- **2. Cross-OS Folder Dialog & `EV_FILE_DROP` / `EV_MENU_CLICK` Routing**:
+  - Added `vela_dialog_open_folder` in [`native/include/vela_platform.h`](../native/include/vela_platform.h), [`native/macos/vela_macos.m`](../native/macos/vela_macos.m), [`native/linux/vela_linux.c`](../native/linux/vela_linux.c), and [`native/windows/vela_windows.cpp`](../native/windows/vela_windows.cpp) plus Windows `WM_DROPFILES` -> `VELA_EVENT_FILE_DROP` routing.
+  - Wired `"vela.file_drop"` and `"vela.menu_click"` event dispatch into [`vela/core/app.nox`](../vela/core/app.nox) and exposed `dialog.open_folder` + `fs.{mkdir,remove,rename,exists}` across plugin manifests, registry, and handlers.
+- **3. IDE Foundation (`ScopedFsService`, `ScopedFsWatcher`, `StreamingProcessRunner`)**:
+  - Extended [`vela/services/fs.nox`](../vela/services/fs.nox) (`exists`, `is_dir`, `mkdir`, `remove_file`, `remove_dir`, `rename`, `read_bytes_base64`, `write_bytes_base64`).
+  - Created [`vela/services/fs_watch.nox`](../vela/services/fs_watch.nox) and [`vela/services/process_runner.nox`](../vela/services/process_runner.nox), verified via [`tests/unit/ide_services_and_security_test.nox`](../tests/unit/ide_services_and_security_test.nox).
+- **4. Linux `.deb` Shim Bundling & Benchmark Version Sync**:
+  - Updated [`vela/packager/linux.nox`](../vela/packager/linux.nox) (`shim_path`), [`vela/cli/main.nox`](../vela/cli/main.nox) (`--shim`), and [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) (`dpkg -i` verification), and dynamically synced [`benchmarks/competitors/run_comparison.nox`](../benchmarks/competitors/run_comparison.nox) to `nox.json`.
+- **5. Local & CI Verification Status**:
+  - **Local (macOS arm64 — PASS)**: `noxc check`, ASan/UBSan `vela_abi_test: PASS (ABI v1, caps=0xff)`, `noxc test tests/` -> `39 passed, 0 failed (39 total)`, `noxc build -o build/vela vela/cli/main.nox`, and `./build/vela measure-source --json` (`prod_nox_loc: 8781` / `69.39%`, `all_nox_pct: 75.77%`).
+  - **Windows & Linux CI Verification**: `PENDING CI RUN` (awaiting `origin/main` workflow results).

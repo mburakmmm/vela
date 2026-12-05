@@ -16,6 +16,7 @@
 #include <shlwapi.h>
 #include <shellapi.h>
 #include <commdlg.h>
+#include <shobjidl.h>
 #include "vela_platform.h"
 
 #ifdef VELA_HAS_WEBVIEW2
@@ -33,6 +34,7 @@
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "shlwapi.lib")
 #pragma comment(lib, "comdlg32.lib")
+#pragma comment(lib, "uuid.lib")
 
 #define VELA_EVENT_QUEUE_CAP 1024u
 #define VELA_MAX_WINDOWS 128u
@@ -305,6 +307,25 @@ static LRESULT CALLBACK vela_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                     push_ev(slot->host, VELA_EVENT_MENU_CLICK, slot->window_id, 0, slot->nav_gen, 1, "", id_str);
                     return 0;
                 }
+            }
+            break;
+        case WM_DROPFILES:
+            if (slot && slot->active && slot->host) {
+                HDROP hdrop = (HDROP)wParam;
+                UINT cnt = DragQueryFileW(hdrop, 0xFFFFFFFFu, NULL, 0);
+                std::string joined;
+                wchar_t wpath[MAX_PATH];
+                for (UINT di = 0; di < cnt && di < 64u; di++) {
+                    if (DragQueryFileW(hdrop, di, wpath, MAX_PATH) > 0) {
+                        if (!joined.empty()) joined += "\n";
+                        joined += wide_to_utf8(wpath);
+                    }
+                }
+                DragFinish(hdrop);
+                if (!joined.empty()) {
+                    push_ev(slot->host, VELA_EVENT_FILE_DROP, slot->window_id, 0, slot->nav_gen, 1, "", joined.c_str());
+                }
+                return 0;
             }
             break;
         default:
@@ -1069,6 +1090,40 @@ VELA_API const char *vela_dialog_open_file(uint64_t h, const char *title, int32_
     } else {
         out = wide_to_utf8(buf);
     }
+    fail_err(VELA_OK, "");
+    return set_win_service_str(host, out.c_str());
+}
+
+VELA_API const char *vela_dialog_open_folder(uint64_t h, const char *title) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return ""; }
+    if (!is_main_thread(host)) { fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required"); return ""; }
+    IFileOpenDialog *pfd = NULL;
+    HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, NULL, CLSCTX_ALL, IID_IFileOpenDialog, (void **)&pfd);
+    if (FAILED(hr) || !pfd) {
+        fail_err(VELA_ERR_PLATFORM, "CoCreateInstance(FileOpenDialog) failed");
+        return "";
+    }
+    DWORD opts = 0;
+    pfd->GetOptions(&opts);
+    pfd->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR);
+    if (title && title[0]) {
+        std::wstring wt = utf8_to_wide(title);
+        pfd->SetTitle(wt.c_str());
+    }
+    std::string out;
+    if (SUCCEEDED(pfd->Show(first_active_hwnd(host)))) {
+        IShellItem *psi = NULL;
+        if (SUCCEEDED(pfd->GetResult(&psi)) && psi) {
+            LPWSTR wpath = NULL;
+            if (SUCCEEDED(psi->GetDisplayName(SIGDN_FILESYSPATH, &wpath)) && wpath) {
+                out = wide_to_utf8(wpath);
+                CoTaskMemFree(wpath);
+            }
+            psi->Release();
+        }
+    }
+    pfd->Release();
     fail_err(VELA_OK, "");
     return set_win_service_str(host, out.c_str());
 }

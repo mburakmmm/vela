@@ -1,10 +1,12 @@
 # Vela capability-scoped filesystem and OS app directory service.
 
+import nox.base64
 import nox.fs
 import nox.os
 import nox.path
 import nox.strings
-from vela.core.errors import ERR_INVALID_CONFIG, ERR_PERMISSION_DENIED, ERR_PLATFORM, VelaError
+from nox.base64 import Base64Error
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_NOT_FOUND, ERR_PERMISSION_DENIED, ERR_PLATFORM, VelaError
 from vela.security.path import validate_scoped_path
 from vela.security.policy import PolicyEngine, Provenance
 
@@ -103,3 +105,103 @@ class ScopedFsService:
         target: str = validate_scoped_path(self.scope.root_dir, relative_path)
         meta: nox.fs.FileMetadata = nox.fs.metadata(target)
         return meta.size
+
+    def exists(self, relative_path: str, prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> bool:
+        policy.authorize("fs.read", prov, expected_origin, expected_nav_gen)
+        if not self.scope.allow_read:
+            raise VelaError(ERR_PERMISSION_DENIED, "exists denied by FsScope")
+        target: str = validate_scoped_path(self.scope.root_dir, relative_path)
+        return nox.fs.exists(target)
+
+    def is_dir(self, relative_path: str, prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> bool:
+        policy.authorize("fs.read", prov, expected_origin, expected_nav_gen)
+        if not self.scope.allow_read:
+            raise VelaError(ERR_PERMISSION_DENIED, "is_dir denied by FsScope")
+        target: str = validate_scoped_path(self.scope.root_dir, relative_path)
+        return nox.fs.is_dir(target)
+
+    def mkdir(self, relative_path: str, prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> str:
+        policy.authorize("fs.write", prov, expected_origin, expected_nav_gen)
+        if not self.scope.allow_write:
+            raise VelaError(ERR_PERMISSION_DENIED, "mkdir denied by FsScope")
+        if len(nox.strings.trim(relative_path)) == 0:
+            raise VelaError(ERR_INVALID_CONFIG, "mkdir path must not be empty")
+        parts: list[str] = nox.strings.split(nox.strings.replace(relative_path, "\\", "/"), "/")
+        rel_cur: str = ""
+        abs_cur: str = nox.path.canonicalize(self.scope.root_dir)
+        i: int = 0
+        while i < len(parts):
+            seg: str = parts[i]
+            i = i + 1
+            rel_cur = seg if len(rel_cur) == 0 else (rel_cur + "/" + seg)
+            abs_cur = validate_scoped_path(self.scope.root_dir, rel_cur)
+            if nox.fs.exists(abs_cur):
+                if not nox.fs.is_dir(abs_cur):
+                    raise VelaError(ERR_INVALID_CONFIG, "path exists and is not a directory")
+            else:
+                nox.fs.create_dir(abs_cur)
+        return abs_cur
+
+    def remove_file(self, relative_path: str, prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> bool:
+        policy.authorize("fs.write", prov, expected_origin, expected_nav_gen)
+        if not self.scope.allow_write:
+            raise VelaError(ERR_PERMISSION_DENIED, "remove_file denied by FsScope")
+        target: str = validate_scoped_path(self.scope.root_dir, relative_path)
+        if nox.fs.is_dir(target):
+            raise VelaError(ERR_INVALID_CONFIG, "use remove_dir for directories")
+        if not nox.fs.is_file(target):
+            return False
+        nox.fs.remove_file(target)
+        return True
+
+    def remove_dir(self, relative_path: str, recursive: bool, prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> bool:
+        policy.authorize("fs.write", prov, expected_origin, expected_nav_gen)
+        if not self.scope.allow_write:
+            raise VelaError(ERR_PERMISSION_DENIED, "remove_dir denied by FsScope")
+        target: str = validate_scoped_path(self.scope.root_dir, relative_path)
+        root_canon: str = nox.path.canonicalize(self.scope.root_dir)
+        if target == root_canon:
+            raise VelaError(ERR_PERMISSION_DENIED, "cannot delete FsScope root directory")
+        if not nox.fs.is_dir(target):
+            return False
+        if recursive:
+            self._rm_recursive(target)
+        else:
+            nox.fs.remove_dir(target)
+        return True
+
+    def _rm_recursive(self, abs_dir: str) -> None:
+        entries: list[str] = nox.fs.read_dir(abs_dir)
+        i: int = 0
+        while i < len(entries):
+            sub: str = nox.path.join(abs_dir, entries[i])
+            i = i + 1
+            if nox.fs.is_dir(sub):
+                self._rm_recursive(sub)
+            else:
+                nox.fs.remove_file(sub)
+        nox.fs.remove_dir(abs_dir)
+
+    def rename(self, old_rel: str, new_rel: str, prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> None:
+        policy.authorize("fs.write", prov, expected_origin, expected_nav_gen)
+        if not self.scope.allow_write:
+            raise VelaError(ERR_PERMISSION_DENIED, "rename denied by FsScope")
+        src: str = validate_scoped_path(self.scope.root_dir, old_rel)
+        dst: str = validate_scoped_path(self.scope.root_dir, new_rel)
+        if not nox.fs.is_file(src):
+            raise VelaError(ERR_NOT_FOUND, "rename source file not found: " + old_rel)
+        nox.fs.copy(src, dst)
+        nox.fs.remove_file(src)
+
+    def read_bytes_base64(self, relative_path: str, prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> str:
+        raw: str = self.read_text(relative_path, prov, policy, expected_origin, expected_nav_gen)
+        return nox.base64.encode(raw)
+
+    def write_bytes_base64(self, relative_path: str, b64_data: str, prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> int:
+        decoded: str = ""
+        try:
+            decoded = nox.base64.decode(b64_data)
+        except Base64Error as be:
+            raise VelaError(ERR_INVALID_CONFIG, "invalid base64 payload: " + str(be))
+        self.write_text_atomic(relative_path, decoded, prov, policy, expected_origin, expected_nav_gen)
+        return nox.strings.byte_len(decoded)

@@ -64,7 +64,7 @@ def _rm_tree_lin(dir_path: str) -> None:
         i = i + 1
     nox.fs.remove_dir(dir_path)
 
-def package_linux_deb(pkg_name: str, version: str, app_id: str, binary_path: str, out_dir: str, arch: str = "amd64", icon_path: str = "") -> str:
+def package_linux_deb(pkg_name: str, version: str, app_id: str, binary_path: str, out_dir: str, arch: str = "amd64", icon_path: str = "", shim_path: str = "") -> str:
     if len(nox.strings.trim(pkg_name)) == 0 or len(nox.strings.trim(version)) == 0 or len(nox.strings.trim(app_id)) == 0:
         raise VelaError(ERR_INVALID_CONFIG, "pkg_name, version, and app_id required for .deb package")
     if nox.strings.contains(pkg_name, "..") or nox.strings.contains(pkg_name, "/"):
@@ -97,6 +97,13 @@ def package_linux_deb(pkg_name: str, version: str, app_id: str, binary_path: str
         icons_dir: str = nox.path.join(stage_dir, "usr/share/icons/hicolor/512x512/apps")
         _ensure_dir_lin(icons_dir)
         nox.fs.copy(icon_path, nox.path.join(icons_dir, app_id + ".png"))
+
+    if len(nox.strings.trim(shim_path)) > 0:
+        if not nox.fs.is_file(shim_path):
+            raise VelaError(ERR_INVALID_CONFIG, "linux shim not found: " + shim_path)
+        lib_dir: str = nox.path.join(stage_dir, "usr/lib/" + low)
+        _ensure_dir_lin(lib_dir)
+        nox.fs.copy(shim_path, nox.path.join(lib_dir, "libvela_linux.so"))
 
     if nox.fs.is_file("/bin/chmod"):
         try:

@@ -21,9 +21,17 @@ def _has_granted_perm(granted: list[str], target: str) -> bool:
         i = i + 1
     return False
 
-def load_and_authorize_project_plugins(project_dir: str, policy: PolicyEngine, window_id: str, expected_origin: str) -> list[str]:
+class _ValidatedPluginEntry:
+    rec: InstalledPluginRecord
+    spec: VelaPluginSpec
+
+    def __init__(self, rec: InstalledPluginRecord, spec: VelaPluginSpec) -> None:
+        self.rec = rec
+        self.spec = spec
+
+def _validate_enabled_plugins(project_dir: str) -> list[_ValidatedPluginEntry]:
     records: list[InstalledPluginRecord] = read_installed_plugins(project_dir)
-    authorized: list[str] = []
+    validated: list[_ValidatedPluginEntry] = []
     i: int = 0
     while i < len(records):
         rec: InstalledPluginRecord = records[i]
@@ -50,13 +58,22 @@ def load_and_authorize_project_plugins(project_dir: str, policy: PolicyEngine, w
             if not _has_granted_perm(rec.granted_permissions, perm):
                 raise VelaError(ERR_PERMISSION_DENIED, "missing granted permission '" + perm + "' for plugin: " + rec.plugin_id)
 
+        validated.append(_ValidatedPluginEntry(rec, spec))
+    return validated
+
+def load_and_authorize_project_plugins(project_dir: str, policy: PolicyEngine, window_id: str, expected_origin: str) -> list[str]:
+    validated: list[_ValidatedPluginEntry] = _validate_enabled_plugins(project_dir)
+    authorized: list[str] = []
+    vi: int = 0
+    while vi < len(validated):
+        ent: _ValidatedPluginEntry = validated[vi]
+        vi = vi + 1
         ci: int = 0
-        while ci < len(spec.commands):
-            cmd: str = spec.commands[ci]
+        while ci < len(ent.spec.commands):
+            cmd: str = ent.spec.commands[ci]
             ci = ci + 1
             policy.add_allow(cmd, window_id, expected_origin)
-
-        authorized.append(rec.plugin_id)
+        authorized.append(ent.rec.plugin_id)
     return authorized
 
 def _grant_service_capabilities(plugin_id: str, spec: VelaPluginSpec, policy: PolicyEngine, window_id: str, expected_origin: str, services: OfficialPluginServices) -> None:
@@ -77,45 +94,23 @@ def _grant_service_capabilities(plugin_id: str, spec: VelaPluginSpec, policy: Po
                 policy.add_allow("shell.exec:" + prog_name, window_id, expected_origin)
 
 def load_authorize_and_register_project_plugins(project_dir: str, app: App, window_id: str, services: OfficialPluginServices) -> list[str]:
-    records: list[InstalledPluginRecord] = read_installed_plugins(project_dir)
+    validated: list[_ValidatedPluginEntry] = _validate_enabled_plugins(project_dir)
     expected_origin: str = app.config.trusted_origin()
     authorized: list[str] = []
-    i: int = 0
-    while i < len(records):
-        rec: InstalledPluginRecord = records[i]
-        i = i + 1
-        if not rec.enabled:
-            continue
-
-        manifest_path: str = nox.path.join(rec.package_path, "plugin.json")
-        if not nox.fs.is_file(manifest_path):
-            raise VelaError(ERR_NOT_FOUND, "installed plugin manifest missing: " + manifest_path)
-
-        spec: VelaPluginSpec = parse_plugin_manifest_json(nox.fs.read_to_string(manifest_path))
-        if spec.plugin_id != rec.plugin_id:
-            raise VelaError(ERR_INVALID_CONFIG, "plugin manifest id mismatch: " + spec.plugin_id)
-
-        rep: PluginAuditReport = audit_plugin_manifest(spec)
-        if not rep.ok:
-            raise VelaError(ERR_PERMISSION_DENIED, "plugin failed audit: " + rep.summary_text())
-
-        pi: int = 0
-        while pi < len(spec.permissions):
-            perm: str = spec.permissions[pi]
-            pi = pi + 1
-            if not _has_granted_perm(rec.granted_permissions, perm):
-                raise VelaError(ERR_PERMISSION_DENIED, "missing granted permission '" + perm + "' for plugin: " + rec.plugin_id)
-
-        register_official_plugin_handlers(rec.plugin_id, app.dispatcher, services)
-        _grant_service_capabilities(rec.plugin_id, spec, app.policy, window_id, expected_origin, services)
+    vi: int = 0
+    while vi < len(validated):
+        ent: _ValidatedPluginEntry = validated[vi]
+        vi = vi + 1
+        register_official_plugin_handlers(ent.rec.plugin_id, app.dispatcher, services)
+        _grant_service_capabilities(ent.rec.plugin_id, ent.spec, app.policy, window_id, expected_origin, services)
 
         ci: int = 0
-        while ci < len(spec.commands):
-            cmd: str = spec.commands[ci]
+        while ci < len(ent.spec.commands):
+            cmd: str = ent.spec.commands[ci]
             ci = ci + 1
             app.policy.add_allow(cmd, window_id, expected_origin)
 
-        authorized.append(rec.plugin_id)
+        authorized.append(ent.rec.plugin_id)
     return authorized
 
 class WasmPluginBoundary:

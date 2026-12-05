@@ -24,7 +24,7 @@ from vela.packager.windows import DEFAULT_WINDOWS_ICON_PATH, render_nsis_script,
 from vela.plugin.registry import OfficialPluginEntry, add_plugin_to_project, list_project_plugins, official_plugin_catalog, remove_plugin_from_project, set_plugin_enabled
 from vela.plugin.sdk import PluginAuditReport, VelaPluginSpec, audit_plugin_manifest, parse_plugin_manifest_json, scaffold_plugin_package
 
-VELA_CLI_VERSION: str = "0.16.0"
+VELA_CLI_VERSION: str = "0.17.0"
 
 def _resolve_exe(prog: str) -> str:
     if nox.strings.contains(prog, "/") or nox.strings.contains(prog, "\\"):
@@ -80,7 +80,7 @@ def _print_help() -> None:
     print("  vela check [vela.json] [--bindings <schema.json> <out_dir>]")
     print("  vela build [--release] [--entry <file.nox>] [-o <output>]")
     print("  vela dev [--entry <file.nox>] [--watch] [--max-cycles <n>]")
-    print("  vela package|bundle --format macos-app|macos-dmg|windows-nsis|windows-msi|linux-deb|linux-rpm|linux-appimage --name <name> [--out-dir <dir>] [--bin <path>] [--icon <path>]")
+    print("  vela package|bundle --format macos-app|macos-dmg|windows-nsis|windows-msi|linux-deb|linux-rpm|linux-appimage --name <name> [--out-dir <dir>] [--bin <path>] [--icon <path>] [--shim <path>]")
     print("  vela sign <bundle_or_bin> [--identity <id>]")
     print("  vela verify <bundle_or_dmg>")
     print("  vela sbom [--out <path>] [--artifacts <a,b,c>] [--dir <project_dir>]")
@@ -373,6 +373,7 @@ def _cmd_package(argc: int) -> int:
     bin_path: str = "build/vela-hello"
     out_dir: str = "dist"
     icon_path: str = ""
+    shim_path: str = ""
     i: int = 2
     while i < argc:
         a: str = nox.os.arg(i)
@@ -396,6 +397,9 @@ def _cmd_package(argc: int) -> int:
             i = i + 2
         elif a == "--icon" and i + 1 < argc:
             icon_path = nox.os.arg(i + 1)
+            i = i + 2
+        elif a == "--shim" and i + 1 < argc:
+            shim_path = nox.os.arg(i + 1)
             i = i + 2
         else:
             print("vela package: unknown argument: " + a)
@@ -448,7 +452,10 @@ def _cmd_package(argc: int) -> int:
             if len(lin_icon_src) == 0 and nox.fs.is_file(DEFAULT_LINUX_ICON_PATH):
                 lin_icon_src = DEFAULT_LINUX_ICON_PATH
             if nox.fs.is_file("/usr/bin/dpkg-deb") and nox.fs.is_file(bin_path):
-                deb_out: str = package_linux_deb(name, version, bundle_id, bin_path, out_dir, "amd64", lin_icon_src)
+                lin_shim_src: str = nox.strings.trim(shim_path)
+                if len(lin_shim_src) == 0 and nox.fs.is_file("build/libvela_linux.so"):
+                    lin_shim_src = "build/libvela_linux.so"
+                deb_out: str = package_linux_deb(name, version, bundle_id, bin_path, out_dir, "amd64", lin_icon_src, lin_shim_src)
                 print("vela package: created " + deb_out)
                 return 0
             if len(lin_icon_src) > 0:

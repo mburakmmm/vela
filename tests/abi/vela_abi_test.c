@@ -87,6 +87,7 @@ int main(void) {
     assert(cpos && cpos[0] == '{');
 
     assert(vela_menu_set_app_menu(0, "") == VELA_ERR_INVALID_HANDLE);
+    assert(strcmp(vela_dialog_open_folder(0, "t"), "") == 0);
     assert(vela_menu_set_app_menu(host, NULL) == VELA_ERR_INVALID_ARG);
     int32_t rc_menu = vela_menu_set_app_menu(host, "quit\tQuit Vela\tq\t1\n---\t\t\t0\n");
 #ifdef __APPLE__

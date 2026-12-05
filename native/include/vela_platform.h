@@ -149,6 +149,7 @@ VELA_API int32_t vela_event_ack(uint64_t host_handle);
 VELA_API const char *vela_clipboard_get_text(uint64_t host_handle);
 VELA_API int32_t vela_clipboard_set_text(uint64_t host_handle, const char *utf8_text);
 VELA_API const char *vela_dialog_open_file(uint64_t host_handle, const char *title, int32_t multiple);
+VELA_API const char *vela_dialog_open_folder(uint64_t host_handle, const char *title);
 VELA_API const char *vela_dialog_save_file(uint64_t host_handle, const char *title, const char *default_name);
 VELA_API int32_t vela_dialog_message_box(uint64_t host_handle, const char *title, const char *body, const char *kind);
 

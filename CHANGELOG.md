@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.17.0 (2026-12-05 — Security Boundaries, IDE Foundation & Linux .deb Distribution)
+
+- **Trust Boundaries & Two-Phase Atomic Plugin Loading**:
+  - Added host-managed `HostConsentPolicy` and `updater_now_ms_override` in `vela/plugin/official_handlers.nox` so updater cooldowns, global shortcuts, and autostart consent can no longer be spoofed via renderer payload fields (`now_ms`, `user_consented`).
+  - Refactored `load_and_authorize_project_plugins` and `load_authorize_and_register_project_plugins` in `vela/plugin/runtime.nox` into strict two-phase atomic validation (`_validate_enabled_plugins` before mutating `dispatcher`/`policy`).
+- **End-to-End Native Event Routing & Cross-OS Folder Dialog**:
+  - Wired `EV_FILE_DROP` (`"vela.file_drop"`) and `EV_MENU_CLICK` (`"vela.menu_click"`) into `vela/core/app.nox` (`EventBus` dispatch in `process_pending_events` and `process_pending_events_async`).
+  - Added `vela_dialog_open_folder` across `native/include/vela_platform.h`, `native/macos/vela_macos.m` (`NSOpenPanel`), `native/linux/vela_linux.c` (`GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER` on GTK pthread), and `native/windows/vela_windows.cpp` (`IFileOpenDialog` `FOS_PICKFOLDERS`), plus `WM_DROPFILES` -> `VELA_EVENT_FILE_DROP` on Windows.
+  - Exposed `dialog.open_folder` and `fs.{mkdir,remove,rename,exists}` in official plugin manifests, registry, and handlers.
+- **IDE Foundation Services**:
+  - Extended `ScopedFsService` (`vela/services/fs.nox`) with `exists`, `is_dir`, `mkdir`, `remove_file`, `remove_dir`, `rename`, `read_bytes_base64`, and `write_bytes_base64`.
+  - Added `ScopedFsWatcher` (`vela/services/fs_watch.nox`) for workspace snapshot/diff polling (skipping `.git`, `build`, `node_modules`, `.nox`, `dist`) and `StreamingProcessRunner` (`vela/services/process_runner.nox`) for allowlisted async command streaming & cancellation.
+- **Linux `.deb` Shim Packaging & Benchmark Sync**:
+  - Updated `package_linux_deb` (`vela/packager/linux.nox`) and `vela package --shim` (`vela/cli/main.nox`) to bundle `libvela_linux.so` into `usr/lib/<app>/`, and added `sudo dpkg -i` runtime verification in `.github/workflows/ci.yml`.
+  - Updated `benchmarks/competitors/run_comparison.nox` to read the Vela version dynamically from `nox.json` and synced `docs/performance/competitor-comparison-macos-arm64.md` to `0.16.0`.
+
 ## 0.16.0 (2026-12-05 — P0/P1 Hardening, Executable Plugins, Cross-OS Parity & Packaging)
 
 - **Unified License (`MIT`) & Project-Scoped CycloneDX SBOM**:

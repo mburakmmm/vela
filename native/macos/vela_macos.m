@@ -684,6 +684,26 @@ const char *vela_dialog_open_file(uint64_t h, const char *title, int32_t multipl
     }
 }
 
+const char *vela_dialog_open_folder(uint64_t h, const char *title) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return ""; }
+    if (![NSThread isMainThread]) { fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required"); return ""; }
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        NSOpenPanel *panel = [NSOpenPanel openPanel];
+        panel.canChooseFiles = NO;
+        panel.canChooseDirectories = YES;
+        panel.allowsMultipleSelection = NO;
+        if (title && title[0]) panel.title = [NSString stringWithUTF8String:title];
+        if ([panel runModal] != NSModalResponseOK || !panel.URL || !panel.URL.path) {
+            fail_err(VELA_OK, "");
+            return set_service_str(host, "");
+        }
+        fail_err(VELA_OK, "");
+        return set_service_str(host, [panel.URL.path UTF8String]);
+    }
+}
+
 const char *vela_dialog_save_file(uint64_t h, const char *title, const char *default_name) {
     VelaHostState *host = lookup_host(h);
     if (!host) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return ""; }

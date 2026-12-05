@@ -1,6 +1,9 @@
 # Vela AppContext: main-thread orchestrator owning lifecycle, policy, assets, IPC, events, and windows.
 
+import nox.json
+import nox.strings
 import nox.time
+from nox.json import JsonWriter
 from vela.assets.provider import AssetProvider, AssetResponse
 from vela.core.config import AppConfig, WindowSpec
 from vela.core.errors import ERR_CANCELLED, ERR_INTERNAL, ERR_INVALID_STATE, ERR_RATE_LIMITED, ERR_TIMEOUT, VelaError
@@ -8,7 +11,7 @@ from vela.core.lifecycle import APP_CREATED, APP_RUNNING, AppLifecycle
 from vela.events.bus import EventBus, EventDelivery
 from vela.ipc.dispatcher import AsyncBeginResult, AsyncCommandHandler, CommandDispatcher, CommandHandler, CommandSpec
 from vela.ipc.stream import StreamManager
-from vela.platform.adapter import EVENT_IPC_MESSAGE, EVENT_NAV_COMMITTED, EVENT_RENDERER_CRASHED, EVENT_RESOURCE_REQUEST, EVENT_WINDOW_CLOSE_REQUESTED, PlatformAdapter, PlatformEvent, WIN_FLAG_CUSTOM_CHROME, WIN_FLAG_RESIZABLE
+from vela.platform.adapter import EVENT_IPC_MESSAGE, EVENT_NAV_COMMITTED, EVENT_RENDERER_CRASHED, EVENT_RESOURCE_REQUEST, EVENT_WINDOW_CLOSE_REQUESTED, EV_FILE_DROP, EV_MENU_CLICK, PlatformAdapter, PlatformEvent, WIN_FLAG_CUSTOM_CHROME, WIN_FLAG_RESIZABLE
 from vela.security.csp import build_default_csp
 from vela.security.policy import PolicyEngine, Provenance
 from vela.tasks.executor import BoundedTaskExecutor, TaskRecord
@@ -220,7 +223,33 @@ class App:
             elif ev.kind == EVENT_RENDERER_CRASHED:
                 rec_c: WindowRecord = self.windows.get(wid)
                 rec_c.lifecycle.mark_crashed()
+            elif ev.kind == EV_FILE_DROP or ev.kind == EV_MENU_CLICK:
+                self._emit_native_ui_event(ev.kind, wid, ev.payload)
         return processed
+
+    def _emit_native_ui_event(self, kind: int, wid: str, payload: str) -> None:
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("window_id")
+        w.write_string(wid)
+        if kind == EV_FILE_DROP:
+            w.write_key("paths")
+            w.begin_array()
+            parts: list[str] = nox.strings.split(payload, "\n")
+            i: int = 0
+            while i < len(parts):
+                p: str = nox.strings.trim(parts[i])
+                i = i + 1
+                if len(p) > 0:
+                    w.write_string(p)
+            w.end_array()
+            w.end_object()
+            self.emit_event("vela.file_drop", w.build())
+            return
+        w.write_key("item_id")
+        w.write_string(payload)
+        w.end_object()
+        self.emit_event("vela.menu_click", w.build())
 
     async def _await_and_wake(self, inner: Task[str]) -> str:
         try:
@@ -345,6 +374,8 @@ class App:
             elif ev.kind == EVENT_RENDERER_CRASHED:
                 rec_c: WindowRecord = self.windows.get(wid)
                 rec_c.lifecycle.mark_crashed()
+            elif ev.kind == EV_FILE_DROP or ev.kind == EV_MENU_CLICK:
+                self._emit_native_ui_event(ev.kind, wid, ev.payload)
         t_done: Task[int] = spawn self.poll_async_completions(ts)
         await t_done
         self.last_processed_events = processed

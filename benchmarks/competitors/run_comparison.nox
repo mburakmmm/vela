@@ -359,6 +359,13 @@ t_cold_95: int = _p95(cold_tauri)
 w_cold_95: int = _p95(cold_elec) if False else _p95(cold_wails)
 e_cold_95: int = _p95(cold_elec)
 
+vela_ver: str = "0.17.0"
+if nox.fs.is_file("nox.json"):
+    try:
+        vela_ver = nox.json.read_str(nox.json.get(nox.json.parse(nox.fs.read_to_string("nox.json")), "version"))
+    except JsonError:
+        vela_ver = "0.17.0"
+
 md: str = "# Equal-Workload Framework Benchmark: Vela vs Tauri v2 vs Wails v2 vs Electron 35\n\n"
 md = md + "- **Hardware**: `" + hw_model + "` (`" + arch + "`), macOS `" + os_ver + "`\n"
 md = md + "- **Toolchains**: `" + noxc_v + "` | `" + rust_v + "` (Tauri v2) | `" + go_v + "` (Wails v2.16.0) | Node `" + node_v + "` (Electron `35.2.0`)\n"
@@ -369,7 +376,7 @@ md = md + "  - IPC & Memory (`--mode=bench`, " + str(bench_rounds) + " randomize
 md = md + "  - System WebKit XPC helper RSS (`WebContent`/`Networking`/`GPU` outside app PPID): baseline `" + _kib_mib(webkit_xpc_baseline_kib) + "` (`" + str(webkit_xpc_baseline_kib) + "` KiB), active Vela window median `" + _kib_mib(_median(v_xpc)) + "` (`" + str(_median(v_xpc)) + "` KiB), post-run `" + _kib_mib(webkit_xpc_post_kib) + "` (`" + str(webkit_xpc_post_kib) + "` KiB).\n\n"
 
 md = md + "## 1. Measured Comparison Table (Median Across Runs)\n\n"
-md = md + "| Metric | **Vela (`0.9.1`)** | **Tauri v2** | **Wails v2.16** | **Electron 35.2** |\n"
+md = md + "| Metric | **Vela (`" + vela_ver + "`)** | **Tauri v2** | **Wails v2.16** | **Electron 35.2** |\n"
 md = md + "|---|---:|---:|---:|---:|\n"
 md = md + "| **WebView Engine** | System `WKWebView` | System `WKWebView` | System `WKWebView` | Bundled Chromium + Node |\n"
 md = md + "| **Uncompressed Artifact** | **" + _mib_str(vela_uncomp) + "** (`" + str(vela_uncomp) + "` B) | " + _mib_str(tauri_uncomp) + " (`" + str(tauri_uncomp) + "` B) | " + _mib_str(wails_uncomp) + " (`" + str(wails_uncomp) + "` B) | " + _mib_str(elec_uncomp) + " |\n"

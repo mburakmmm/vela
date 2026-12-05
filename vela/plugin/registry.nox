@@ -30,9 +30,9 @@ class OfficialPluginEntry:
 
 def official_plugin_catalog() -> list[OfficialPluginEntry]:
     cat: list[OfficialPluginEntry] = []
-    cat.append(OfficialPluginEntry("fs", "files-data", "0.12.0", "packages/vela-plugin-fs", ["fs.read", "fs.write"], ["fs.read_text", "fs.write_text", "fs.list_dir"], "Scoped filesystem operations without symlink escape"))
+    cat.append(OfficialPluginEntry("fs", "files-data", "0.12.0", "packages/vela-plugin-fs", ["fs.read", "fs.write"], ["fs.read_text", "fs.write_text", "fs.list_dir", "fs.mkdir", "fs.remove", "fs.rename", "fs.exists"], "Scoped filesystem operations without symlink escape"))
     cat.append(OfficialPluginEntry("clipboard", "files-data", "0.12.0", "packages/vela-plugin-clipboard", ["clipboard.read", "clipboard.write"], ["clipboard.read_text", "clipboard.write_text"], "System clipboard text access gated by consent"))
-    cat.append(OfficialPluginEntry("dialog", "files-data", "0.12.0", "packages/vela-plugin-dialog", ["dialog.open", "dialog.save", "dialog.message"], ["dialog.open_file", "dialog.save_file", "dialog.message"], "Native file open/save panels and message boxes"))
+    cat.append(OfficialPluginEntry("dialog", "files-data", "0.12.0", "packages/vela-plugin-dialog", ["dialog.open", "dialog.save", "dialog.message"], ["dialog.open_file", "dialog.open_folder", "dialog.save_file", "dialog.message"], "Native file open/save panels and message boxes"))
     cat.append(OfficialPluginEntry("store", "files-data", "0.12.0", "packages/vela-plugin-store", ["store.read", "store.write"], ["store.get", "store.set", "store.delete"], "Atomic JSON key-value store with schema versioning"))
     cat.append(OfficialPluginEntry("os", "system", "0.12.0", "packages/vela-plugin-os", ["os.info", "os.theme", "os.screen"], ["os.info", "os.theme", "os.monitors"], "OS identity, theme, and monitor queries"))
     cat.append(OfficialPluginEntry("http", "network-process", "0.12.0", "packages/vela-plugin-http", ["http.request"], ["http.request"], "Outbound HTTP client with SSRF DNS+IP pinning (default-deny)"))

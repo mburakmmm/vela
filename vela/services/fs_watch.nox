@@ -1,0 +1,87 @@
+# Vela IDE-grade scoped directory watcher (deterministic mtime + size + content digest diffing).
+# Ignores VCS/build directories (.git, build, node_modules, .nox) and enforces bounded entry limits.
+
+import nox.crypto
+import nox.fs
+import nox.path
+import nox.strings
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_PERMISSION_DENIED, VelaError
+from vela.services.fs import FsScope
+
+WATCH_CREATED: str = "created"
+WATCH_MODIFIED: str = "modified"
+WATCH_DELETED: str = "deleted"
+
+class FsWatchChange:
+    kind: str
+    rel_path: str
+
+    def __init__(self, kind: str, rel_path: str) -> None:
+        self.kind = kind
+        self.rel_path = rel_path
+
+def _is_ignored_dir(name: str) -> bool:
+    return name == ".git" or name == "build" or name == "node_modules" or name == ".nox" or name == "dist"
+
+class ScopedFsWatcher:
+    scope: FsScope
+    max_entries: int
+    fingerprints: dict[str, str]
+
+    def __init__(self, scope: FsScope, max_entries: int = 2048) -> None:
+        if not scope.allow_list or not scope.allow_read:
+            raise VelaError(ERR_PERMISSION_DENIED, "ScopedFsWatcher requires allow_read and allow_list")
+        if max_entries <= 0 or max_entries > 16384:
+            raise VelaError(ERR_INVALID_CONFIG, "watcher max_entries out of bounds (1..16384)")
+        self.scope = scope
+        self.max_entries = max_entries
+        self.fingerprints = {}
+
+    def _scan_dir(self, abs_dir: str, rel_prefix: str, out: dict[str, str]) -> None:
+        if not nox.fs.is_dir(abs_dir):
+            return
+        entries: list[str] = nox.fs.read_dir(abs_dir)
+        i: int = 0
+        while i < len(entries):
+            if len(out) >= self.max_entries:
+                return
+            name: str = entries[i]
+            i = i + 1
+            if _is_ignored_dir(name):
+                continue
+            rel: str = name if len(rel_prefix) == 0 else (rel_prefix + "/" + name)
+            abs_p: str = nox.path.join(abs_dir, name)
+            if nox.fs.is_dir(abs_p):
+                self._scan_dir(abs_p, rel, out)
+            elif nox.fs.is_file(abs_p):
+                meta: nox.fs.FileMetadata = nox.fs.metadata(abs_p)
+                fp: str = str(meta.size) + ":" + str(meta.modified_ms)
+                if meta.size <= 262144:
+                    fp = fp + ":" + nox.crypto.sha256(nox.fs.read_to_string(abs_p))
+                out[rel] = fp
+
+    def snapshot(self) -> int:
+        root_canon: str = nox.path.canonicalize(self.scope.root_dir)
+        fresh: dict[str, str] = {}
+        self._scan_dir(root_canon, "", fresh)
+        self.fingerprints = fresh
+        return len(self.fingerprints)
+
+    def poll_changes(self) -> list[FsWatchChange]:
+        root_canon: str = nox.path.canonicalize(self.scope.root_dir)
+        current: dict[str, str] = {}
+        self._scan_dir(root_canon, "", current)
+
+        changes: list[FsWatchChange] = []
+        for path_k in current:
+            if not path_k in self.fingerprints:
+                changes.append(FsWatchChange(WATCH_CREATED, path_k))
+            elif self.fingerprints[path_k] != current[path_k]:
+                changes.append(FsWatchChange(WATCH_MODIFIED, path_k))
+
+        for old_k in self.fingerprints:
+            if not old_k in current:
+                changes.append(FsWatchChange(WATCH_DELETED, old_k))
+
+        self.fingerprints = current
+        return changes

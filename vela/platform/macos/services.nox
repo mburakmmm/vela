@@ -8,6 +8,7 @@ from vela.platform.macos.adapter import vela_last_error_code, vela_last_error_me
 extern def vela_clipboard_get_text(host_handle: int) -> ptr from "build/libvela_macos.dylib"
 extern def vela_clipboard_set_text(host_handle: int, utf8_text: str) -> i32 from "build/libvela_macos.dylib"
 extern def vela_dialog_open_file(host_handle: int, title: str, multiple: i32) -> ptr from "build/libvela_macos.dylib"
+extern def vela_dialog_open_folder(host_handle: int, title: str) -> ptr from "build/libvela_macos.dylib"
 extern def vela_dialog_save_file(host_handle: int, title: str, default_name: str) -> ptr from "build/libvela_macos.dylib"
 extern def vela_dialog_message_box(host_handle: int, title: str, body: str, kind: str) -> i32 from "build/libvela_macos.dylib"
 
@@ -62,6 +63,13 @@ class MacOSDialogBackend:
                 res.append(parts[i])
             i = i + 1
         return res
+
+    def open_folder_dialog(self, title: str) -> str:
+        p: ptr = vela_dialog_open_folder(self.host_handle, title)
+        rc: int = int(vela_last_error_code())
+        if rc != 0:
+            _raise_service_err("vela_dialog_open_folder", rc)
+        return nox.ffi.cstr(p)
 
     def save_file_dialog(self, title: str, default_name: str) -> str:
         p: ptr = vela_dialog_save_file(self.host_handle, title, default_name)

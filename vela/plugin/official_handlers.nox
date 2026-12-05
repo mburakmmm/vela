@@ -48,11 +48,13 @@ class InMemoryClipboardBackend:
 
 class RecordingDialogBackend:
     selected_open_paths: list[str]
+    selected_folder_path: str
     selected_save_path: str
     message_result: bool
 
     def __init__(self) -> None:
         self.selected_open_paths = []
+        self.selected_folder_path = ""
         self.selected_save_path = ""
         self.message_result = True
 
@@ -69,6 +71,9 @@ class RecordingDialogBackend:
             one: list[str] = [self.selected_open_paths[0]]
             return one
         return []
+
+    def open_folder_dialog(self, title: str) -> str:
+        return self.selected_folder_path
 
     def save_file_dialog(self, title: str, default_name: str) -> str:
         if len(self.selected_save_path) > 0:
@@ -209,9 +214,20 @@ def _redact_text(raw: str) -> str:
 # Aggregate service state wired into official plugin handlers
 # ---------------------------------------------------------------------------
 
+class HostConsentPolicy:
+    allow_global_shortcut: bool
+    allow_autostart: bool
+    allow_updater_apply: bool
+
+    def __init__(self, allow_global_shortcut: bool = False, allow_autostart: bool = False, allow_updater_apply: bool = True) -> None:
+        self.allow_global_shortcut = allow_global_shortcut
+        self.allow_autostart = allow_autostart
+        self.allow_updater_apply = allow_updater_apply
+
 class OfficialPluginServices:
     policy: PolicyEngine
     expected_origin: str
+    consent: HostConsentPolicy
     fs_svc: ScopedFsService
     clipboard_svc: ClipboardService
     dialog_svc: DialogService
@@ -240,10 +256,12 @@ class OfficialPluginServices:
     updater_target: str
     updater_current_seq: int
     updater_target_path: str
+    updater_now_ms_override: int
 
     def __init__(self, policy: PolicyEngine, expected_origin: str, data_root: str, app_id: str = "dev.vela.app") -> None:
         self.policy = policy
         self.expected_origin = expected_origin
+        self.consent = HostConsentPolicy()
         if not nox.fs.is_dir(data_root):
             nox.fs.create_dir(data_root)
         self.fs_svc = ScopedFsService(FsScope(data_root, True, True, True))
@@ -274,6 +292,7 @@ class OfficialPluginServices:
         self.updater_target = "macos-arm64"
         self.updater_current_seq = 1
         self.updater_target_path = nox.path.join(data_root, "app_binary.bin")
+        self.updater_now_ms_override = 0
 
     def enqueue_deep_link(self, raw_url: str, scheme: str) -> DeepLinkEvent:
         ev: DeepLinkEvent = validate_deep_link(raw_url, scheme)
@@ -347,6 +366,58 @@ class _FsListDirHandler:
         w.end_object()
         return w.build()
 
+class _FsMkdirHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_args_obj(ctx)
+        rel_path: str = _req_str(obj, "path")
+        self.svc.fs_svc.mkdir(rel_path, _prov_from_ctx(ctx), self.svc.policy, self.svc.expected_origin, ctx.nav_generation)
+        return "{\"ok\":true}"
+
+class _FsRemoveHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_args_obj(ctx)
+        rel_path: str = _req_str(obj, "path")
+        recursive: bool = _opt_bool(obj, "recursive", False)
+        is_d: bool = self.svc.fs_svc.is_dir(rel_path, _prov_from_ctx(ctx), self.svc.policy, self.svc.expected_origin, ctx.nav_generation)
+        removed: bool = self.svc.fs_svc.remove_dir(rel_path, recursive, _prov_from_ctx(ctx), self.svc.policy, self.svc.expected_origin, ctx.nav_generation) if is_d else self.svc.fs_svc.remove_file(rel_path, _prov_from_ctx(ctx), self.svc.policy, self.svc.expected_origin, ctx.nav_generation)
+        return "{\"removed\":" + ("true" if removed else "false") + "}"
+
+class _FsRenameHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_args_obj(ctx)
+        old_p: str = _req_str(obj, "old_path")
+        new_p: str = _req_str(obj, "new_path")
+        self.svc.fs_svc.rename(old_p, new_p, _prov_from_ctx(ctx), self.svc.policy, self.svc.expected_origin, ctx.nav_generation)
+        return "{\"ok\":true}"
+
+class _FsExistsHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_args_obj(ctx)
+        rel_path: str = _req_str(obj, "path")
+        ex: bool = self.svc.fs_svc.exists(rel_path, _prov_from_ctx(ctx), self.svc.policy, self.svc.expected_origin, ctx.nav_generation)
+        isdir: bool = self.svc.fs_svc.is_dir(rel_path, _prov_from_ctx(ctx), self.svc.policy, self.svc.expected_origin, ctx.nav_generation)
+        return "{\"exists\":" + ("true" if ex else "false") + ",\"is_dir\":" + ("true" if isdir else "false") + "}"
+
 # ---------------------------------------------------------------------------
 # 2. clipboard handlers
 # ---------------------------------------------------------------------------
@@ -402,6 +473,24 @@ class _DialogOpenFileHandler:
             w.write_string(grants[i].path)
             i = i + 1
         w.end_array()
+        w.end_object()
+        return w.build()
+
+class _DialogOpenFolderHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_args_obj(ctx)
+        title: str = _opt_str(obj, "title", "Open Folder")
+        grant: DialogGrant | None = self.svc.dialog_svc.open_folder(title, nox.time.now_ms(), _prov_from_ctx(ctx), self.svc.policy, self.svc.expected_origin, ctx.nav_generation)
+        selected: str = "" if grant == None else grant.path
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("path")
+        w.write_string(selected)
         w.end_object()
         return w.build()
 
@@ -824,8 +913,7 @@ class _ShortcutRegisterHandler:
         accel: str = _req_str(obj, "accelerator")
         cmd_name: str = _req_str(obj, "command")
         is_global: bool = _opt_bool(obj, "global", False)
-        consented: bool = _opt_bool(obj, "user_consented", True)
-        rec: ShortcutRecord = self.svc.shortcut_svc.register_global(accel, cmd_name, consented, _prov_from_ctx(ctx), self.svc.policy, self.svc.expected_origin, ctx.nav_generation) if is_global else self.svc.shortcut_svc.register_in_app(accel, cmd_name)
+        rec: ShortcutRecord = self.svc.shortcut_svc.register_global(accel, cmd_name, self.svc.consent.allow_global_shortcut, _prov_from_ctx(ctx), self.svc.policy, self.svc.expected_origin, ctx.nav_generation) if is_global else self.svc.shortcut_svc.register_in_app(accel, cmd_name)
         w: JsonWriter = JsonWriter()
         w.begin_object()
         w.write_key("accelerator")
@@ -863,9 +951,7 @@ class _AutostartEnableHandler:
         self.svc = svc
 
     def handle(self, ctx: CommandContext) -> str:
-        obj: JsonValue = _parse_args_obj(ctx)
-        consented: bool = _opt_bool(obj, "user_consented", True)
-        en: bool = self.svc.autostart_svc.set_enabled(True, consented, _prov_from_ctx(ctx), self.svc.policy, self.svc.expected_origin, ctx.nav_generation)
+        en: bool = self.svc.autostart_svc.set_enabled(True, self.svc.consent.allow_autostart, _prov_from_ctx(ctx), self.svc.policy, self.svc.expected_origin, ctx.nav_generation)
         return "{\"enabled\":" + ("true" if en else "false") + "}"
 
 class _AutostartDisableHandler:
@@ -1067,7 +1153,7 @@ class _UpdaterCheckHandler:
         obj: JsonValue = _parse_args_obj(ctx)
         if not nox.json.is_null(nox.json.get_or_null(obj, "version_seq")):
             m: UpdateManifest = _manifest_from_obj(obj)
-            now_ms: int = _opt_int(obj, "now_ms", nox.time.now_ms())
+            now_ms: int = self.svc.updater_now_ms_override if self.svc.updater_now_ms_override > 0 else nox.time.now_ms()
             self.svc.updater_store.verify_manifest(m, self.svc.updater_app_id, self.svc.updater_channel, self.svc.updater_target, self.svc.updater_current_seq, now_ms)
             w: JsonWriter = JsonWriter()
             w.begin_object()
@@ -1097,7 +1183,7 @@ class _UpdaterVerifyHandler:
     def handle(self, ctx: CommandContext) -> str:
         obj: JsonValue = _parse_args_obj(ctx)
         m: UpdateManifest = _manifest_from_obj(obj)
-        now_ms: int = _opt_int(obj, "now_ms", nox.time.now_ms())
+        now_ms: int = self.svc.updater_now_ms_override if self.svc.updater_now_ms_override > 0 else nox.time.now_ms()
         self.svc.updater_store.verify_manifest(m, self.svc.updater_app_id, self.svc.updater_channel, self.svc.updater_target, self.svc.updater_current_seq, now_ms)
         artifact: str = _opt_str(obj, "artifact_content", "")
         if len(artifact) > 0:
@@ -1111,9 +1197,11 @@ class _UpdaterApplyHandler:
         self.svc = svc
 
     def handle(self, ctx: CommandContext) -> str:
+        if not self.svc.consent.allow_updater_apply:
+            raise VelaError(ERR_PERMISSION_DENIED, "updater.apply denied by host consent policy")
         obj: JsonValue = _parse_args_obj(ctx)
         m: UpdateManifest = _manifest_from_obj(obj)
-        now_ms: int = _opt_int(obj, "now_ms", nox.time.now_ms())
+        now_ms: int = self.svc.updater_now_ms_override if self.svc.updater_now_ms_override > 0 else nox.time.now_ms()
         artifact: str = _req_str(obj, "artifact_content")
         self.svc.updater_store.apply_verified_update_atomic(m, self.svc.updater_app_id, self.svc.updater_channel, self.svc.updater_target, self.svc.updater_current_seq, now_ms, artifact, self.svc.updater_target_path)
         self.svc.updater_current_seq = m.version_seq
@@ -1138,16 +1226,21 @@ def register_official_plugin_handlers(plugin_id: str, dispatcher: CommandDispatc
         dispatcher.register(CommandSpec("fs.read_text", CMD_READ), _FsReadTextHandler(services))
         dispatcher.register(CommandSpec("fs.write_text", CMD_MUTATE), _FsWriteTextHandler(services))
         dispatcher.register(CommandSpec("fs.list_dir", CMD_READ), _FsListDirHandler(services))
-        return ["fs.read_text", "fs.write_text", "fs.list_dir"]
+        dispatcher.register(CommandSpec("fs.mkdir", CMD_MUTATE), _FsMkdirHandler(services))
+        dispatcher.register(CommandSpec("fs.remove", CMD_MUTATE), _FsRemoveHandler(services))
+        dispatcher.register(CommandSpec("fs.rename", CMD_MUTATE), _FsRenameHandler(services))
+        dispatcher.register(CommandSpec("fs.exists", CMD_READ), _FsExistsHandler(services))
+        return ["fs.read_text", "fs.write_text", "fs.list_dir", "fs.mkdir", "fs.remove", "fs.rename", "fs.exists"]
     if pid == "clipboard":
         dispatcher.register(CommandSpec("clipboard.read_text", CMD_READ), _ClipboardReadTextHandler(services))
         dispatcher.register(CommandSpec("clipboard.write_text", CMD_MUTATE), _ClipboardWriteTextHandler(services))
         return ["clipboard.read_text", "clipboard.write_text"]
     if pid == "dialog":
         dispatcher.register(CommandSpec("dialog.open_file", CMD_READ), _DialogOpenFileHandler(services))
+        dispatcher.register(CommandSpec("dialog.open_folder", CMD_READ), _DialogOpenFolderHandler(services))
         dispatcher.register(CommandSpec("dialog.save_file", CMD_MUTATE), _DialogSaveFileHandler(services))
         dispatcher.register(CommandSpec("dialog.message", CMD_READ), _DialogMessageHandler(services))
-        return ["dialog.open_file", "dialog.save_file", "dialog.message"]
+        return ["dialog.open_file", "dialog.open_folder", "dialog.save_file", "dialog.message"]
     if pid == "store":
         dispatcher.register(CommandSpec("store.get", CMD_READ), _StoreGetHandler(services))
         dispatcher.register(CommandSpec("store.set", CMD_MUTATE), _StoreSetHandler(services))
