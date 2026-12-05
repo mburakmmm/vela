@@ -249,7 +249,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install Linux GTK3 / WebKitGTK 4.1 & Xvfb
-        run: sudo apt-get update && sudo apt-get install -y build-essential curl pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev xvfb
+        run: sudo apt-get update && sudo apt-get install -y build-essential curl gdb pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev xvfb
 
       - name: Setup Zig for wasm32-freestanding linking
         uses: mlugg/setup-zig@v2
@@ -264,7 +264,7 @@ jobs:
       - name: Compile Linux WebKitGTK 4.1 leaf shim
         run: |
           mkdir -p build
-          gcc -shared -fPIC -Wall -Wextra -Werror \
+          gcc -shared -fPIC -g -Wall -Wextra -Werror \
             -I native/include $(pkg-config --cflags webkit2gtk-4.1 gtk+-3.0) \
             native/linux/vela_linux.c \
             $(pkg-config --libs webkit2gtk-4.1 gtk+-3.0) -lpthread \
@@ -286,7 +286,15 @@ jobs:
           noxc check vela/platform/linux/adapter.nox
           noxc check tests/linux/xvfb_webview_probe.nox
           noxc build -o build/xvfb_probe tests/linux/xvfb_webview_probe.nox
+          set +e
           xvfb-run -a -s "-screen 0 1280x800x24" stdbuf -oL -eL ./build/xvfb_probe
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            echo "xvfb_probe exited with code $rc; capturing gdb backtrace:"
+            xvfb-run -a -s "-screen 0 1280x800x24" gdb -batch -ex "run" -ex "thread apply all bt 25" ./build/xvfb_probe || true
+            exit "$rc"
+          fi
 
   windows-native-abi:
     name: Windows Leaf Shim (Win32 + WebView2) & C ABI

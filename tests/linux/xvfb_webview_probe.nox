@@ -7,6 +7,7 @@ import nox.test
 import nox.time
 from vela.core.app import App
 from vela.core.config import AppConfig, WindowSpec
+from vela.core.errors import VelaError
 from vela.core.lifecycle import WIN_CRASHED
 from vela.ipc.dispatcher import CMD_READ, CommandContext, CommandSpec
 from vela.platform.adapter import WIN_FLAG_EPHEMERAL_PROFILE, WIN_FLAG_HIDDEN
@@ -73,10 +74,14 @@ nox.test.assert_true(rec.native_handle > 0, "real GTK/WebKitGTK window handle")
 start_ms: int = nox.time.now_ms()
 deadline: int = start_ms + 10000
 step: int = 0
-while nox.time.now_ms() < deadline and not done_h.done and rec.lifecycle.state != WIN_CRASHED:
-    app.platform.pump_once(20)
-    app.process_pending_events(32)
-    step = step + 1
+try:
+    while nox.time.now_ms() < deadline and not done_h.done and rec.lifecycle.state != WIN_CRASHED:
+        app.platform.pump_once(20)
+        app.process_pending_events(32)
+        step = step + 1
+except VelaError as ve:
+    print("xvfb_webview_probe VELA_ERR: [" + ve.code + "] " + ve.detail)
+    raise ve
 
 elapsed: int = nox.time.now_ms() - start_ms
 print("xvfb_webview_probe diag: elapsed_ms=" + str(elapsed) + " step=" + str(step) + " done=" + ("true" if done_h.done else "false") + " ok=" + ("true" if done_h.ok else "false") + " crashed=" + ("true" if rec.lifecycle.state == WIN_CRASHED else "false") + " nav_gen=" + str(rec.nav_generation) + " calls=" + str(echo_h.calls) + " origin=" + echo_h.seen_origin + " args=" + done_h.last_args)
