@@ -65,7 +65,9 @@ except VelaError as e:
 nox.test.assert_true(hash_bad, "tampered artifact hash rejected")
 
 # 7. Atomic update apply + .bak backup + rollback
-upd_target: str = "/tmp/vela_updater_target_test.bin"
+if not nox.fs.is_dir("build"):
+    nox.fs.create_dir("build")
+upd_target: str = "build/vela_updater_target_test.bin"
 nox.fs.write_string(upd_target, "v0.9.0-old")
 upd_payload: str = "vela-update-payload-v0.9.1"
 upd_sha: str = nox.crypto.sha256(upd_payload)

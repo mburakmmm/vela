@@ -122,6 +122,7 @@
       let settled = false;
       let timer = null;
       const onTimeout = () => {
+        pendingReplies.delete(reqId);
         if (!settled) {
           settled = true;
           reject(new Error("ERR_TIMEOUT: command timed out"));

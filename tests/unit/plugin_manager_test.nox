@@ -56,7 +56,9 @@ except VelaError as e:
 nox.test.assert_true(abi_err, "ABI mismatch rejected")
 
 # 4. On-disk binary SHA-256 verification (valid vs tampered)
-tmp_plg: str = "/tmp/vela_test_plugin_bin.dylib"
+if not nox.fs.is_dir("build"):
+    nox.fs.create_dir("build")
+tmp_plg: str = "build/vela_test_plugin_bin.dylib"
 nox.fs.write_string(tmp_plg, "vela-plugin-native-binary-v1")
 plg_sha: str = "5aab33c4d3dd1603c4300b1478423b8c55179950976d7c0d1fcd774286017c83"
 plg_sig: str = "510eef43057191c9f96a31ec8ceef76e00202f67e93de54ebb2ff86d46edccba66edf3f3525df38196a5e7a0b5e34bc926d4b0ff9249460beaffa549b8e3b00a"

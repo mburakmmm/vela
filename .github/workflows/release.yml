@@ -105,9 +105,10 @@ jobs:
           fi
           ARCH="$(uname -m)"
           PKG_DIR="dist/vela-${TAG}-macos-${ARCH}"
-          mkdir -p "$PKG_DIR/build"
+          mkdir -p "$PKG_DIR/build" "$PKG_DIR/assets"
           cp build/vela build/vela-hello build/vela-counter "$PKG_DIR/build/"
           cp build/libvela_macos.dylib "$PKG_DIR/build/"
+          cp -R assets/brand "$PKG_DIR/assets/"
           cp README.md README.tr.md LICENSE SECURITY.md CHANGELOG.md "$PKG_DIR/"
           tar -czf "dist/vela-${TAG}-macos-${ARCH}.tar.gz" -C dist "vela-${TAG}-macos-${ARCH}"
           rm -rf "$PKG_DIR"

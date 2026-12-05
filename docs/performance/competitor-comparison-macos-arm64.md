@@ -10,7 +10,7 @@
 
 ## 1. Measured Comparison Table (Median Across Runs)
 
-| Metric | **Vela (`0.9.2-dev`)** | **Tauri v2** | **Wails v2.16** | **Electron 35.2** |
+| Metric | **Vela (`0.9.1`)** | **Tauri v2** | **Wails v2.16** | **Electron 35.2** |
 |---|---:|---:|---:|---:|
 | **WebView Engine** | System `WKWebView` | System `WKWebView` | System `WKWebView` | Bundled Chromium + Node |
 | **Uncompressed Artifact** | **0.82 MiB** (`869736` B) | 7.84 MiB (`8224528` B) | 7.86 MiB (`8251746` B) | 242.89 MiB |

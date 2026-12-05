@@ -1,4 +1,6 @@
 import nox.fs
+import nox.os
+import nox.path
 import nox.process
 import nox.strings
 import nox.test
@@ -91,18 +93,21 @@ nox.test.assert_eq_str(reloaded.get("font_size"), "14", "persisted setting")
 app_cfg_dir: str = resolve_app_dir("dev.vela.test", "config")
 nox.test.assert_true(nox.strings.ends_with(app_cfg_dir, "dev.vela.test"), "resolved app dir ends with app_id")
 
-# 7. Real OS symlink escape defense (on Unix where ln -s succeeds)
-outside_file: str = "/tmp/vela_symlink_secret_test.txt"
+# 7. Real OS symlink escape defense (on Unix where /bin/ln -s succeeds)
+if not nox.fs.is_dir("build"):
+    nox.fs.create_dir("build")
+outside_file: str = nox.path.join(nox.os.current_dir(), "build/vela_symlink_secret_test.txt")
 link_path: str = tmp_root + "/escape_link.txt"
 nox.fs.write_string(outside_file, "top-secret-outside")
 sym_ok: bool = False
-try:
-    if nox.fs.is_file(link_path):
-        nox.fs.remove_file(link_path)
-    if Command("ln").arg("-s").arg(outside_file).arg(link_path).run().success():
-        sym_ok = True
-except ProcessError:
-    sym_ok = False
+if nox.fs.is_file("/bin/ln"):
+    try:
+        if nox.fs.is_file(link_path):
+            nox.fs.remove_file(link_path)
+        if Command("/bin/ln").arg("-sf").arg(outside_file).arg(link_path).run().success():
+            sym_ok = True
+    except ProcessError:
+        sym_ok = False
 
 if sym_ok:
     sym_read_blocked: bool = False

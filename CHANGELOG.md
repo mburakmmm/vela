@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.2 (2026-12-05 — Cross-OS Release Gate Fix & Bridge Cleanup)
+
+- Fixed hardcoded `/tmp/` temporary paths in `tests/unit/plugin_manager_test.nox`, `tests/unit/updater_ed25519_test.nox`, and `tests/unit/services_fs_and_storage_test.nox` (gating `/bin/ln -s` cleanly on Unix) so the full unit suite runs portably across Windows, Linux, and macOS Release Gate CI.
+- Added `pendingReplies.delete(reqId)` on timeout inside `bridge/vela_bridge.js` to prevent timed-out WebView2 promises from remaining in the reply map.
+- Included `assets/brand` default icons inside `.github/workflows/release.yml` release archives, synced benchmark version label (`0.9.1`), and updated CLI/package version to `0.9.2`.
+
 ## 0.9.1 (2026-12-05 — Async IPC Loop, Default Brand Icons & Hot-Path Optimizations)
 
 - Integrated non-blocking `spawn` async IPC execution into standard `App.run()` / `App.process_pending_events()`, fixed navigation cancellation `in_flight` double-decrement, enforced global `max_queued` async task quota, and verified live `NSWindow` + `WKWebView` concurrent async+sync execution (`tests/contract/macos_live_async_ipc_test.nox`, `26/26` tests passing).
