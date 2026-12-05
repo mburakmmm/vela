@@ -255,8 +255,14 @@ jobs:
             -Wl,-rpath,'$ORIGIN' -o build/vela_abi_test
           ASAN_OPTIONS=detect_leaks=0 xvfb-run -a ./build/vela_abi_test
 
-      - name: Type-check Linux Nox adapter
-        run: noxc check vela/platform/linux/adapter.nox
+      - name: Type-check Linux Nox adapter & run Xvfb live WebKitGTK probe
+        env:
+          WEBKIT_DISABLE_COMPOSITING_MODE: "1"
+          WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+        run: |
+          noxc check vela/platform/linux/adapter.nox
+          noxc check tests/linux/xvfb_webview_probe.nox
+          xvfb-run -a -s "-screen 0 1280x800x24" noxc run tests/linux/xvfb_webview_probe.nox
 
   windows-native-abi:
     name: Windows Leaf Shim (Win32 + WebView2) & C ABI

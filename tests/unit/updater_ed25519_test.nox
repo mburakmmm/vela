@@ -1,3 +1,4 @@
+import nox.bytes
 import nox.crypto
 import nox.ed25519
 import nox.fs
@@ -64,20 +65,27 @@ except VelaError as e:
     hash_bad = e.code == ERR_PERMISSION_DENIED
 nox.test.assert_true(hash_bad, "tampered artifact hash rejected")
 
-# 7. Atomic update apply + .bak backup + rollback
+# 7. Atomic update apply + .bak backup + binary NUL preservation + post-update auto-rollback
 if not nox.fs.is_dir("build"):
     nox.fs.create_dir("build")
 upd_target: str = "build/vela_updater_target_test.bin"
-nox.fs.write_string(upd_target, "v0.9.0-old")
+orig_bin: str = nox.bytes.str_from_list([207, 250, 237, 254, 0, 1, 2, 0, 86, 69, 76, 65])
+nox.fs.write_string(upd_target, orig_bin)
 upd_payload: str = "vela-update-payload-v0.9.1"
 upd_sha: str = nox.crypto.sha256(upd_payload)
 upd_sig: str = "4a032c4820407fd57bdfd00094fc00509cf7ac36d18845d03cfebda981a3be89abbdb91038e4c548d9ec9e5385bcc333b211b70185322e437416db2a570ab000"
 m_real: UpdateManifest = UpdateManifest("dev.vela.app", "0.9.1", 901, "stable", "macos-arm64", upd_sha, 2000000000000, "https://releases.vela.invalid/v0.9.1.tar.gz", "release-2026-q4", upd_sig)
-store.apply_verified_update_atomic(m_real, "dev.vela.app", "stable", "macos-arm64", 900, 1700000000000, upd_payload, upd_target)
+store.apply_verified_update_atomic(m_real, "dev.vela.app", "stable", "macos-arm64", 900, 1700000000000, upd_payload, upd_target, True)
 nox.test.assert_eq_str(nox.fs.read_to_string(upd_target), upd_payload, "atomic update applied")
 nox.test.assert_true(nox.fs.is_file(upd_target + ".bak"), "rollback backup created")
-nox.test.assert_true(store.rollback_update(upd_target), "rollback executed")
-nox.test.assert_eq_str(nox.fs.read_to_string(upd_target), "v0.9.0-old", "previous binary restored atomically")
+nox.test.assert_true(store.verify_post_update_or_rollback(upd_target, upd_sha), "post-update verification passes on intact artifact")
+
+# Tamper on-disk artifact with binary NUL bytes -> verify_post_update_or_rollback auto-restores binary backup
+nox.fs.write_string(upd_target, nox.bytes.str_from_list([0, 255, 0, 66, 65, 68]))
+nox.test.assert_false(store.verify_post_update_or_rollback(upd_target, upd_sha), "corrupted binary triggers automatic rollback")
+restored_bin: str = nox.fs.read_to_string(upd_target)
+nox.test.assert_eq_int(nox.strings.byte_len(restored_bin), nox.strings.byte_len(orig_bin), "restored binary byte length matches")
+nox.test.assert_eq_str(nox.crypto.sha256(restored_bin), nox.crypto.sha256(orig_bin), "previous binary restored byte-for-byte")
 nox.fs.remove_file(upd_target)
 
 # 8. Revoked signing key rejected

@@ -85,6 +85,17 @@ def _sample_tree_ps() -> list[int]:
         return [nums[0], nums[1], nums[2]]
     return [0, 0, 0]
 
+def _sample_webkit_xpc_rss_kib() -> int:
+    out: Output = Command("/bin/sh").arg("-c").arg("ps -eo rss=,args= | grep -E 'WebKit\\.(WebContent|Networking|GPU)' | awk '{s+=$1} END {print s+0}'").run()
+    if out.success():
+        s: str = nox.strings.trim(out.stdout)
+        if len(s) > 0:
+            try:
+                return int(s)
+            except ValueError:
+                return 0
+    return 0
+
 mode: str = "bench"
 ai: int = 1
 argc: int = nox.os.arg_count()
@@ -138,6 +149,7 @@ while idle_k < 8:
     idle_k = idle_k + 1
 
 mem: list[int] = _sample_tree_ps()
+xpc_rss_kib: int = _sample_webkit_xpc_rss_kib()
 s_lat: list[int] = _sort_ints(echo_h.lat_ns)
 n: int = len(s_lat)
 p50_us: int = s_lat[n * 50 // 100] // 1000 if n > 0 else 0
@@ -168,6 +180,8 @@ jw.write_key("tree_rss_kib")
 jw.write_int(mem[1])
 jw.write_key("child_procs")
 jw.write_int(mem[2])
+jw.write_key("webkit_xpc_rss_kib")
+jw.write_int(xpc_rss_kib)
 jw.end_object()
 print(jw.build())
 

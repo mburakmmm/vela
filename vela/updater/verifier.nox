@@ -4,7 +4,9 @@
 import nox.crypto
 import nox.ed25519
 import nox.fs
+import nox.process
 import nox.strings
+from nox.process import Command, ProcessError
 from vela.core.errors import ERR_INVALID_CONFIG, ERR_PERMISSION_DENIED, ERR_TIMEOUT, VelaError
 
 class UpdateManifest:
@@ -91,13 +93,34 @@ class UpdateTrustStore:
         if not nox.crypto.constant_time_eq(actual, m.sha256_hex):
             raise VelaError(ERR_PERMISSION_DENIED, "update artifact SHA-256 mismatch")
 
-    def apply_verified_update_atomic(self, m: UpdateManifest, expected_app_id: str, expected_channel: str, expected_target: str, current_version_seq: int, now_ms: int, artifact_content: str, target_path: str) -> None:
+    def apply_verified_update_atomic(self, m: UpdateManifest, expected_app_id: str, expected_channel: str, expected_target: str, current_version_seq: int, now_ms: int, artifact_content: str, target_path: str, preserve_exec_bit: bool = False) -> None:
         self.verify_manifest(m, expected_app_id, expected_channel, expected_target, current_version_seq, now_ms)
         self.verify_artifact_bytes(m, artifact_content)
         if nox.fs.is_file(target_path):
             prev: str = nox.fs.read_to_string(target_path)
             nox.fs.write_string_atomic(target_path + ".bak", prev)
         nox.fs.write_string_atomic(target_path, artifact_content)
+        if preserve_exec_bit and nox.fs.is_file("/bin/chmod"):
+            try:
+                ccmd: Command = Command("/bin/chmod")
+                ccmd.arg("755")
+                ccmd.arg(target_path)
+                ccmd.run()
+            except ProcessError:
+                pass
+
+    def verify_post_update_or_rollback(self, target_path: str, expected_sha256: str) -> bool:
+        expected_low: str = nox.strings.lower(nox.strings.trim(expected_sha256))
+        if len(expected_low) != 64:
+            raise VelaError(ERR_INVALID_CONFIG, "expected_sha256 must be 64 hex chars")
+        if not nox.fs.is_file(target_path):
+            self.rollback_update(target_path)
+            return False
+        actual: str = nox.strings.lower(nox.crypto.sha256(nox.fs.read_to_string(target_path)))
+        if nox.crypto.constant_time_eq(actual, expected_low):
+            return True
+        self.rollback_update(target_path)
+        return False
 
     def rollback_update(self, target_path: str) -> bool:
         bak_path: str = target_path + ".bak"

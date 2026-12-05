@@ -257,3 +257,11 @@ Executed identical-contract release builds (`benchmarks/competitors/`) on `Mac16
 - **Async IPC Concurrency Stress & Wakeup Test (`tests/contract/async_ipc_stress_test.nox`)**:
   - Verified 64 concurrent `spawn` tasks (`wake_calls=96`), 65th overflow rejection (`ERR_RATE_LIMITED`), and 32-task navigation cancellation storm (`in_flight_count=0`, `active_count=0`): `async_ipc_stress_test: PASS (64 concurrent, wake_calls=96)`.
 - **Full Suite**: `noxc test tests/` -> **`27 passed, 0 failed (27 total)`** (no benchmarks run).
+
+
+## Vela 2.0 Faz 0 Package 2 — Binary Updater Recovery, XPC RSS Hook & Linux Xvfb CI Probe (2026-12-05)
+
+- **Binary Executable Updater Swap & Auto-Rollback (`vela/updater/verifier.nox`, `tests/unit/updater_ed25519_test.nox`)**: Added `preserve_exec_bit` (`chmod 755`) on `apply_verified_update_atomic` and `verify_post_update_or_rollback(target_path, expected_sha256)`. Verified byte-for-byte backup/recovery on binary NUL-containing bytes after simulated on-disk corruption (`updater_ed25519_test: PASS`).
+- **Active-Window WebKit XPC Helper RSS Instrumentation (`benchmarks/competitors/vela_app/main.nox`, `run_comparison.nox`)**: Added live `_sample_webkit_xpc_rss_kib()` during the 1.5s active-window idle window and `webkit_xpc_active_vela_kib` reporting (`noxc check` + `vela-app` rebuilt; live benchmark run `NOT VERIFIED` until user requests benchmark).
+- **Linux Live WebKitGTK 4.1 Xvfb CI Probe (`tests/linux/xvfb_webview_probe.nox`, `.github/workflows/ci.yml`)**: Added live GTK + WebKitGTK `vela://app` echo probe and wired `xvfb-run -a` execution into `linux-native-abi` CI (`noxc check` passed locally; remote Linux CI execution `NOT VERIFIED` until pushed).
+- **Full Suite**: `noxc test tests/` -> **`27 passed, 0 failed (27 total)`**.

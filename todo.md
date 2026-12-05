@@ -171,9 +171,10 @@ Kaynak yol haritası: [`ROADMAP.md`](ROADMAP.md) (Tauri 2.x işlevsellik kapsam�
 - [x] Completion-driven event loop uyandırma (`vela_platform_wake`: macOS/Linux/Windows yaprak hook + `App._await_and_wake` tamamlama uyanışı)
 - [x] Binary-safe `vela embed` & `AssetProvider.register_base64` (`.png`, `.wasm`, `.woff2`, NUL bayt birebir `sha256` + `byte_len` doğrulaması: `tests/unit/codegen_embed_test.nox`)
 - [x] Async IPC stres & hata aktarımı kapısı (`tests/contract/async_ipc_stress_test.nox`: 64 eşzamanlı görev, `wake_calls=96`, 65. istek `ERR_RATE_LIMITED`, 32 görevlik navigasyon iptal fırtınası)
-- [ ] `NOT VERIFIED` Aktif pencere sırasında `WKWebView` XPC helper (`WebContent`/`Networking`/`GPU`) toplam RAM ölçümü
-- [ ] `NOT VERIFIED` Gerçek Windows (`WebView2`) ve Linux (`WebKitGTK 4.1`) canlı WebView sözleşme testleri & optimize edilmiş Tauri A/B kıyası
-- [ ] `NOT VERIFIED` Gerçek imzalı ikili updater swap/kurtarma testi ve gerçek NNI eklenti yükleme yaşam döngüsü
+- [x] Binary ikili updater izin (`preserve_exec_bit` / `chmod 755`), gömülü NUL yedekleme & otomatik bütünlük geri alma (`verify_post_update_or_rollback` — `tests/unit/updater_ed25519_test.nox`)
+- [ ] `NOT VERIFIED` Aktif pencere sırasında `WKWebView` XPC helper (`WebContent`/`Networking`/`GPU`) toplam RAM ölçümü (enstrümantasyon `vela_app` ve `run_comparison.nox`'a eklendi; benchmark çalıştırma onayı bekleniyor)
+- [ ] `NOT VERIFIED` Linux Xvfb canlı WebKitGTK 4.1 (`tests/linux/xvfb_webview_probe.nox` CI'a bağlandı; uzak GitHub Actions sonucu bekleniyor) ve gerçek Windows (`WebView2`) canlı WebView testi + optimize edilmiş Tauri A/B kıyası
+- [ ] `NOT VERIFIED` Gerçek imzalı ikili `.app`/Windows kullanımda-dosya updater akışı ve gerçek NNI dinamik eklenti yükleme yaşam döngüsü
 
 ### Faz 1 (`0.11.x`) — Gelişmiş Pencere & UI Yönetimi
 - [ ] `vela.window` tam yaşam döngüsü (minimize, maximize, fullscreen, focus, always-on-top, bounds/state)

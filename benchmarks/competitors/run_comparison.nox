@@ -130,7 +130,7 @@ def _shuffled_order(seed_in: int) -> list[int]:
     return arr
 
 def _webkit_xpc_rss_kib() -> int:
-    s: str = _run_line("/bin/sh", ["-c", "ps -eo rss=,comm= | grep -E 'WebKit\\.(WebContent|Networking|GPU)' | awk '{s+=$1} END {print s+0}'"])
+    s: str = _run_line("/bin/sh", ["-c", "ps -eo rss=,args= | grep -E 'WebKit\\.(WebContent|Networking|GPU)' | awk '{s+=$1} END {print s+0}'"])
     if len(s) == 0:
         return 0
     try:
@@ -247,6 +247,7 @@ v_rps: list[int] = []
 v_hrss: list[int] = []
 v_trss: list[int] = []
 v_ch: list[int] = []
+v_xpc: list[int] = []
 
 t_p50: list[int] = []
 t_p95: list[int] = []
@@ -293,6 +294,7 @@ while bi < bench_rounds:
                 v_hrss.append(_jint(jv, "host_rss_kib"))
                 v_trss.append(_jint(jv, "tree_rss_kib"))
                 v_ch.append(_jint(jv, "child_procs"))
+                v_xpc.append(_jint(jv, "webkit_xpc_rss_kib"))
         elif fw_b == 1:
             ot: Output = _run(tauri_bin, ["--mode=bench"])
             jt: str = _last_json(ot.stdout)
@@ -364,7 +366,7 @@ md = md + "- **Equal Workload Contract**:\n"
 md = md + "  - Hidden `480x320` WebView window, release/production build, DevTools disabled, strict isolation.\n"
 md = md + "  - Cold launch (`--mode=cold`, " + str(cold_runs) + " randomized interleaved runs): launch -> load local HTML/JS -> 1 verified `1 KiB` IPC echo roundtrip -> exit `0`.\n"
 md = md + "  - IPC & Memory (`--mode=bench`, " + str(bench_rounds) + " randomized interleaved rounds): 10 warmup + 150 sequential `1 KiB` IPC echo roundtrips -> `1.5s` idle settle -> `ps -eo pid=,ppid=,rss=` tree sum.\n"
-md = md + "  - System WebKit XPC helper RSS (`WebContent`/`Networking`/`GPU` outside app PPID): baseline `" + _kib_mib(webkit_xpc_baseline_kib) + "` (`" + str(webkit_xpc_baseline_kib) + "` KiB), peak `" + _kib_mib(webkit_xpc_peak_kib) + "` (`" + str(webkit_xpc_peak_kib) + "` KiB), post-run `" + _kib_mib(webkit_xpc_post_kib) + "` (`" + str(webkit_xpc_post_kib) + "` KiB).\n\n"
+md = md + "  - System WebKit XPC helper RSS (`WebContent`/`Networking`/`GPU` outside app PPID): baseline `" + _kib_mib(webkit_xpc_baseline_kib) + "` (`" + str(webkit_xpc_baseline_kib) + "` KiB), active Vela window median `" + _kib_mib(_median(v_xpc)) + "` (`" + str(_median(v_xpc)) + "` KiB), post-run `" + _kib_mib(webkit_xpc_post_kib) + "` (`" + str(webkit_xpc_post_kib) + "` KiB).\n\n"
 
 md = md + "## 1. Measured Comparison Table (Median Across Runs)\n\n"
 md = md + "| Metric | **Vela (`0.9.1`)** | **Tauri v2** | **Wails v2.16** | **Electron 35.2** |\n"
@@ -395,6 +397,7 @@ jw.write_key("cold_runs"); jw.write_int(cold_runs)
 jw.write_key("bench_rounds"); jw.write_int(bench_rounds)
 jw.write_key("order"); jw.write_string("randomized_lcg_fisher_yates_per_round")
 jw.write_key("webkit_xpc_baseline_kib"); jw.write_int(webkit_xpc_baseline_kib)
+jw.write_key("webkit_xpc_active_vela_kib"); jw.write_int(_median(v_xpc))
 jw.write_key("webkit_xpc_peak_kib"); jw.write_int(webkit_xpc_peak_kib)
 jw.write_key("webkit_xpc_post_kib"); jw.write_int(webkit_xpc_post_kib)
 jw.write_key("vela")
