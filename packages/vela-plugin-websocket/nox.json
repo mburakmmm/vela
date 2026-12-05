@@ -1,0 +1,6 @@
+{
+  "name": "vela-plugin-websocket",
+  "version": "0.12.0",
+  "entry": "src/plugin.nox",
+  "requires": []
+}

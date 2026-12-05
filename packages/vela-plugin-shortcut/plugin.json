@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "plugin_id": "shortcut",
+  "version": "0.12.0",
+  "api_version": 1,
+  "execution_model": "in-process",
+  "entry": "src/plugin.nox",
+  "permissions": ["shortcut.register"],
+  "commands": ["shortcut.register", "shortcut.unregister"],
+  "platforms": ["macos-arm64", "windows-x64", "linux-x64"],
+  "description": "Global keyboard shortcut registry with accelerator conflict checks",
+  "license": "Apache-2.0"
+}

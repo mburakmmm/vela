@@ -1,0 +1,15 @@
+# Official modular plugin: vela-plugin-clipboard (0.12.0)
+
+class PluginCommandDef:
+    name: str
+    cmd_class: str
+
+    def __init__(self, name: str, cmd_class: str) -> None:
+        self.name = name
+        self.cmd_class = cmd_class
+
+def plugin_command_specs() -> list[PluginCommandDef]:
+    specs: list[PluginCommandDef] = []
+    specs.append(PluginCommandDef("clipboard.read_text", "read"))
+    specs.append(PluginCommandDef("clipboard.write_text", "mutate"))
+    return specs

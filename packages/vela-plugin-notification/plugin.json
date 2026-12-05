@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "plugin_id": "notification",
+  "version": "0.12.0",
+  "api_version": 1,
+  "execution_model": "in-process",
+  "entry": "src/plugin.nox",
+  "permissions": ["notification.send"],
+  "commands": ["notification.send"],
+  "platforms": ["macos-arm64", "windows-x64", "linux-x64"],
+  "description": "Desktop notification dispatcher with quota control",
+  "license": "Apache-2.0"
+}

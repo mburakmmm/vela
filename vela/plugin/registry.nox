@@ -1,0 +1,213 @@
+# Vela Official Modular Plugin Registry & Project Manifest Manager (`vela.plugins.json`).
+# Preserves Vela core minimalism and strict default-deny (`enabled: false`, `granted_permissions: []`).
+
+import nox.fs
+import nox.json
+import nox.path
+import nox.strings
+from nox.json import JsonError, JsonValue
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_INVALID_STATE, ERR_NOT_FOUND, VelaError
+
+PLUGINS_CONFIG_FILENAME: str = "vela.plugins.json"
+
+class OfficialPluginEntry:
+    plugin_id: str
+    category: str
+    version: str
+    package_path: str
+    permissions: list[str]
+    commands: list[str]
+    description: str
+
+    def __init__(self, plugin_id: str, category: str, version: str, package_path: str, permissions: list[str], commands: list[str], description: str) -> None:
+        self.plugin_id = plugin_id
+        self.category = category
+        self.version = version
+        self.package_path = package_path
+        self.permissions = permissions
+        self.commands = commands
+        self.description = description
+
+def official_plugin_catalog() -> list[OfficialPluginEntry]:
+    cat: list[OfficialPluginEntry] = []
+    cat.append(OfficialPluginEntry("fs", "files-data", "0.12.0", "packages/vela-plugin-fs", ["fs.read", "fs.write"], ["fs.read_text", "fs.write_text", "fs.list_dir"], "Scoped filesystem operations without symlink escape"))
+    cat.append(OfficialPluginEntry("clipboard", "files-data", "0.12.0", "packages/vela-plugin-clipboard", ["clipboard.read", "clipboard.write"], ["clipboard.read_text", "clipboard.write_text"], "System clipboard text access gated by consent"))
+    cat.append(OfficialPluginEntry("dialog", "files-data", "0.12.0", "packages/vela-plugin-dialog", ["dialog.open", "dialog.save", "dialog.message"], ["dialog.open_file", "dialog.save_file", "dialog.message"], "Native file open/save panels and message boxes"))
+    cat.append(OfficialPluginEntry("store", "files-data", "0.12.0", "packages/vela-plugin-store", ["store.read", "store.write"], ["store.get", "store.set", "store.delete"], "Atomic JSON key-value store with schema versioning"))
+    cat.append(OfficialPluginEntry("os", "system", "0.12.0", "packages/vela-plugin-os", ["os.info", "os.theme", "os.screen"], ["os.info", "os.theme", "os.monitors"], "OS identity, theme, and monitor queries"))
+    cat.append(OfficialPluginEntry("http", "network-process", "0.12.0", "packages/vela-plugin-http", ["http.request"], ["http.request"], "Outbound HTTP client with SSRF DNS+IP pinning (default-deny)"))
+    cat.append(OfficialPluginEntry("shell", "network-process", "0.12.0", "packages/vela-plugin-shell", ["shell.open_url", "shell.exec"], ["shell.open_url", "shell.exec"], "Allowlisted external URL opener and process runner"))
+    cat.append(OfficialPluginEntry("notification", "system", "0.12.0", "packages/vela-plugin-notification", ["notification.send"], ["notification.send"], "Desktop notification dispatcher with quota control"))
+    cat.append(OfficialPluginEntry("sql", "files-data", "0.12.0", "packages/vela-plugin-sql", ["sql.read", "sql.write"], ["sql.query", "sql.execute"], "Parameterized embedded SQL database store with scoped data path"))
+    cat.append(OfficialPluginEntry("websocket", "network-process", "0.12.0", "packages/vela-plugin-websocket", ["websocket.connect"], ["websocket.connect", "websocket.send", "websocket.close"], "Allowlisted WebSocket client with bounded frames and SSRF checks"))
+    cat.append(OfficialPluginEntry("shortcut", "system", "0.12.0", "packages/vela-plugin-shortcut", ["shortcut.register"], ["shortcut.register", "shortcut.unregister"], "Global keyboard shortcut registry with accelerator conflict checks"))
+    cat.append(OfficialPluginEntry("autostart", "system", "0.12.0", "packages/vela-plugin-autostart", ["autostart.manage"], ["autostart.enable", "autostart.disable", "autostart.status"], "OS login item autostart manager gated by user consent"))
+    cat.append(OfficialPluginEntry("deeplink", "system", "0.12.0", "packages/vela-plugin-deeplink", ["deeplink.handle"], ["deeplink.register_scheme", "deeplink.pending"], "Custom URI scheme deeplink parser with allowlisted scheme filtering"))
+    cat.append(OfficialPluginEntry("single-instance", "system", "0.12.0", "packages/vela-plugin-single-instance", ["single-instance.lock"], ["single_instance.acquire", "single_instance.focus_primary"], "Deterministic single-instance lock and primary window activation"))
+    cat.append(OfficialPluginEntry("log", "system", "0.12.0", "packages/vela-plugin-log", ["log.write"], ["log.write", "log.flush"], "Structured redacting application logger with bounded rotation"))
+    cat.append(OfficialPluginEntry("updater", "system", "0.12.0", "packages/vela-plugin-updater", ["updater.check", "updater.apply"], ["updater.check", "updater.verify", "updater.apply"], "Ed25519 signed updater with SHA-256 verification and atomic rollback"))
+    return cat
+
+def find_official_plugin(plugin_id: str) -> OfficialPluginEntry:
+    want: str = nox.strings.trim(plugin_id)
+    cat: list[OfficialPluginEntry] = official_plugin_catalog()
+    i: int = 0
+    while i < len(cat):
+        if cat[i].plugin_id == want:
+            return cat[i]
+        i = i + 1
+    raise VelaError(ERR_NOT_FOUND, "unknown official plugin: " + want)
+
+class InstalledPluginRecord:
+    plugin_id: str
+    version: str
+    package_path: str
+    enabled: bool
+    granted_permissions: list[str]
+
+    def __init__(self, plugin_id: str, version: str, package_path: str, enabled: bool, granted_permissions: list[str]) -> None:
+        self.plugin_id = plugin_id
+        self.version = version
+        self.package_path = package_path
+        self.enabled = enabled
+        self.granted_permissions = granted_permissions
+
+def _read_installed_records(cfg_path: str) -> list[InstalledPluginRecord]:
+    if not nox.fs.is_file(cfg_path):
+        return []
+    raw: str = nox.fs.read_to_string(cfg_path)
+    if len(nox.strings.trim(raw)) == 0:
+        return []
+    root: JsonValue = nox.json.parse("{}")
+    try:
+        root = nox.json.parse(raw)
+    except JsonError as e:
+        raise VelaError(ERR_INVALID_CONFIG, "invalid vela.plugins.json: " + str(e))
+    if not nox.json.is_object(root):
+        raise VelaError(ERR_INVALID_CONFIG, "vela.plugins.json root must be an object")
+
+    v_arr: JsonValue = nox.json.get_or_null(root, "plugins")
+    if nox.json.is_null(v_arr):
+        return []
+    if not nox.json.is_array(v_arr):
+        raise VelaError(ERR_INVALID_CONFIG, "vela.plugins.json 'plugins' must be an array")
+
+    out: list[InstalledPluginRecord] = []
+    n: int = nox.json.array_len(v_arr)
+    i: int = 0
+    while i < n:
+        it: JsonValue = nox.json.array_get(v_arr, i)
+        i = i + 1
+        if not nox.json.is_object(it):
+            raise VelaError(ERR_INVALID_CONFIG, "plugin record must be a JSON object")
+        try:
+            pid: str = nox.json.read_str(nox.json.get(it, "plugin_id"))
+            ver: str = nox.json.read_str(nox.json.get(it, "version"))
+            pkg: str = nox.json.read_str(nox.json.get(it, "package"))
+            enabled: bool = nox.json.read_bool(nox.json.get(it, "enabled"))
+            perms: list[str] = []
+            vp: JsonValue = nox.json.get_or_null(it, "granted_permissions")
+            if not nox.json.is_null(vp) and nox.json.is_array(vp):
+                pn: int = nox.json.array_len(vp)
+                pi: int = 0
+                while pi < pn:
+                    perms.append(nox.json.read_str(nox.json.array_get(vp, pi)))
+                    pi = pi + 1
+            out.append(InstalledPluginRecord(pid, ver, pkg, enabled, perms))
+        except JsonError as e2:
+            raise VelaError(ERR_INVALID_CONFIG, "invalid plugin record field: " + str(e2))
+    return out
+
+def _serialize_records(records: list[InstalledPluginRecord]) -> str:
+    entries: list[str] = []
+    i: int = 0
+    while i < len(records):
+        r: InstalledPluginRecord = records[i]
+        i = i + 1
+        p_parts: list[str] = []
+        pi: int = 0
+        while pi < len(r.granted_permissions):
+            p_parts.append(nox.json.dump_string(r.granted_permissions[pi]))
+            pi = pi + 1
+        en: str = "true" if r.enabled else "false"
+        rec_json: str = "    {\"plugin_id\":" + nox.json.dump_string(r.plugin_id) + ",\"version\":" + nox.json.dump_string(r.version) + ",\"package\":" + nox.json.dump_string(r.package_path) + ",\"enabled\":" + en + ",\"granted_permissions\":[" + nox.strings.join(p_parts, ",") + "]}"
+        entries.append(rec_json)
+    return "{\n  \"schema_version\": 1,\n  \"plugins\": [\n" + nox.strings.join(entries, ",\n") + "\n  ]\n}\n"
+
+def _ensure_dir_exists(p: str) -> None:
+    if len(p) == 0 or p == "." or nox.fs.is_dir(p):
+        return
+    parts: list[str] = nox.strings.split(p, "/")
+    cur: str = ""
+    i: int = 0
+    while i < len(parts):
+        seg: str = parts[i]
+        i = i + 1
+        if len(seg) == 0:
+            if len(cur) == 0:
+                cur = "/"
+            continue
+        cur = seg if len(cur) == 0 else (("/" + seg) if cur == "/" else (cur + "/" + seg))
+        if cur != "." and not nox.fs.is_dir(cur):
+            nox.fs.create_dir(cur)
+
+def add_plugin_to_project(project_dir: str, plugin_id: str) -> str:
+    entry: OfficialPluginEntry = find_official_plugin(plugin_id)
+    _ensure_dir_exists(project_dir)
+    cfg_path: str = nox.path.join(project_dir, PLUGINS_CONFIG_FILENAME)
+    records: list[InstalledPluginRecord] = _read_installed_records(cfg_path)
+    i: int = 0
+    while i < len(records):
+        if records[i].plugin_id == entry.plugin_id:
+            raise VelaError(ERR_INVALID_STATE, "plugin already installed in vela.plugins.json: " + entry.plugin_id)
+        i = i + 1
+    records.append(InstalledPluginRecord(entry.plugin_id, entry.version, entry.package_path, False, []))
+    nox.fs.write_string_atomic(cfg_path, _serialize_records(records))
+    return cfg_path
+
+def remove_plugin_from_project(project_dir: str, plugin_id: str) -> None:
+    want: str = nox.strings.trim(plugin_id)
+    cfg_path: str = nox.path.join(project_dir, PLUGINS_CONFIG_FILENAME)
+    records: list[InstalledPluginRecord] = _read_installed_records(cfg_path)
+    kept: list[InstalledPluginRecord] = []
+    removed: bool = False
+    i: int = 0
+    while i < len(records):
+        if records[i].plugin_id == want:
+            removed = True
+        else:
+            kept.append(records[i])
+        i = i + 1
+    if not removed:
+        raise VelaError(ERR_NOT_FOUND, "plugin not installed in vela.plugins.json: " + want)
+    nox.fs.write_string_atomic(cfg_path, _serialize_records(kept))
+
+def list_project_plugins(project_dir: str) -> list[str]:
+    cfg_path: str = nox.path.join(project_dir, PLUGINS_CONFIG_FILENAME)
+    records: list[InstalledPluginRecord] = _read_installed_records(cfg_path)
+    out: list[str] = []
+    i: int = 0
+    while i < len(records):
+        out.append(records[i].plugin_id)
+        i = i + 1
+    return out
+
+def read_installed_plugins(project_dir: str) -> list[InstalledPluginRecord]:
+    cfg_path: str = nox.path.join(project_dir, PLUGINS_CONFIG_FILENAME)
+    return _read_installed_records(cfg_path)
+
+def set_plugin_enabled(project_dir: str, plugin_id: str, enabled: bool, granted_permissions: list[str]) -> None:
+    want: str = nox.strings.trim(plugin_id)
+    cfg_path: str = nox.path.join(project_dir, PLUGINS_CONFIG_FILENAME)
+    records: list[InstalledPluginRecord] = _read_installed_records(cfg_path)
+    found: bool = False
+    i: int = 0
+    while i < len(records):
+        if records[i].plugin_id == want:
+            records[i].enabled = enabled
+            records[i].granted_permissions = granted_permissions if enabled else []
+            found = True
+        i = i + 1
+    if not found:
+        raise VelaError(ERR_NOT_FOUND, "plugin not installed in vela.plugins.json: " + want)
+    nox.fs.write_string_atomic(cfg_path, _serialize_records(records))

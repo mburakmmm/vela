@@ -1,0 +1,93 @@
+# Vela Runtime Plugin Authorization Loader & Isolated WASM Module Boundary.
+# Enforces explicit `enabled` + exact `granted_permissions` before adding IPC grants,
+# and validates WASM binary magic, size bounds, and SHA-256 digest before execution.
+
+import nox.crypto
+import nox.fs
+import nox.path
+import nox.strings
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_NOT_FOUND, ERR_PAYLOAD_TOO_LARGE, ERR_PERMISSION_DENIED, VelaError
+from vela.plugin.registry import InstalledPluginRecord, read_installed_plugins
+from vela.plugin.sdk import PLUGIN_EXEC_WASM, PluginAuditReport, VelaPluginSpec, audit_plugin_manifest, parse_plugin_manifest_json
+from vela.security.policy import PolicyEngine
+
+def _has_granted_perm(granted: list[str], target: str) -> bool:
+    i: int = 0
+    while i < len(granted):
+        if granted[i] == target:
+            return True
+        i = i + 1
+    return False
+
+def load_and_authorize_project_plugins(project_dir: str, policy: PolicyEngine, window_id: str, expected_origin: str) -> list[str]:
+    records: list[InstalledPluginRecord] = read_installed_plugins(project_dir)
+    authorized: list[str] = []
+    i: int = 0
+    while i < len(records):
+        rec: InstalledPluginRecord = records[i]
+        i = i + 1
+        if not rec.enabled:
+            continue
+
+        manifest_path: str = nox.path.join(rec.package_path, "plugin.json")
+        if not nox.fs.is_file(manifest_path):
+            raise VelaError(ERR_NOT_FOUND, "installed plugin manifest missing: " + manifest_path)
+
+        spec: VelaPluginSpec = parse_plugin_manifest_json(nox.fs.read_to_string(manifest_path))
+        if spec.plugin_id != rec.plugin_id:
+            raise VelaError(ERR_INVALID_CONFIG, "plugin manifest id mismatch: " + spec.plugin_id)
+
+        rep: PluginAuditReport = audit_plugin_manifest(spec)
+        if not rep.ok:
+            raise VelaError(ERR_PERMISSION_DENIED, "plugin failed audit: " + rep.summary_text())
+
+        pi: int = 0
+        while pi < len(spec.permissions):
+            perm: str = spec.permissions[pi]
+            pi = pi + 1
+            if not _has_granted_perm(rec.granted_permissions, perm):
+                raise VelaError(ERR_PERMISSION_DENIED, "missing granted permission '" + perm + "' for plugin: " + rec.plugin_id)
+
+        ci: int = 0
+        while ci < len(spec.commands):
+            cmd: str = spec.commands[ci]
+            ci = ci + 1
+            policy.add_allow(cmd, window_id, expected_origin)
+
+        authorized.append(rec.plugin_id)
+    return authorized
+
+class WasmPluginBoundary:
+    max_module_bytes: int
+
+    def __init__(self, max_module_bytes: int = 4194304) -> None:
+        if max_module_bytes < 8:
+            raise VelaError(ERR_INVALID_CONFIG, "wasm max_module_bytes must be >= 8")
+        self.max_module_bytes = max_module_bytes
+
+    def verify_wasm_bytes(self, spec: VelaPluginSpec, wasm_bytes: str, expected_sha256: str) -> None:
+        if spec.execution_model != PLUGIN_EXEC_WASM:
+            raise VelaError(ERR_INVALID_CONFIG, "plugin execution_model must be 'wasm': " + spec.execution_model)
+        rep: PluginAuditReport = audit_plugin_manifest(spec)
+        if not rep.ok:
+            raise VelaError(ERR_PERMISSION_DENIED, "wasm plugin failed audit: " + rep.summary_text())
+
+        nbytes: int = nox.strings.byte_len(wasm_bytes)
+        if nbytes < 8:
+            raise VelaError(ERR_INVALID_CONFIG, "wasm binary shorter than 8-byte header")
+        if nbytes > self.max_module_bytes:
+            raise VelaError(ERR_PAYLOAD_TOO_LARGE, "wasm module exceeds boundary limit: " + str(nbytes))
+
+        b0: int = nox.strings.byte_at(wasm_bytes, 0)
+        b1: int = nox.strings.byte_at(wasm_bytes, 1)
+        b2: int = nox.strings.byte_at(wasm_bytes, 2)
+        b3: int = nox.strings.byte_at(wasm_bytes, 3)
+        if b0 != 0 or b1 != 97 or b2 != 115 or b3 != 109:
+            raise VelaError(ERR_INVALID_CONFIG, "invalid WASM binary magic header")
+
+        want: str = nox.strings.lower(nox.strings.trim(expected_sha256))
+        if len(want) != 64:
+            raise VelaError(ERR_INVALID_CONFIG, "expected_sha256 must be 64 hex chars")
+        actual: str = nox.strings.lower(nox.crypto.sha256(wasm_bytes))
+        if not nox.crypto.constant_time_eq(actual, want):
+            raise VelaError(ERR_PERMISSION_DENIED, "wasm module SHA-256 digest mismatch")

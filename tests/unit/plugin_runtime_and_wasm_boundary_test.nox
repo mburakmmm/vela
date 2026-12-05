@@ -1,0 +1,78 @@
+# Unit tests for Faz 2 runtime plugin authorization loader & isolated WASM boundary.
+
+import nox.crypto
+import nox.fs
+import nox.path
+import nox.test
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_PAYLOAD_TOO_LARGE, ERR_PERMISSION_DENIED, VelaError
+from vela.plugin.registry import add_plugin_to_project, set_plugin_enabled
+from vela.plugin.runtime import WasmPluginBoundary, load_and_authorize_project_plugins
+from vela.plugin.sdk import VelaPluginSpec, parse_plugin_manifest_json
+from vela.security.policy import PolicyEngine
+
+tmp_dir: str = "build/test_plugin_runtime_tmp"
+cfg_path: str = nox.path.join(tmp_dir, "vela.plugins.json")
+if nox.fs.is_file(cfg_path):
+    nox.fs.remove_file(cfg_path)
+if nox.fs.is_dir(tmp_dir):
+    nox.fs.remove_dir(tmp_dir)
+
+add_plugin_to_project(tmp_dir, "fs")
+
+# 1. Disabled plugin is skipped; zero IPC commands granted
+pol0: PolicyEngine = PolicyEngine()
+auth0: list[str] = load_and_authorize_project_plugins(tmp_dir, pol0, "main", "vela://app")
+nox.test.assert_true(len(auth0) == 0, "disabled plugin skipped")
+nox.test.assert_true(not pol0.has_capability("fs.read_text", "main", "vela://app"), "no IPC command granted while disabled")
+
+# 2. Enabled plugin without full permissions granted fails fail-closed
+set_plugin_enabled(tmp_dir, "fs", True, ["fs.read"])
+pol1: PolicyEngine = PolicyEngine()
+missing_perm: bool = False
+try:
+    load_and_authorize_project_plugins(tmp_dir, pol1, "main", "vela://app")
+except VelaError as ve1:
+    missing_perm = ve1.code == ERR_PERMISSION_DENIED
+nox.test.assert_true(missing_perm, "missing fs.write permission rejected fail-closed")
+
+# 3. Enabled plugin with exact granted permissions authorizes and grants IPC commands
+set_plugin_enabled(tmp_dir, "fs", True, ["fs.read", "fs.write"])
+pol2: PolicyEngine = PolicyEngine()
+auth2: list[str] = load_and_authorize_project_plugins(tmp_dir, pol2, "main", "vela://app")
+nox.test.assert_true(len(auth2) == 1 and auth2[0] == "fs", "fs plugin authorized")
+nox.test.assert_true(pol2.has_capability("fs.read_text", "main", "vela://app"), "fs.read_text granted")
+nox.test.assert_true(pol2.has_capability("fs.write_text", "main", "vela://app"), "fs.write_text granted")
+nox.test.assert_true(not pol2.has_capability("shell.exec", "main", "vela://app"), "unrelated command still denied")
+
+# 4. Isolated WASM boundary verification
+wasm_spec: VelaPluginSpec = parse_plugin_manifest_json("{\"schema_version\":1,\"plugin_id\":\"iso-mod\",\"version\":\"0.1.0\",\"api_version\":1,\"execution_model\":\"wasm\",\"entry\":\"src/mod.wasm\",\"permissions\":[\"iso-mod.run\"],\"commands\":[\"iso_mod.exec\"],\"platforms\":[\"macos-arm64\"]}")
+boundary: WasmPluginBoundary = WasmPluginBoundary(1024)
+valid_wasm: str = "\u0000asm\u0001\u0000\u0000\u0000"
+good_sha: str = nox.crypto.sha256(valid_wasm)
+boundary.verify_wasm_bytes(wasm_spec, valid_wasm, good_sha)
+
+bad_magic_err: bool = False
+try:
+    boundary.verify_wasm_bytes(wasm_spec, "ELF12345", nox.crypto.sha256("ELF12345"))
+except VelaError as we1:
+    bad_magic_err = we1.code == ERR_INVALID_CONFIG
+nox.test.assert_true(bad_magic_err, "non-WASM header magic rejected")
+
+bad_sha_err: bool = False
+try:
+    boundary.verify_wasm_bytes(wasm_spec, valid_wasm, "0000000000000000000000000000000000000000000000000000000000000000")
+except VelaError as we2:
+    bad_sha_err = we2.code == ERR_PERMISSION_DENIED
+nox.test.assert_true(bad_sha_err, "SHA-256 mismatch rejected")
+
+small_b: WasmPluginBoundary = WasmPluginBoundary(8)
+too_big_err: bool = False
+try:
+    small_b.verify_wasm_bytes(wasm_spec, "\u0000asm\u0001\u0000\u0000\u0000EXTRA", nox.crypto.sha256("\u0000asm\u0001\u0000\u0000\u0000EXTRA"))
+except VelaError as we3:
+    too_big_err = we3.code == ERR_PAYLOAD_TOO_LARGE
+nox.test.assert_true(too_big_err, "oversized WASM binary rejected")
+
+nox.fs.remove_file(cfg_path)
+nox.fs.remove_dir(tmp_dir)
+print("plugin_runtime_and_wasm_boundary_test: PASS")

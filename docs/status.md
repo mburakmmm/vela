@@ -307,3 +307,28 @@ Executed identical-contract release builds (`benchmarks/competitors/`) on `Mac16
   - `noxc check` passed on all modified/created `.nox` modules + `noxc build -o build/vela vela/cli/main.nox`.
   - `noxc test tests/`: **`30 passed, 0 failed (30 total)`** (adds [`tests/unit/faz1_screen_and_webview_policy_test.nox`](../tests/unit/faz1_screen_and_webview_policy_test.nox)).
   - `./build/vela measure-source --json`: `{"prod_nox_loc":6514,"prod_native_loc":2966,"prod_js_loc":209,"prod_total_loc":9689,"prod_nox_pct":"67.23%","all_nox_loc":9649,"all_exec_loc":13056,"all_nox_pct":"73.90%"}`.
+
+
+## Release `v0.11.0` & Faz 2 Package 1 — Official Modular Plugins (`0.12.x`) (2026-12-05)
+
+- **Release `v0.11.0`**:
+  - Bumped `nox.json` & `VELA_CLI_VERSION` to `0.11.0`, updated `CHANGELOG.md`, committed (`ac4a216`), pushed `main` + tag `v0.11.0`, and submitted via `noxc publish mburakmmm/vela --ref v0.11.0 ... --source mixed` (`submitted: vela (id=a0a0afa4-220e-4f52-b1a9-947886451d51) as @mburakmmm — awaiting approval`).
+- **Faz 2 Package 1 — Official Modular Plugin Packages (`packages/vela-plugin-*`)**:
+  - Created [`vela/plugin/registry.nox`](../vela/plugin/registry.nox) (`official_plugin_catalog`, `find_official_plugin`, `add_plugin_to_project`, `remove_plugin_from_project`, `list_project_plugins`) managing `vela.plugins.json` with default-deny defaults (`enabled: false`, `granted_permissions: []`).
+  - Wired `vela plugin list|add|remove` into [`vela/cli/main.nox`](../vela/cli/main.nox).
+  - Created 8 standalone modular plugin packages under `packages/`: `vela-plugin-fs`, `vela-plugin-clipboard`, `vela-plugin-dialog`, `vela-plugin-store`, `vela-plugin-os`, `vela-plugin-http`, `vela-plugin-shell`, `vela-plugin-notification` (`plugin.json`, `nox.json`, `src/plugin.nox`, registered in `.github/workflows/ci.yml`).
+  - Verified: `noxc check` across all 8 plugins + registry + CLI, `./build/vela plugin list`, `./build/vela plugin audit packages/vela-plugin-fs/plugin.json --json` (`{"ok":true,...,"warnings":[],"errors":[]}`), `noxc test tests/` -> **`31 passed, 0 failed (31 total)`** (`official_plugins_test: PASS (8/8 official plugins audited)`), and `./build/vela measure-source --json` (`prod_nox_pct: "68.00%"`, `all_nox_pct: "74.47%"`).
+
+
+## Faz 2 Package 2 — Full 16-Plugin Catalog, Runtime Authorization & WASM Boundary (2026-12-05)
+
+- **16 Official Modular Plugin Packages (`packages/vela-plugin-*`)**:
+  - Expanded catalog to 16 packages by adding `sql`, `websocket`, `shortcut`, `autostart`, `deeplink`, `single-instance`, `log`, and `updater` (each audited with `0` errors and `0` warnings).
+- **Runtime Loader, CLI & Isolated WASM Boundary**:
+  - Created [`vela/plugin/runtime.nox`](../vela/plugin/runtime.nox): `load_and_authorize_project_plugins` (skips disabled plugins, enforces exact `granted_permissions` against `plugin.json`, adds allow grants to `PolicyEngine`) and `WasmPluginBoundary` (verifies `execution_model == "wasm"`, manifest audit, `8..4MiB` size limit, `\x00asm` magic bytes, and constant-time SHA-256).
+  - Extended [`vela/plugin/registry.nox`](../vela/plugin/registry.nox) (`set_plugin_enabled`, `read_installed_plugins`), [`vela/cli/main.nox`](../vela/cli/main.nox) (`vela plugin enable <id> [--grant ...]`, `vela plugin disable <id>`), and `.github/workflows/ci.yml`.
+- **Full Verification & Source Ratio**:
+  - `noxc check` across all 16 plugins, `registry.nox`, `runtime.nox`, `cli/main.nox`, `tests/unit/official_plugins_test.nox`, and `tests/unit/plugin_runtime_and_wasm_boundary_test.nox`, plus `noxc build -o build/vela vela/cli/main.nox`.
+  - `./build/vela plugin list` (16/16 listed cleanly).
+  - `noxc test tests/`: **`32 passed, 0 failed (32 total)`** (`official_plugins_test: PASS (16/16 official plugins audited)` + `plugin_runtime_and_wasm_boundary_test: PASS`).
+  - `./build/vela measure-source --json`: `{"prod_nox_loc":6881,"prod_native_loc":2966,"prod_js_loc":209,"prod_total_loc":10056,"prod_nox_pct":"68.42%","all_nox_loc":10137,"all_exec_loc":13544,"all_nox_pct":"74.84%"}`.

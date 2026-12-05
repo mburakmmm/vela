@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "plugin_id": "store",
+  "version": "0.12.0",
+  "api_version": 1,
+  "execution_model": "in-process",
+  "entry": "src/plugin.nox",
+  "permissions": ["store.read", "store.write"],
+  "commands": ["store.get", "store.set", "store.delete"],
+  "platforms": ["macos-arm64", "windows-x64", "linux-x64"],
+  "description": "Atomic JSON key-value store with schema versioning",
+  "license": "Apache-2.0"
+}

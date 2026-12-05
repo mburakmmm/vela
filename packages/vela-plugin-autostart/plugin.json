@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "plugin_id": "autostart",
+  "version": "0.12.0",
+  "api_version": 1,
+  "execution_model": "in-process",
+  "entry": "src/plugin.nox",
+  "permissions": ["autostart.manage"],
+  "commands": ["autostart.enable", "autostart.disable", "autostart.status"],
+  "platforms": ["macos-arm64", "windows-x64", "linux-x64"],
+  "description": "OS login item autostart manager gated by user consent",
+  "license": "Apache-2.0"
+}

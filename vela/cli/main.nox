@@ -19,6 +19,7 @@ from vela.core.errors import VelaError
 from vela.packager.linux import DEFAULT_LINUX_ICON_PATH, render_deb_control, render_desktop_entry
 from vela.packager.macos import MacOSBundleSpec, package_macos_app
 from vela.packager.windows import DEFAULT_WINDOWS_ICON_PATH, render_nsis_script, render_windows_manifest
+from vela.plugin.registry import OfficialPluginEntry, add_plugin_to_project, list_project_plugins, official_plugin_catalog, remove_plugin_from_project, set_plugin_enabled
 from vela.plugin.sdk import PluginAuditReport, VelaPluginSpec, audit_plugin_manifest, parse_plugin_manifest_json, scaffold_plugin_package
 
 VELA_CLI_VERSION: str = "0.11.0"
@@ -77,6 +78,10 @@ def _print_help() -> None:
     print("  vela dev [--entry <file.nox>] [--watch] [--max-cycles <n>]")
     print("  vela package --format macos-app|windows-nsis|linux-deb --name <name> [--out-dir <dir>] [--bin <path>] [--icon <path>]")
     print("  vela plugin new <plugin_id> [--model in-process|nni|wasm] [--dir <path>]")
+    print("  vela plugin list [--dir <path>] [--json]")
+    print("  vela plugin add|remove <plugin_id> [--dir <path>]")
+    print("  vela plugin enable <plugin_id> [--grant p1,p2] [--dir <path>]")
+    print("  vela plugin disable <plugin_id> [--dir <path>]")
     print("  vela plugin inspect|audit [plugin.json] [--json]")
     print("  vela inspect [binary_path]")
     print("  vela bench [--iterations N] [--json]")
@@ -457,11 +462,108 @@ def _cmd_plugin(argc: int) -> int:
     if argc < 3:
         print("Usage:")
         print("  vela plugin new <plugin_id> [--model in-process|nni|wasm] [--dir <path>]")
+        print("  vela plugin list [--dir <path>] [--json]")
+        print("  vela plugin add <plugin_id> [--dir <path>]")
+        print("  vela plugin remove <plugin_id> [--dir <path>]")
         print("  vela plugin inspect [plugin.json] [--json]")
         print("  vela plugin audit [plugin.json] [--json]")
         return 1
     action: str = nox.os.arg(2)
     try:
+        if action == "list":
+            proj_dir: str = "."
+            as_json_l: bool = False
+            li: int = 3
+            while li < argc:
+                la: str = nox.os.arg(li)
+                if la == "--json":
+                    as_json_l = True
+                    li = li + 1
+                elif la == "--dir" and li + 1 < argc:
+                    proj_dir = nox.os.arg(li + 1)
+                    li = li + 2
+                else:
+                    print("vela plugin list: unknown argument: " + la)
+                    return 1
+            cat: list[OfficialPluginEntry] = official_plugin_catalog()
+            installed: list[str] = list_project_plugins(proj_dir)
+            if as_json_l:
+                cat_parts: list[str] = []
+                ci: int = 0
+                while ci < len(cat):
+                    ce: OfficialPluginEntry = cat[ci]
+                    cat_parts.append("{\"id\":" + nox.json.dump_string(ce.plugin_id) + ",\"category\":" + nox.json.dump_string(ce.category) + ",\"version\":" + nox.json.dump_string(ce.version) + "}")
+                    ci = ci + 1
+                inst_parts: list[str] = []
+                ii: int = 0
+                while ii < len(installed):
+                    inst_parts.append(nox.json.dump_string(installed[ii]))
+                    ii = ii + 1
+                print("{\"official\":[" + nox.strings.join(cat_parts, ",") + "],\"installed\":[" + nox.strings.join(inst_parts, ",") + "]}")
+            else:
+                print("Official Vela Plugins (" + str(len(cat)) + "):")
+                ci2: int = 0
+                while ci2 < len(cat):
+                    ce2: OfficialPluginEntry = cat[ci2]
+                    print("  - " + ce2.plugin_id + " (" + ce2.category + ", v" + ce2.version + "): " + ce2.description)
+                    ci2 = ci2 + 1
+                print("Installed in " + proj_dir + ": " + (nox.strings.join(installed, ", ") if len(installed) > 0 else "none"))
+            return 0
+
+        if action == "add" or action == "remove":
+            if argc < 4:
+                print("vela plugin " + action + ": missing <plugin_id>")
+                return 1
+            pid_ar: str = nox.os.arg(3)
+            proj_ar: str = "."
+            ari: int = 4
+            while ari < argc:
+                aa_r: str = nox.os.arg(ari)
+                if aa_r == "--dir" and ari + 1 < argc:
+                    proj_ar = nox.os.arg(ari + 1)
+                    ari = ari + 2
+                else:
+                    print("vela plugin " + action + ": unknown argument: " + aa_r)
+                    return 1
+            if action == "add":
+                cfg_out: str = add_plugin_to_project(proj_ar, pid_ar)
+                print("vela plugin add: registered '" + pid_ar + "' in " + cfg_out + " (enabled=false, permissions=[])")
+            else:
+                remove_plugin_from_project(proj_ar, pid_ar)
+                print("vela plugin remove: removed '" + pid_ar + "' from " + proj_ar)
+            return 0
+
+        if action == "enable" or action == "disable":
+            if argc < 4:
+                print("vela plugin " + action + ": missing <plugin_id>")
+                return 1
+            pid_ed: str = nox.os.arg(3)
+            proj_ed: str = "."
+            grants_ed: list[str] = []
+            ei_p: int = 4
+            while ei_p < argc:
+                ea_p: str = nox.os.arg(ei_p)
+                if ea_p == "--dir" and ei_p + 1 < argc:
+                    proj_ed = nox.os.arg(ei_p + 1)
+                    ei_p = ei_p + 2
+                elif ea_p == "--grant" and ei_p + 1 < argc:
+                    raw_g: str = nox.os.arg(ei_p + 1)
+                    parts_g: list[str] = nox.strings.split(raw_g, ",")
+                    gi: int = 0
+                    while gi < len(parts_g):
+                        tg: str = nox.strings.trim(parts_g[gi])
+                        if len(tg) > 0:
+                            grants_ed.append(tg)
+                        gi = gi + 1
+                    ei_p = ei_p + 2
+                else:
+                    print("vela plugin " + action + ": unknown argument: " + ea_p)
+                    return 1
+            en_flag: bool = action == "enable"
+            set_plugin_enabled(proj_ed, pid_ed, en_flag, grants_ed)
+            print("vela plugin " + action + ": updated '" + pid_ed + "' in " + proj_ed)
+            return 0
+
         if action == "new":
             if argc < 4:
                 print("vela plugin new: missing <plugin_id>")

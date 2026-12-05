@@ -97,8 +97,26 @@ jobs:
             vela/updater/verifier.nox \
             vela/plugin/manager.nox \
             vela/plugin/sdk.nox \
+            vela/plugin/registry.nox \
+            vela/plugin/runtime.nox \
             vela/services/screen.nox \
             vela/webview/policy.nox \
+            packages/vela-plugin-fs/src/plugin.nox \
+            packages/vela-plugin-clipboard/src/plugin.nox \
+            packages/vela-plugin-dialog/src/plugin.nox \
+            packages/vela-plugin-store/src/plugin.nox \
+            packages/vela-plugin-os/src/plugin.nox \
+            packages/vela-plugin-http/src/plugin.nox \
+            packages/vela-plugin-shell/src/plugin.nox \
+            packages/vela-plugin-notification/src/plugin.nox \
+            packages/vela-plugin-sql/src/plugin.nox \
+            packages/vela-plugin-websocket/src/plugin.nox \
+            packages/vela-plugin-shortcut/src/plugin.nox \
+            packages/vela-plugin-autostart/src/plugin.nox \
+            packages/vela-plugin-deeplink/src/plugin.nox \
+            packages/vela-plugin-single-instance/src/plugin.nox \
+            packages/vela-plugin-log/src/plugin.nox \
+            packages/vela-plugin-updater/src/plugin.nox \
             vela/bench/runner.nox \
             vela/ui/tokens.nox \
             vela/ui/components.nox \

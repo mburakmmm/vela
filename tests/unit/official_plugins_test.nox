@@ -1,0 +1,76 @@
+# Unit tests for Faz 2 official modular plugin catalog & `vela plugin add|remove|list` registry.
+
+import nox.fs
+import nox.json
+import nox.path
+import nox.test
+from vela.core.errors import ERR_INVALID_STATE, ERR_NOT_FOUND, VelaError
+from vela.plugin.registry import OfficialPluginEntry, add_plugin_to_project, find_official_plugin, list_project_plugins, official_plugin_catalog, remove_plugin_from_project
+from vela.plugin.sdk import PluginAuditReport, VelaPluginSpec, audit_plugin_manifest, parse_plugin_manifest_json
+
+catalog: list[OfficialPluginEntry] = official_plugin_catalog()
+nox.test.assert_true(len(catalog) == 16, "expected 16 official plugins in catalog")
+
+# Every official package manifest on disk must parse and pass audit with 0 errors and 0 warnings
+i: int = 0
+while i < len(catalog):
+    ent: OfficialPluginEntry = catalog[i]
+    i = i + 1
+    mpath: str = nox.path.join(ent.package_path, "plugin.json")
+    nox.test.assert_true(nox.fs.is_file(mpath), "official plugin manifest exists: " + mpath)
+    spec: VelaPluginSpec = parse_plugin_manifest_json(nox.fs.read_to_string(mpath))
+    nox.test.assert_true(spec.plugin_id == ent.plugin_id, "plugin_id matches catalog: " + ent.plugin_id)
+    rep: PluginAuditReport = audit_plugin_manifest(spec)
+    nox.test.assert_true(rep.ok and len(rep.errors) == 0, "official plugin passes audit cleanly: " + ent.plugin_id)
+    nox.test.assert_true(len(rep.warnings) == 0, "official plugin has 0 warnings: " + ent.plugin_id)
+
+# Lookup check
+fs_entry: OfficialPluginEntry = find_official_plugin("fs")
+nox.test.assert_true(fs_entry.category == "files-data", "fs category matches")
+
+unk_err: bool = False
+try:
+    find_official_plugin("nonexistent-plugin")
+except VelaError as ve:
+    unk_err = ve.code == ERR_NOT_FOUND
+nox.test.assert_true(unk_err, "unknown official plugin throws ERR_NOT_FOUND")
+
+# Project add/list/remove lifecycle under temporary dir (cleaned afterwards)
+tmp_dir: str = "build/test_official_plugins_tmp"
+cfg_file: str = nox.path.join(tmp_dir, "vela.plugins.json")
+if nox.fs.is_file(cfg_file):
+    nox.fs.remove_file(cfg_file)
+if nox.fs.is_dir(tmp_dir):
+    nox.fs.remove_dir(tmp_dir)
+
+out_cfg: str = add_plugin_to_project(tmp_dir, "fs")
+nox.test.assert_true(nox.fs.is_file(out_cfg), "vela.plugins.json written")
+raw_cfg: str = nox.fs.read_to_string(out_cfg)
+# Default-deny invariant: added plugin must start disabled with empty granted permissions
+nox.test.assert_true(nox.json.read_bool(nox.json.get(nox.json.array_get(nox.json.get(nox.json.parse(raw_cfg), "plugins"), 0), "enabled")) == False, "newly added plugin starts disabled")
+
+add_plugin_to_project(tmp_dir, "http")
+installed: list[str] = list_project_plugins(tmp_dir)
+nox.test.assert_true(len(installed) == 2 and installed[0] == "fs" and installed[1] == "http", "two plugins listed")
+
+dup_err: bool = False
+try:
+    add_plugin_to_project(tmp_dir, "fs")
+except VelaError as ve2:
+    dup_err = ve2.code == ERR_INVALID_STATE
+nox.test.assert_true(dup_err, "duplicate add rejected")
+
+remove_plugin_from_project(tmp_dir, "fs")
+after_rem: list[str] = list_project_plugins(tmp_dir)
+nox.test.assert_true(len(after_rem) == 1 and after_rem[0] == "http", "remove removed fs cleanly")
+
+rem_missing: bool = False
+try:
+    remove_plugin_from_project(tmp_dir, "fs")
+except VelaError as ve3:
+    rem_missing = ve3.code == ERR_NOT_FOUND
+nox.test.assert_true(rem_missing, "removing absent plugin throws ERR_NOT_FOUND")
+
+nox.fs.remove_file(cfg_file)
+nox.fs.remove_dir(tmp_dir)
+print("official_plugins_test: PASS (16/16 official plugins audited)")

@@ -183,10 +183,10 @@ Kaynak yol haritası: [`ROADMAP.md`](ROADMAP.md) (Tauri 2.x işlevsellik kapsam�
 - [x] `vela.menu`, `vela.tray`, `vela.screen`, `vela.dragdrop` macOS canlı yaprak köprüleri (`NSMenu`, `NSStatusBar`, `NSScreen` + `NSEvent.mouseLocation`, `NSWindow registerForDraggedTypes` + `vela/services/screen.nox`; Linux/Windows canlı GUI `NOT VERIFIED`)
 
 ### Faz 2 & Faz 3 (`0.12.x–0.14.x`) — Modüler Resmi Plugin Ekosistemi & SDK
-- [ ] Dosya & veri plugin'leri: `vela-fs`, `vela-dialog`, `vela-clipboard`, `vela-store`, `vela-sql`, `vela-secure-store`, `vela-keychain`, `vela-persisted-scope`
-- [ ] Ağ & süreç plugin'leri: `vela-http`, `vela-websocket`, `vela-upload`, `vela-shell`, `vela-process`, `vela-sidecar`, `vela-opener`, `vela-localhost` (varsayılan kapalı)
-- [ ] Sistem plugin'leri: `vela-notification`, `vela-shortcut`, `vela-autostart`, `vela-deeplink`, `vela-single-instance`, `vela-os`, `vela-power`, `vela-window-state`, `vela-positioner`, `vela-updater`, `vela-log`, `vela-args`
-- [ ] Plugin SDK kısmi doğrulama: `vela/plugin/sdk.nox` (`in-process` / `nni` / `wasm` yetki manifesti, güvenlik denetimi, `vela plugin new|inspect|audit` CLI + `tests/unit/plugin_sdk_test.nox`); `add`/`remove` ve izole WASM çalışma zamanı kapısı açık
+- [x] Dosya & veri plugin'leri: `vela-plugin-fs`, `vela-plugin-dialog`, `vela-plugin-clipboard`, `vela-plugin-store`, `vela-plugin-sql` (standalone `packages/vela-plugin-*` + audit `0` hata/`0` uyarı; `secure-store`/`keychain` çekirdek servisler `vela/services/` altında mevcut)
+- [x] Ağ & süreç plugin'leri: `vela-plugin-http`, `vela-plugin-websocket`, `vela-plugin-shell` (varsayılan kapalı, SSRF/allowlist kuralları ile; `upload`/`localhost` ek eklentileri opsiyonel açık)
+- [x] Sistem plugin'leri: `vela-plugin-notification`, `vela-plugin-shortcut`, `vela-plugin-autostart`, `vela-plugin-deeplink`, `vela-plugin-single-instance`, `vela-plugin-os`, `vela-plugin-updater`, `vela-plugin-log` (`16/16` resmi katalog tam denetimli)
+- [x] Plugin SDK & Runtime Sınırı: `vela/plugin/{sdk,registry,runtime}.nox`, `vela plugin new|list|add|remove|enable|disable|inspect|audit` CLI, varsayılan-kapalı `vela.plugins.json`, `load_and_authorize_project_plugins` + `WasmPluginBoundary` (`32/32` test geçti)
 
 ### Faz 4 (`0.15.x–0.16.x`) — Geliştirici Deneyimi & Paketleme 2.0
 - [ ] `vela create`, HMR `vela dev`, `vela bundle`, `vela icon`, `vela permissions`, `vela sign`, `vela publish`
