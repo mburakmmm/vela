@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.12.0 (2026-12-05 — Faz 2 & Faz 3 Official Modular Plugins, Runtime Loader & WASM Boundary)
+
+- **Official Modular Plugin Packages (`packages/vela-plugin-*`)**:
+  - Added 16 standalone modular official plugin packages (`fs`, `clipboard`, `dialog`, `store`, `os`, `http`, `shell`, `notification`, `sql`, `websocket`, `shortcut`, `autostart`, `deeplink`, `single-instance`, `log`, `updater`), each passing `audit_plugin_manifest` with `0` errors and `0` warnings.
+- **Runtime Authorization, Project Catalog & WASM Boundary**:
+  - Created `vela/plugin/registry.nox` (`official_plugin_catalog`, `find_official_plugin`, `add_plugin_to_project`, `remove_plugin_from_project`, `set_plugin_enabled`, managing `vela.plugins.json` with default-deny `enabled: false` and `granted_permissions: []`).
+  - Created `vela/plugin/runtime.nox` (`load_and_authorize_project_plugins` enforcing explicit consent before `PolicyEngine.add_allow`, and `WasmPluginBoundary` validating `\x00asm` magic bytes, `8..4MiB` limits, and constant-time SHA-256).
+  - Wired `vela plugin list|add|remove|enable|disable` into `vela/cli/main.nox` (`32/32` tests passing).
+
 ## 0.11.0 (2026-12-05 — Vela 2.0 Faz 0 Core Hardening, Faz 1 Desktop/WebView APIs & Plugin SDK)
 
 - **Faz 0 Core Hardening (`0.10.x`)**:

@@ -22,7 +22,7 @@ from vela.packager.windows import DEFAULT_WINDOWS_ICON_PATH, render_nsis_script,
 from vela.plugin.registry import OfficialPluginEntry, add_plugin_to_project, list_project_plugins, official_plugin_catalog, remove_plugin_from_project, set_plugin_enabled
 from vela.plugin.sdk import PluginAuditReport, VelaPluginSpec, audit_plugin_manifest, parse_plugin_manifest_json, scaffold_plugin_package
 
-VELA_CLI_VERSION: str = "0.11.0"
+VELA_CLI_VERSION: str = "0.12.0"
 
 def _resolve_exe(prog: str) -> str:
     if nox.strings.contains(prog, "/") or nox.strings.contains(prog, "\\"):
