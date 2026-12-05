@@ -21,7 +21,7 @@ from vela.packager.macos import MacOSBundleSpec, package_macos_app
 from vela.packager.windows import DEFAULT_WINDOWS_ICON_PATH, render_nsis_script, render_windows_manifest
 from vela.plugin.sdk import PluginAuditReport, VelaPluginSpec, audit_plugin_manifest, parse_plugin_manifest_json, scaffold_plugin_package
 
-VELA_CLI_VERSION: str = "0.9.2"
+VELA_CLI_VERSION: str = "0.11.0"
 
 def _resolve_exe(prog: str) -> str:
     if nox.strings.contains(prog, "/") or nox.strings.contains(prog, "\\"):

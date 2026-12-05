@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.11.0 (2026-12-05 — Vela 2.0 Faz 0 Core Hardening, Faz 1 Desktop/WebView APIs & Plugin SDK)
+
+- **Faz 0 Core Hardening (`0.10.x`)**:
+  - Added completion-driven main-thread event loop wakeup (`vela_platform_wake` across macOS, Linux, Windows + `App._await_and_wake`), binary-safe `vela embed` / `AssetProvider.register_base64`, 64-task concurrent async IPC stress & navigation cancellation storm verification (`tests/contract/async_ipc_stress_test.nox`), atomic binary updater swap with auto-rollback (`verify_post_update_or_rollback`), active-window `WKWebView` XPC helper RSS measurement (`71.5 MiB` median XPC RSS / `141.0 MiB` combined vs Electron `341.8 MiB`), and headless Xvfb WebKitGTK CI probe (`tests/linux/xvfb_webview_probe.nox`).
+- **Faz 1 Desktop & WebView APIs (`0.11.x`)**:
+  - Implemented `vela_window_set_state` (minimize/maximize/restore/fullscreen/focus/always-on-top), `vela_window_set_effect` (macOS `NSVisualEffectView` sidebar/HUD/none + explicit `ERR_UNSUPPORTED` on Mica/Acrylic), `vela_platform_system_theme`, `vela_webview_set_zoom` (`25..500%`), `vela_webview_nav_action` (reload/back/forward/stop), `vela_webview_clear_data`, `vela_webview_print_pdf`, `vela_window_set_drag_drop`, `vela_screen_get_monitors_json`, `vela_screen_cursor_pos_json`, `vela_menu_set_app_menu`, and `vela_tray_set`.
+  - Added pure-Nox `vela/services/screen.nox`, `vela/services/menu_tray.nox` (`serialize_menu_spec`), `vela/webview/policy.nox` (`CookiePolicy`, default-deny `DownloadPolicy`), and verified live macOS AppKit/`WKWebView` + `%PDF-` print behavior (`tests/contract/macos_window_effects_test.nox`, `30/30` tests passing).
+- **Faz 2/3 Plugin SDK CLI Foundation**:
+  - Added `vela/plugin/sdk.nox` (`in-process`, `nni`, `wasm`) and `vela plugin new|inspect|audit` CLI commands (`tests/unit/plugin_sdk_test.nox`).
+
 ## 0.9.2 (2026-12-05 — Cross-OS Release Gate Fix & Bridge Cleanup)
 
 - Fixed hardcoded `/tmp/` temporary paths in `tests/unit/plugin_manager_test.nox`, `tests/unit/updater_ed25519_test.nox`, and `tests/unit/services_fs_and_storage_test.nox` (gating `/bin/ln -s` cleanly on Unix) so the full unit suite runs portably across Windows, Linux, and macOS Release Gate CI.
