@@ -126,9 +126,20 @@ typedef struct VelaHostState {
     int32_t menu_item_count;
     int32_t tray_active;
     HWND tray_hwnd;
+    PVOID dbg_veh;
 } VelaHostState;
 
 static VelaHostState *g_host = NULL;
+
+static LONG CALLBACK vela_win_dbg_print_veh(EXCEPTION_POINTERS *ep) {
+    if (ep && ep->ExceptionRecord) {
+        DWORD code = ep->ExceptionRecord->ExceptionCode;
+        if (code == 0x40010006u || code == 0x4001000Au) {
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
 
 static VelaHostState *lookup_host(uint64_t h) {
     if (!h) return NULL;
@@ -594,6 +605,7 @@ VELA_API uint64_t vela_platform_create(uint32_t expected_abi) {
     g_host->next_window_id = 1;
     g_host->next_request_id = 1;
     g_host->main_thread_id = GetCurrentThreadId();
+    g_host->dbg_veh = AddVectoredExceptionHandler(1, vela_win_dbg_print_veh);
     InitializeCriticalSection(&g_host->lock);
     uint64_t id = g_host->handle_id;
     LeaveCriticalSection(&g_host_lock);
@@ -643,6 +655,7 @@ VELA_API int32_t vela_platform_destroy(uint64_t h) {
         host->app_menu = NULL;
     }
     if (host->wv2_loader) { FreeLibrary(host->wv2_loader); host->wv2_loader = NULL; }
+    if (host->dbg_veh) { RemoveVectoredExceptionHandler(host->dbg_veh); host->dbg_veh = NULL; }
     LeaveCriticalSection(&host->lock);
     if (host->com_inited) { CoUninitialize(); host->com_inited = 0; }
     return fail_err(VELA_OK, "");
