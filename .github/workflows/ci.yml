@@ -94,6 +94,7 @@ jobs:
             vela/packager/macos.nox \
             vela/packager/windows.nox \
             vela/packager/linux.nox \
+            vela/packager/sbom.nox \
             vela/updater/verifier.nox \
             vela/plugin/manager.nox \
             vela/plugin/sdk.nox \

@@ -98,10 +98,13 @@ clang -Wall -Wextra -Werror -fsanitize=address,undefined \
 # 3. Run all Nox unit, contract, and live WKWebView tests
 noxc test tests/
 
-# 4. Build the Vela CLI and inspect environment & source ratio
+# 4. Build the Vela CLI and inspect environment, permissions, SBOM & source ratio
 noxc build -o build/vela vela/cli/main.nox
 ./build/vela doctor
 ./build/vela check examples/hello/vela.json
+./build/vela plugin list
+./build/vela permissions
+./build/vela sbom --out build/vela.cdx.json
 ./build/vela measure-source
 ```
 
@@ -109,7 +112,7 @@ noxc build -o build/vela vela/cli/main.nox
 
 | Target | WebView Backend | Build / ABI | Tests & Evidence | Status |
 |---|---|---|---|---|
-| `macos-arm64` | `WKWebView` / `AppKit` | `libvela_macos.dylib` (`93K`) | ASan/UBSan C ABI + `23/23` Nox tests + Release Gate + 6-stack live GUI | **Verified (P0–P5)** |
+| `macos-arm64` | `WKWebView` / `AppKit` | `libvela_macos.dylib` | ASan/UBSan C ABI + `36/36` Nox tests + live `WKWebView`/`.dmg`/`codesign` + 6-stack Release Gate | **Verified (P0–P6 macOS, Faz 0–4)** |
 | `macos-x64` | `WKWebView` / `AppKit` | CI `macos-latest` | Core Nox unit tests | Candidate (`NOT VERIFIED` full GUI) |
 | `windows-x64` | `WebView2` / `Win32` | `vela_windows.dll` (MSVC CI) | C ABI test + Core Nox CI passed | ABI CI PASS (live GUI `NOT VERIFIED`) |
 | `linux-x64` | `WebKitGTK 4.1` / `GTK3` | `libvela_linux.so` (GCC CI) | ASan/UBSan (`xvfb-run`) + Core Nox CI passed | ABI CI PASS (live GUI `NOT VERIFIED`) |
@@ -119,10 +122,10 @@ noxc build -o build/vela vela/cli/main.nox
 
 | Phase | Scope | Status |
 |---|---|---|
-| **P0–P1** | Feasibility, C ABI v1, `App`, policy, CSP, Wire 1, vanilla examples | Done on `macos-arm64` ([`docs/status.md`](docs/status.md)) |
-| **P2** | Streaming IPC, typed codegen (`vela bindings`), non-blocking async tasks, multi-window/profiles, `vela new/dev/build` | Core + macOS done ([`todo.md`](todo.md)) |
-| **P3–P4** | Capability services, `vela/ui/`, Nyx RPC + `wasm32`, macOS/Windows/Linux packagers, Linux & Windows leaf shims | Implemented; macOS live + Linux/Windows ABI CI pass |
-| **P5** | Ed25519 updater (atomic swap/rollback), NNI v1 plugin hash verifier, release gate, competitor benchmarks (`Tauri`/`Wails`/`Electron`) | **Published `v0.9.0`**; P0 security/async hardening active |
-| **P6** | Freeze public API/ABI, full 3-OS live GUI/installer verification, CycloneDX SBOM, `1.0.0` certification | Next |
+| **P0–P5** | C ABI v1, `App`, Wire 1 IPC, streaming, codegen, 3-OS shims, release gate, competitor benchmarks | **Done on `macos-arm64`** ([`docs/status.md`](docs/status.md)) |
+| **Faz 0–1 (`0.10–0.11`)** | Wakeup on completion, binary embed, 64-task stress, window state/vibrancy/theme, WebView zoom/nav/PDF/policies, macOS menu/tray/screen/drag-drop | **Verified on `macos-arm64`** (`v0.11.0`) |
+| **Faz 2–3 (`0.12–0.14`)** | 16 standalone modular plugins (`packages/vela-plugin-*`), `vela plugin new\|list\|add\|remove\|enable\|disable\|audit`, `WasmPluginBoundary` | **Verified** (`v0.12.0`) |
+| **Faz 4 & P6 (`0.15+`)** | `vela create\|bundle\|icon\|permissions\|sign\|verify\|sbom`, macOS `codesign`/`.dmg`, `NOTICE`, CycloneDX 1.5 SBOM, 1000-cycle lifecycle test, API/migration docs | **Verified on `macos-arm64`** (Linux/Windows live GUI & external audit `NOT VERIFIED`) |
+| **Faz 5–6 (`BLOCKED`)** | FFI 2.0 shim removal (`>=95%` Nox) & iOS/Android mobile targets | **Deferred / `BLOCKED`** on upstream Nox targets |
 
-Key references: [`AGENTS.md`](AGENTS.md) · [`todo.md`](todo.md) · [`docs/status.md`](docs/status.md) · [`docs/compatibility.md`](docs/compatibility.md) · [`docs/security/threat-model.md`](docs/security/threat-model.md) · [`CONTRIBUTING.md`](CONTRIBUTING.md)
+Key references: [`AGENTS.md`](AGENTS.md) · [`todo.md`](todo.md) · [`docs/status.md`](docs/status.md) · [`docs/api-stability.md`](docs/api-stability.md) · [`docs/migration.md`](docs/migration.md) · [`docs/compatibility.md`](docs/compatibility.md) · [`docs/security/threat-model.md`](docs/security/threat-model.md) · [`NOTICE`](NOTICE) · [`CONTRIBUTING.md`](CONTRIBUTING.md)

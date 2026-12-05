@@ -1,0 +1,81 @@
+# Vela CycloneDX 1.5 SBOM & SHA-256 Checksum Manifest Generator (pure Nox).
+
+import nox.crypto
+import nox.fs
+import nox.json
+import nox.path
+import nox.strings
+from vela.core.errors import ERR_INVALID_CONFIG, VelaError
+from vela.plugin.registry import OfficialPluginEntry, official_plugin_catalog
+
+def _validate_artifact_path(p: str) -> str:
+    t: str = nox.strings.trim(p)
+    if len(t) == 0 or nox.strings.contains(t, ".."):
+        raise VelaError(ERR_INVALID_CONFIG, "unsafe SBOM artifact path rejected: " + p)
+    return t
+
+def _ensure_parent_dir(file_path: str) -> None:
+    d: str = nox.path.dirname(file_path)
+    if len(d) == 0 or d == "." or nox.fs.is_dir(d):
+        return
+    parts: list[str] = nox.strings.split(d, "/")
+    cur: str = ""
+    i: int = 0
+    while i < len(parts):
+        seg: str = parts[i]
+        i = i + 1
+        if len(seg) == 0:
+            if len(cur) == 0:
+                cur = "/"
+            continue
+        cur = seg if len(cur) == 0 else (("/" + seg) if cur == "/" else (cur + "/" + seg))
+        if cur != "." and not nox.fs.is_dir(cur):
+            nox.fs.create_dir(cur)
+
+def generate_sha256_manifest(artifact_paths: list[str]) -> str:
+    lines: list[str] = []
+    i: int = 0
+    while i < len(artifact_paths):
+        p: str = _validate_artifact_path(artifact_paths[i])
+        i = i + 1
+        if nox.fs.is_file(p):
+            digest: str = nox.strings.lower(nox.crypto.sha256(nox.fs.read_to_string(p)))
+            lines.append(digest + "  " + p)
+    return nox.strings.join(lines, "\n") + ("\n" if len(lines) > 0 else "")
+
+def generate_cyclonedx_sbom_json(project_name: str, version: str, nox_version: str, artifact_paths: list[str]) -> str:
+    if len(nox.strings.trim(project_name)) == 0 or len(nox.strings.trim(version)) == 0:
+        raise VelaError(ERR_INVALID_CONFIG, "project_name and version required for SBOM")
+
+    components: list[str] = []
+    i: int = 0
+    while i < len(artifact_paths):
+        p: str = _validate_artifact_path(artifact_paths[i])
+        i = i + 1
+        if nox.fs.is_file(p):
+            digest: str = nox.strings.lower(nox.crypto.sha256(nox.fs.read_to_string(p)))
+            comp: str = "    {\"type\":\"file\",\"name\":" + nox.json.dump_string(p) + ",\"version\":" + nox.json.dump_string(version) + ",\"hashes\":[{\"alg\":\"SHA-256\",\"content\":" + nox.json.dump_string(digest) + "}]}"
+            components.append(comp)
+
+    cat: list[OfficialPluginEntry] = official_plugin_catalog()
+    pi: int = 0
+    while pi < len(cat):
+        ent: OfficialPluginEntry = cat[pi]
+        pi = pi + 1
+        mpath: str = nox.path.join(ent.package_path, "plugin.json")
+        hash_json: str = "[]"
+        if nox.fs.is_file(mpath):
+            mdigest: str = nox.strings.lower(nox.crypto.sha256(nox.fs.read_to_string(mpath)))
+            hash_json = "[{\"alg\":\"SHA-256\",\"content\":" + nox.json.dump_string(mdigest) + "}]"
+        pcomp: str = "    {\"type\":\"library\",\"name\":" + nox.json.dump_string("vela-plugin-" + ent.plugin_id) + ",\"version\":" + nox.json.dump_string(ent.version) + ",\"hashes\":" + hash_json + "}"
+        components.append(pcomp)
+
+    meta: str = "\"metadata\":{\"tools\":[{\"vendor\":\"Nox\",\"name\":\"noxc\",\"version\":" + nox.json.dump_string(nox_version) + "}],\"component\":{\"type\":\"framework\",\"name\":" + nox.json.dump_string(project_name) + ",\"version\":" + nox.json.dump_string(version) + ",\"licenses\":[{\"license\":{\"id\":\"Apache-2.0\"}}]}}"
+    return "{\n  \"bomFormat\": \"CycloneDX\",\n  \"specVersion\": \"1.5\",\n  \"version\": 1,\n  " + meta + ",\n  \"components\": [\n" + nox.strings.join(components, ",\n") + "\n  ]\n}\n"
+
+def write_sbom_bundle(out_json_path: str, project_name: str, version: str, nox_version: str, artifact_paths: list[str]) -> str:
+    target: str = _validate_artifact_path(out_json_path)
+    _ensure_parent_dir(target)
+    sbom: str = generate_cyclonedx_sbom_json(project_name, version, nox_version, artifact_paths)
+    nox.fs.write_string_atomic(target, sbom)
+    return target

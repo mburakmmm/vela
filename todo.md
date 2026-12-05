@@ -155,10 +155,10 @@ Hedef: Platformdan bağımsız çekirdeği %100 `.nox` olarak kurmak, origin/fra
 
 ## P6 — 1.0 Kararlı Sürüm Sertifikasyonu
 
-- [ ] Desteklenen Nox sürüm aralığı, public API, Wire 1, ABI v1, manifest şemaları ve Tier 1 OS matrisinin dondurulması.
-- [ ] İki dilli (EN/TR) hızlı başlangıç, kılavuzlar, API referansı, migration notları, SemVer/deprecation politikası.
-- [ ] `LICENSE`, `NOTICE`, CycloneDX SBOM, SHA256 doğrulama toplamları ve build provenance.
-- [ ] Tüm Tier 1 platformlarda tam sertifikasyon: gerçek GUI, kurulu uygulama, negatif güvenlik matrisi, fuzz, 30dk kesintisiz yük, 1000 yaşam döngüsü, erişilebilirlik ve benchmark kapıları.
+- [x] Desteklenen Nox sürüm aralığı, public API, Wire 1, ABI v1, manifest şemaları ve SemVer/deprecation politikası (`docs/api-stability.md`, `docs/compatibility.md`)
+- [x] İki dilli (EN/TR) hızlı başlangıç, kılavuzlar ve migration notları (`README.md`, `README.tr.md`, `docs/migration.md`, `docs/api-stability.md`)
+- [x] `LICENSE`, `NOTICE`, CycloneDX 1.5 SBOM ve SHA-256 doğrulama üreticisi (`NOTICE`, `vela/packager/sbom.nox`, `vela sbom`, `tests/unit/sbom_and_checksum_test.nox`)
+- [ ] `NOT VERIFIED` Kısmi sertifikasyon (`36/36` test + `tests/contract/lifecycle_1000_cycles_test.nox` 1000 yaşam döngüsü geçti; 30dk kesintisiz yük, Windows/Linux canlı GUI + kurulum ve bağımsız güvenlik denetimi açık)
 - [ ] Proje sahibinin açık onayı sonrasında yetkili CI release iş akışı ile yayın.
 
 ---

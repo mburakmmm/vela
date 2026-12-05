@@ -346,3 +346,18 @@ Executed identical-contract release builds (`benchmarks/competitors/`) on `Mac16
   - CLI smoke tests (`./build/vela permissions --json`, `./build/vela icon`), `noxc check` across all Faz 4 files, and `noxc build -o build/vela vela/cli/main.nox` passed.
   - `noxc test tests/`: **`34 passed, 0 failed (34 total)`** (adds `faz4_packaging_and_dx_test` & `macos_dmg_and_sign_test`).
   - `./build/vela measure-source --json`: `{"prod_nox_loc":7141,"prod_native_loc":2966,"prod_js_loc":209,"prod_total_loc":10316,"prod_nox_pct":"69.22%","all_nox_loc":10462,"all_exec_loc":13869,"all_nox_pct":"75.43%"}`.
+
+
+## P6 Desktop Certification & Supply-Chain Readiness (`NOTICE`, CycloneDX SBOM, 1000-Cycle Endurance) (2026-12-05)
+
+- **Supply-Chain & Legal Artifacts**:
+  - Created root [`NOTICE`](../NOTICE), [`vela/packager/sbom.nox`](../vela/packager/sbom.nox) (`generate_cyclonedx_sbom_json`, `generate_sha256_manifest`), and CLI `vela sbom [--out ...] [--artifacts ...]` (wired into [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)).
+  - Verified `./build/vela sbom --out build/vela.cdx.json`: `vela sbom: wrote CycloneDX 1.5 SBOM to build/vela.cdx.json`.
+- **Frozen Stability & Migration Docs**:
+  - Added [`docs/api-stability.md`](api-stability.md) (frozen `noxc 2.2.183+`, `ABI v1`, `Wire 1`, manifest `schema_version = 1`, SemVer/deprecation policy), [`docs/migration.md`](migration.md), and updated [`README.md`](../README.md) / [`README.tr.md`](../README.tr.md).
+- **Certification Endurance & Full Suite Verification**:
+  - `tests/contract/lifecycle_1000_cycles_test.nox`: `lifecycle_1000_cycles_test: PASS (1000/1000 cycles, 0 leaks)`.
+  - `tests/unit/sbom_and_checksum_test.nox`: `sbom_and_checksum_test: PASS (components=19)`.
+  - `noxc test tests/`: **`36 passed, 0 failed (36 total)`**.
+  - `./build/vela measure-source --json`: `{"prod_nox_loc":7249,"prod_native_loc":2966,"prod_js_loc":209,"prod_total_loc":10424,"prod_nox_pct":"69.54%","all_nox_loc":10687,"all_exec_loc":14094,"all_nox_pct":"75.82%"}`.
+  - Remaining `NOT VERIFIED` / deferred items: 30-minute continuous soak, interactive live GUI & installer runs on `windows-x64` / `linux-x64`, Apple notarization, external security audit, and `BLOCKED` Faz 5–6 (`FFI 2.0` + Mobile).

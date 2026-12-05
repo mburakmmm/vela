@@ -1,0 +1,16 @@
+Vela — Native power. Web freedom. Built with Nox.
+Copyright 2026 Vela Contributors.
+
+This product includes software developed by the Vela project under the
+Apache License, Version 2.0 (see LICENSE).
+
+Runtime & Platform Engine Notice:
+- Vela does NOT bundle Chromium, CEF, Electron, Node.js, Python, Go, Rust,
+  JVM, .NET, or Skia inside end-user desktop applications.
+- End-user executables link dynamically against the host operating system's
+  maintained system WebView and platform libraries:
+  * macOS: Apple AppKit + WebKit (`WKWebView`)
+  * Windows: Win32 + COM + Microsoft Edge WebView2 Evergreen Runtime
+  * Linux: GTK 3 + GLib + WebKitGTK 4.1 (`libsoup3`)
+- Build-time compiler and standard runtime are pinned to upstream Nox (`noxc`).
+  See `docs/compatibility.md` and `docs/api-stability.md` for exact contract floors.

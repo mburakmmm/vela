@@ -1,0 +1,32 @@
+# Unit tests for P6 CycloneDX 1.5 SBOM & SHA-256 checksum manifest generation.
+
+import nox.crypto
+import nox.fs
+import nox.json
+import nox.strings
+import nox.test
+from nox.json import JsonValue
+from vela.core.errors import ERR_INVALID_CONFIG, VelaError
+from vela.packager.sbom import generate_cyclonedx_sbom_json, generate_sha256_manifest
+
+sbom_raw: str = generate_cyclonedx_sbom_json("vela", "0.15.0", "2.2.183", ["nox.json", "LICENSE", "NOTICE"])
+doc: JsonValue = nox.json.parse(sbom_raw)
+nox.test.assert_true(nox.json.read_str(nox.json.get(doc, "bomFormat")) == "CycloneDX", "bomFormat is CycloneDX")
+nox.test.assert_true(nox.json.read_str(nox.json.get(doc, "specVersion")) == "1.5", "specVersion is 1.5")
+
+comps: JsonValue = nox.json.get(doc, "components")
+nox.test.assert_true(nox.json.is_array(comps), "components is array")
+nox.test.assert_true(nox.json.array_len(comps) >= 19, "3 artifacts + 16 official plugins included")
+
+sha_manifest: str = generate_sha256_manifest(["nox.json"])
+expected_sha: str = nox.strings.lower(nox.crypto.sha256(nox.fs.read_to_string("nox.json")))
+nox.test.assert_true(nox.strings.starts_with(sha_manifest, expected_sha + "  nox.json"), "SHA-256 manifest matches nox.json")
+
+bad_err: bool = False
+try:
+    generate_cyclonedx_sbom_json("vela", "0.15.0", "2.2.183", ["../escape"])
+except VelaError as ve:
+    bad_err = ve.code == ERR_INVALID_CONFIG
+nox.test.assert_true(bad_err, "path traversal rejected in SBOM generator")
+
+print("sbom_and_checksum_test: PASS (components=" + str(nox.json.array_len(comps)) + ")")

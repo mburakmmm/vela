@@ -1,0 +1,119 @@
+# P6 Certification Endurance Test:
+# Runs 1,000 deterministic create_window -> Wire 1 IPC roundtrip -> close_window cycles
+# verifying zero leaked windows, native handles, event subscriptions, or in-flight tasks.
+
+import nox.strings
+import nox.test
+from vela.core.app import App
+from vela.core.config import AppConfig, WindowSpec
+from vela.core.lifecycle import APP_CLOSED
+from vela.ipc.dispatcher import CMD_READ, CommandContext, CommandSpec
+from vela.platform.adapter import EVENT_IPC_MESSAGE, PlatformEvent
+from vela.window.registry import WindowRecord
+
+class CyclePingHandler:
+    def handle(self, ctx: CommandContext) -> str:
+        return "{\"pong\":true}"
+
+class CycleFakeAdapter:
+    next_handle: int
+    active: dict[int, bool]
+    queue: list[PlatformEvent]
+    last_reply: str
+    destroys: int
+
+    def __init__(self) -> None:
+        self.next_handle = 1
+        self.active = {}
+        self.queue = []
+        self.last_reply = ""
+        self.destroys = 0
+
+    def abi_version(self) -> int:
+        return 1
+
+    def probe_capabilities(self) -> int:
+        return 255
+
+    def start(self) -> None:
+        return
+
+    def shutdown(self) -> None:
+        return
+
+    def create_window(self, title: str, width: int, height: int, flags: int) -> int:
+        h: int = self.next_handle
+        self.next_handle = self.next_handle + 1
+        self.active[h] = True
+        return h
+
+    def destroy_window(self, native_handle: int) -> None:
+        self.destroys = self.destroys + 1
+        if native_handle in self.active:
+            del self.active[native_handle]
+
+    def set_title(self, native_handle: int, title: str) -> None:
+        return
+
+    def set_bounds(self, native_handle: int, x: int, y: int, width: int, height: int) -> None:
+        return
+
+    def load_url(self, native_handle: int, url: str) -> None:
+        return
+
+    def reply_message(self, request_id: int, expected_nav_gen: int, json_reply: str) -> None:
+        self.last_reply = json_reply
+
+    def reply_resource(self, request_id: int, status_code: int, mime_type: str, csp: str, body: str) -> None:
+        return
+
+    def emit_event(self, native_handle: int, expected_nav_gen: int, json_payload: str) -> None:
+        return
+
+    def wake(self) -> None:
+        return
+
+    def pump_once(self, timeout_ms: int) -> None:
+        return
+
+    def push_ev(self, ev: PlatformEvent) -> None:
+        q: list[PlatformEvent] = self.queue
+        q.append(ev)
+        self.queue = q
+
+    def poll_event(self) -> PlatformEvent | None:
+        if len(self.queue) == 0:
+            return None
+        ev: PlatformEvent = self.queue[0]
+        self.queue = []
+        return ev
+
+fake: CycleFakeAdapter = CycleFakeAdapter()
+base_win: WindowSpec = WindowSpec("main", "P6 1000-Cycle Endurance", 640, 480)
+cfg: AppConfig = AppConfig("dev.vela.p6endurance", "1.0.0", base_win)
+app: App = App(cfg, fake)
+app.register_command(CommandSpec("app.ping", CMD_READ), CyclePingHandler())
+app.grant_command("app.ping", "*")
+app.start()
+
+i: int = 0
+while i < 1000:
+    wid: str = "w-" + str(i)
+    rec: WindowRecord = app.create_window(WindowSpec(wid, "Cycle", 640, 480))
+    fake.last_reply = ""
+    fake.push_ev(PlatformEvent(EVENT_IPC_MESSAGE, rec.native_handle, i + 1, 1, True, "vela://app", "{\"v\":1,\"kind\":\"req\",\"id\":\"p" + str(i) + "\",\"cmd\":\"app.ping\",\"args\":{}}"))
+    app.process_pending_events(4)
+    nox.test.assert_true(nox.strings.contains(fake.last_reply, "\"pong\":true"), "IPC ok at cycle " + str(i))
+    app.close_window(wid)
+    i = i + 1
+
+nox.test.assert_true(app.windows.count() == 0, "zero leaked windows after 1000 cycles")
+nox.test.assert_true(len(fake.active) == 0, "zero leaked native handles after 1000 cycles")
+nox.test.assert_true(fake.destroys == 1000, "all 1000 windows destroyed")
+nox.test.assert_true(app.events.active_count() == 0, "zero leaked event subscriptions")
+nox.test.assert_true(app.tasks.active_count() == 0, "zero active tasks remaining")
+nox.test.assert_true(len(app.in_flight_async) == 0, "zero in-flight async tasks remaining")
+
+app.shutdown()
+nox.test.assert_true(app.lifecycle.state == APP_CLOSED, "clean shutdown after 1000 cycles")
+print("lifecycle_1000_cycles_test: PASS (1000/1000 cycles, 0 leaks)")

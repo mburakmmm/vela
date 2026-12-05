@@ -19,6 +19,7 @@ from vela.core.config import AppConfig, parse_app_config_json
 from vela.core.errors import VelaError
 from vela.packager.linux import DEFAULT_LINUX_ICON_PATH, render_appimage_apprun, render_deb_control, render_desktop_entry, render_rpm_spec
 from vela.packager.macos import DEFAULT_MACOS_ICON_PATH, MacOSBundleSpec, create_macos_dmg, package_macos_app, resolve_macos_icon_path, sign_macos_bundle, verify_macos_dmg, verify_macos_signature
+from vela.packager.sbom import write_sbom_bundle
 from vela.packager.windows import DEFAULT_WINDOWS_ICON_PATH, render_nsis_script, render_windows_manifest, render_wix_msi_manifest
 from vela.plugin.registry import OfficialPluginEntry, add_plugin_to_project, list_project_plugins, official_plugin_catalog, remove_plugin_from_project, set_plugin_enabled
 from vela.plugin.sdk import PluginAuditReport, VelaPluginSpec, audit_plugin_manifest, parse_plugin_manifest_json, scaffold_plugin_package
@@ -82,6 +83,7 @@ def _print_help() -> None:
     print("  vela package|bundle --format macos-app|macos-dmg|windows-nsis|windows-msi|linux-deb|linux-rpm|linux-appimage --name <name> [--out-dir <dir>] [--bin <path>] [--icon <path>]")
     print("  vela sign <bundle_or_bin> [--identity <id>]")
     print("  vela verify <bundle_or_dmg>")
+    print("  vela sbom [--out <path>] [--artifacts <a,b,c>]")
     print("  vela plugin new <plugin_id> [--model in-process|nni|wasm] [--dir <path>]")
     print("  vela plugin list [--dir <path>] [--json]")
     print("  vela plugin add|remove <plugin_id> [--dir <path>]")
@@ -730,6 +732,40 @@ def _cmd_verify(argc: int) -> int:
         print("vela verify: FAIL [" + ve.code + "] " + ve.detail)
         return 1
 
+def _cmd_sbom(argc: int) -> int:
+    out_path: str = "build/vela.cdx.json"
+    arts_raw: str = ""
+    i: int = 2
+    while i < argc:
+        a: str = nox.os.arg(i)
+        if a == "--out" and i + 1 < argc:
+            out_path = nox.os.arg(i + 1)
+            i = i + 2
+        elif a == "--artifacts" and i + 1 < argc:
+            arts_raw = nox.os.arg(i + 1)
+            i = i + 2
+        else:
+            print("vela sbom: unknown argument: " + a)
+            return 1
+    artifacts: list[str] = []
+    if len(nox.strings.trim(arts_raw)) > 0:
+        parts: list[str] = nox.strings.split(arts_raw, ",")
+        pi: int = 0
+        while pi < len(parts):
+            t: str = nox.strings.trim(parts[pi])
+            if len(t) > 0:
+                artifacts.append(t)
+            pi = pi + 1
+    else:
+        artifacts = ["nox.json", "LICENSE", "NOTICE", "build/vela", "build/libvela_macos.dylib"]
+    try:
+        written: str = write_sbom_bundle(out_path, "vela", VELA_CLI_VERSION, _run_probe("noxc", ["--version"]), artifacts)
+        print("vela sbom: wrote CycloneDX 1.5 SBOM to " + written)
+        return 0
+    except VelaError as ve:
+        print("vela sbom: FAIL [" + ve.code + "] " + ve.detail)
+        return 1
+
 def _cmd_clean() -> int:
     removed: int = 0
     if nox.fs.is_dir("dist"):
@@ -782,6 +818,9 @@ def _main_cli() -> int:
 
     if sub == "verify":
         return _cmd_verify(argc)
+
+    if sub == "sbom":
+        return _cmd_sbom(argc)
 
     if sub == "init":
         return _cmd_init(argc)

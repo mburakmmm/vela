@@ -51,7 +51,14 @@ noxc test tests/
 noxc build -o build/vela vela/cli/main.nox
 ./build/vela doctor
 ./build/vela check examples/hello/vela.json
+./build/vela plugin list
+./build/vela permissions
+./build/vela sbom --out build/vela.cdx.json
 ./build/vela measure-source
 ```
 
-Detaylı faz takibi ve kanıtlar için [`todo.md`](todo.md) ve [`docs/status.md`](docs/status.md) dosyalarına bakın.
+## Ek Belgeler (Faz 0–4 & 1.0 Hazırlığı)
+- **Masaüstü & WebView Yetenekleri (Faz 1)**: Pencere durumları/vibrancy/tema, WebView zoom/navigasyon/cookie/download politikası/PDF çıktısı, ekran/imleç, menü, tray ve drag-drop (`macos-arm64` canlı doğrulandı).
+- **16 Modüler Resmi Plugin (Faz 2–3)**: [`packages/`](packages/) altında bağımsız paketler (`vela plugin new|list|add|remove|enable|disable|inspect|audit` + `WasmPluginBoundary`).
+- **DX, İmza & Tedarik Zinciri (Faz 4 & P6)**: `vela create|bundle|icon|permissions|sign|verify|sbom`, [`docs/api-stability.md`](docs/api-stability.md), [`docs/migration.md`](docs/migration.md), [`NOTICE`](NOTICE).
+- Detaylı faz takibi ve kanıtlar için [`todo.md`](todo.md) ve [`docs/status.md`](docs/status.md) dosyalarına bakın.
