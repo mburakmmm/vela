@@ -414,6 +414,11 @@ uint64_t vela_window_create(uint64_t h, const char *title, int32_t w, int32_t ht
 
     WebKitWebContext *ctx = (flags & VELA_WIN_EPHEMERAL_PROFILE) ? webkit_web_context_new_ephemeral() : webkit_web_context_new();
     webkit_web_context_register_uri_scheme(ctx, "vela", on_uri_scheme, slot, NULL);
+    WebKitSecurityManager *sm = webkit_web_context_get_security_manager(ctx);
+    if (sm) {
+        webkit_security_manager_register_uri_scheme_as_secure(sm, "vela");
+        webkit_security_manager_register_uri_scheme_as_cors_enabled(sm, "vela");
+    }
 
     WebKitUserContentManager *ucm = webkit_user_content_manager_new();
     webkit_user_content_manager_register_script_message_handler_with_reply(ucm, "vela", NULL);
@@ -435,7 +440,12 @@ uint64_t vela_window_create(uint64_t h, const char *title, int32_t w, int32_t ht
     g_signal_connect(wv, "web-process-terminated", G_CALLBACK(on_web_process_terminated), slot);
 
     gtk_container_add(GTK_CONTAINER(win), GTK_WIDGET(wv));
-    if (!(flags & VELA_WIN_HIDDEN)) gtk_widget_show_all(win);
+    if (!(flags & VELA_WIN_HIDDEN)) {
+        gtk_widget_show_all(win);
+    } else {
+        gtk_widget_show(GTK_WIDGET(wv));
+        gtk_widget_realize(win);
+    }
 
     pthread_mutex_lock(&host->lock);
     slot->window = win;

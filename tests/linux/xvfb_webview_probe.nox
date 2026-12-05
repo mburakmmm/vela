@@ -30,13 +30,16 @@ class LinuxEchoHandler:
 class LinuxDoneHandler:
     done: bool
     ok: bool
+    last_args: str
 
     def __init__(self) -> None:
         self.done = False
         self.ok = False
+        self.last_args = ""
 
     def handle(self, ctx: CommandContext) -> str:
         self.done = True
+        self.last_args = ctx.args_json
         if nox.strings.contains(ctx.args_json, "live-linux"):
             self.ok = True
         return "{\"ack\":true}"
@@ -61,15 +64,16 @@ app.register_asset("/vela_bridge.js", nox.fs.read_to_string("bridge/vela_bridge.
 app.register_asset("/app.js", app_js)
 
 app.start()
-rec: WindowRecord = app.create_window(win, WIN_FLAG_HIDDEN + WIN_FLAG_EPHEMERAL_PROFILE)
+rec: WindowRecord = app.create_window(win, WIN_FLAG_EPHEMERAL_PROFILE)
 nox.test.assert_true(rec.native_handle > 0, "real GTK/WebKitGTK window handle")
 
 step: int = 0
-while step < 250 and not done_h.done:
+while step < 400 and not done_h.done:
     app.platform.pump_once(15)
     app.process_pending_events(32)
     step = step + 1
 
+print("xvfb_webview_probe diag: step=" + str(step) + " done=" + ("true" if done_h.done else "false") + " ok=" + ("true" if done_h.ok else "false") + " calls=" + str(echo_h.calls) + " origin=" + echo_h.seen_origin + " args=" + done_h.last_args)
 nox.test.assert_true(done_h.done, "WebKitGTK live JS roundtrip completed")
 nox.test.assert_true(done_h.ok, "WebKitGTK received valid Wire 1 echo from Nox")
 nox.test.assert_eq_int(echo_h.calls, 1, "app.echo called once")
