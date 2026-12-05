@@ -189,8 +189,8 @@ Kaynak yol haritası: [`ROADMAP.md`](ROADMAP.md) (Tauri 2.x işlevsellik kapsam�
 - [x] Plugin SDK & Runtime Sınırı: `vela/plugin/{sdk,registry,runtime}.nox`, `vela plugin new|list|add|remove|enable|disable|inspect|audit` CLI, varsayılan-kapalı `vela.plugins.json`, `load_and_authorize_project_plugins` + `WasmPluginBoundary` (`32/32` test geçti)
 
 ### Faz 4 (`0.15.x–0.16.x`) — Geliştirici Deneyimi & Paketleme 2.0
-- [ ] `vela create`, HMR `vela dev`, `vela bundle`, `vela icon`, `vela permissions`, `vela sign`, `vela publish`
-- [ ] Gerçek kurulabilir/kaldırılabilir dağıtımlar: macOS (`.dmg`/`.pkg`/notarization), Windows (`.exe`/`.msi`/`.msix`), Linux (`.deb`/`.rpm`/`AppImage`)
+- [x] `vela new|create`, `vela dev`, `vela package|bundle`, `vela icon`, `vela permissions`, `vela sign`, `vela verify` CLI komutları (`vela/cli/{main,permissions}.nox`, `tests/unit/faz4_packaging_and_dx_test.nox`)
+- [x] macOS `.app` + ad-hoc `codesign` + sıkıştırılmış `.dmg` (`hdiutil create/verify`) canlı doğrulandı (`tests/contract/macos_dmg_and_sign_test.nox`: `1,483,983` bayt); Windows `.msi`/`.exe` (`render_wix_msi_manifest`, NSIS), Linux `.deb`/`.rpm`/AppImage şablon üreticileri eklendi (cross-OS kurulum ve Apple notarization `NOT VERIFIED`)
 
 ### Faz 5 & Faz 6 (`0.17.x–2.0.0`) — Nox FFI 2.0 & Vela Mobile
 - `BLOCKED` (upstream Nox FFI 2.0 bağımlı) macOS/Windows/Linux C/C++/ObjC shim'lerinin Nox'a taşınması (`>= %95` / `%98` hedefi)

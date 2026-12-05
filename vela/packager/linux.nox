@@ -17,3 +17,14 @@ def render_deb_control(pkg_name: str, version: str, arch: str = "amd64") -> str:
     if len(nox.strings.trim(pkg_name)) == 0 or len(nox.strings.trim(version)) == 0:
         raise VelaError(ERR_INVALID_CONFIG, "pkg_name and version required")
     return "Package: " + nox.strings.lower(pkg_name) + "\n" + "Version: " + version + "\n" + "Section: utils\n" + "Priority: optional\n" + "Architecture: " + arch + "\n" + "Depends: libwebkit2gtk-4.1-0, libgtk-3-0, xdg-desktop-portal\n" + "Maintainer: Vela Contributors\n" + "Description: " + pkg_name + " desktop application built with Vela and Nox\n"
+
+def render_appimage_apprun(exec_name: str) -> str:
+    if len(nox.strings.trim(exec_name)) == 0 or nox.strings.contains(exec_name, "/") or nox.strings.contains(exec_name, ".."):
+        raise VelaError(ERR_INVALID_CONFIG, "invalid AppImage exec_name: " + exec_name)
+    return "#!/bin/sh\nset -eu\nHERE=\"$(dirname \"$(readlink -f \"$0\")\")\"\nexec \"$HERE/usr/bin/" + exec_name + "\" \"$@\"\n"
+
+def render_rpm_spec(pkg_name: str, version: str, arch: str = "x86_64") -> str:
+    if len(nox.strings.trim(pkg_name)) == 0 or len(nox.strings.trim(version)) == 0:
+        raise VelaError(ERR_INVALID_CONFIG, "pkg_name and version required for RPM spec")
+    low: str = nox.strings.lower(pkg_name)
+    return "Name:           " + low + "\n" + "Version:        " + version + "\n" + "Release:        1%{?dist}\n" + "Summary:        " + pkg_name + " desktop application built with Vela\n" + "License:        Apache-2.0\n" + "BuildArch:      " + arch + "\n" + "Requires:       webkit2gtk4.1, gtk3, xdg-desktop-portal\n\n" + "%description\n" + pkg_name + " built with Vela and Nox.\n\n" + "%files\n" + "/usr/bin/" + low + "\n" + "/usr/share/applications/" + low + ".desktop\n"

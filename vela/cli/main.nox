@@ -9,6 +9,7 @@ import nox.strings
 import nox.time
 from nox.process import Command, Output, ProcessError
 from vela.bench.runner import run_wire1_ipc_benchmark
+from vela.cli.permissions import audit_project_permissions
 from vela.cli.release_gate import run_release_gate
 from vela.cli.scaffold import init_existing_project, scaffold_new_project
 from vela.cli.source_stats import measure_repo_sources
@@ -16,9 +17,9 @@ from vela.codegen.embed import write_or_check_embedded_assets
 from vela.codegen.generator import write_or_check_bindings
 from vela.core.config import AppConfig, parse_app_config_json
 from vela.core.errors import VelaError
-from vela.packager.linux import DEFAULT_LINUX_ICON_PATH, render_deb_control, render_desktop_entry
-from vela.packager.macos import MacOSBundleSpec, package_macos_app
-from vela.packager.windows import DEFAULT_WINDOWS_ICON_PATH, render_nsis_script, render_windows_manifest
+from vela.packager.linux import DEFAULT_LINUX_ICON_PATH, render_appimage_apprun, render_deb_control, render_desktop_entry, render_rpm_spec
+from vela.packager.macos import DEFAULT_MACOS_ICON_PATH, MacOSBundleSpec, create_macos_dmg, package_macos_app, resolve_macos_icon_path, sign_macos_bundle, verify_macos_dmg, verify_macos_signature
+from vela.packager.windows import DEFAULT_WINDOWS_ICON_PATH, render_nsis_script, render_windows_manifest, render_wix_msi_manifest
 from vela.plugin.registry import OfficialPluginEntry, add_plugin_to_project, list_project_plugins, official_plugin_catalog, remove_plugin_from_project, set_plugin_enabled
 from vela.plugin.sdk import PluginAuditReport, VelaPluginSpec, audit_plugin_manifest, parse_plugin_manifest_json, scaffold_plugin_package
 
@@ -69,14 +70,18 @@ def _print_help() -> None:
     print("Usage:")
     print("  vela version")
     print("  vela doctor [--json]")
-    print("  vela new <name> [--template vanilla|nox|nyx|react|vue|svelte] [--dir <path>]")
+    print("  vela new|create <name> [--template vanilla|nox|nyx|react|vue|svelte] [--dir <path>]")
     print("  vela init [--dir <path>]")
+    print("  vela permissions [dir] [--config <vela.json>] [--json]")
+    print("  vela icon [--check <path>]")
     print("  vela bindings <schema.json> [--out-dir <dir>] [--check]")
     print("  vela embed <assets_dir> -o <out.nox> [--bridge <path>] [--bridge-mount <url_path>] [--check]")
     print("  vela check [vela.json] [--bindings <schema.json> <out_dir>]")
     print("  vela build [--release] [--entry <file.nox>] [-o <output>]")
     print("  vela dev [--entry <file.nox>] [--watch] [--max-cycles <n>]")
-    print("  vela package --format macos-app|windows-nsis|linux-deb --name <name> [--out-dir <dir>] [--bin <path>] [--icon <path>]")
+    print("  vela package|bundle --format macos-app|macos-dmg|windows-nsis|windows-msi|linux-deb|linux-rpm|linux-appimage --name <name> [--out-dir <dir>] [--bin <path>] [--icon <path>]")
+    print("  vela sign <bundle_or_bin> [--identity <id>]")
+    print("  vela verify <bundle_or_dmg>")
     print("  vela plugin new <plugin_id> [--model in-process|nni|wasm] [--dir <path>]")
     print("  vela plugin list [--dir <path>] [--json]")
     print("  vela plugin add|remove <plugin_id> [--dir <path>]")
@@ -406,6 +411,12 @@ def _cmd_package(argc: int) -> int:
             app_dir: str = package_macos_app(MacOSBundleSpec(name, bundle_id, version, bin_path, "build/libvela_macos.dylib", out_dir, icon_path))
             print("vela package: created " + app_dir)
             return 0
+        if fmt == "macos-dmg":
+            app_dir2: str = package_macos_app(MacOSBundleSpec(name, bundle_id, version, bin_path, "build/libvela_macos.dylib", out_dir, icon_path))
+            dmg_out: str = nox.path.join(out_dir, name + "-" + version + ".dmg")
+            create_macos_dmg(app_dir2, dmg_out, name)
+            print("vela package: created " + dmg_out)
+            return 0
         if fmt == "windows-nsis":
             if not nox.fs.is_dir(out_dir):
                 nox.fs.create_dir(out_dir)
@@ -422,6 +433,12 @@ def _cmd_package(argc: int) -> int:
             nox.fs.write_string_atomic(nox.path.join(out_dir, name + ".nsi"), render_nsis_script(name, version, name + ".exe", win_icon_name))
             print("vela package: generated Windows manifest + NSIS script in " + out_dir + " (Windows installer execution NOT VERIFIED)")
             return 0
+        if fmt == "windows-msi":
+            if not nox.fs.is_dir(out_dir):
+                nox.fs.create_dir(out_dir)
+            nox.fs.write_string_atomic(nox.path.join(out_dir, name + ".wxs"), render_wix_msi_manifest(name, version, "6D632F88-3F45-4A84-9F9B-000000000001", name + ".exe"))
+            print("vela package: generated Windows WiX v4 MSI manifest in " + out_dir + " (Windows MSI build NOT VERIFIED)")
+            return 0
         if fmt == "linux-deb":
             if not nox.fs.is_dir(out_dir):
                 nox.fs.create_dir(out_dir)
@@ -435,6 +452,19 @@ def _cmd_package(argc: int) -> int:
             nox.fs.write_string_atomic(nox.path.join(out_dir, name + ".desktop"), render_desktop_entry(name, bundle_id, nox.strings.lower(name)))
             nox.fs.write_string_atomic(nox.path.join(out_dir, "control"), render_deb_control(name, version, "amd64"))
             print("vela package: generated Linux .desktop + control in " + out_dir + " (Linux package install NOT VERIFIED)")
+            return 0
+        if fmt == "linux-rpm":
+            if not nox.fs.is_dir(out_dir):
+                nox.fs.create_dir(out_dir)
+            nox.fs.write_string_atomic(nox.path.join(out_dir, name + ".spec"), render_rpm_spec(name, version, "x86_64"))
+            print("vela package: generated Linux RPM spec in " + out_dir + " (Linux RPM build NOT VERIFIED)")
+            return 0
+        if fmt == "linux-appimage":
+            if not nox.fs.is_dir(out_dir):
+                nox.fs.create_dir(out_dir)
+            nox.fs.write_string_atomic(nox.path.join(out_dir, "AppRun"), render_appimage_apprun(nox.strings.lower(name)))
+            nox.fs.write_string_atomic(nox.path.join(out_dir, name + ".desktop"), render_desktop_entry(name, bundle_id, nox.strings.lower(name)))
+            print("vela package: generated Linux AppImage AppRun + .desktop in " + out_dir + " (AppImage runtime NOT VERIFIED)")
             return 0
         print("vela package: unsupported format: " + fmt)
         return 1
@@ -635,6 +665,71 @@ def _cmd_plugin(argc: int) -> int:
         print("vela plugin: FAIL [" + ve.code + "] " + ve.detail)
         return 1
 
+def _cmd_permissions(argc: int) -> int:
+    proj_dir: str = "."
+    cfg_rel: str = "vela.json"
+    as_json: bool = False
+    i: int = 2
+    while i < argc:
+        a: str = nox.os.arg(i)
+        if a == "--json":
+            as_json = True
+            i = i + 1
+        elif a == "--config" and i + 1 < argc:
+            cfg_rel = nox.os.arg(i + 1)
+            i = i + 2
+        else:
+            proj_dir = a
+            i = i + 1
+    return audit_project_permissions(proj_dir, cfg_rel, as_json)
+
+def _cmd_icon(argc: int) -> int:
+    custom: str = ""
+    if argc >= 4 and nox.os.arg(2) == "--check":
+        custom = nox.os.arg(3)
+    try:
+        resolved: str = resolve_macos_icon_path(custom)
+        print("Vela Brand Icons:")
+        print("  macOS (.icns):  " + (resolved if len(resolved) > 0 else "missing (" + DEFAULT_MACOS_ICON_PATH + ")"))
+        print("  Windows (.ico): " + (DEFAULT_WINDOWS_ICON_PATH if nox.fs.is_file(DEFAULT_WINDOWS_ICON_PATH) else "missing"))
+        print("  Linux (.png):   " + (DEFAULT_LINUX_ICON_PATH if nox.fs.is_file(DEFAULT_LINUX_ICON_PATH) else "missing"))
+        return 0
+    except VelaError as ve:
+        print("vela icon: FAIL [" + ve.code + "] " + ve.detail)
+        return 1
+
+def _cmd_sign(argc: int) -> int:
+    if argc < 3:
+        print("Usage: vela sign <bundle_or_binary_path> [--identity <id>]")
+        return 1
+    target: str = nox.os.arg(2)
+    ident: str = "-"
+    if argc >= 5 and nox.os.arg(3) == "--identity":
+        ident = nox.os.arg(4)
+    try:
+        sign_macos_bundle(target, ident)
+        print("vela sign: OK (" + target + ", identity=" + ident + ")")
+        return 0
+    except VelaError as ve:
+        print("vela sign: FAIL [" + ve.code + "] " + ve.detail)
+        return 1
+
+def _cmd_verify(argc: int) -> int:
+    if argc < 3:
+        print("Usage: vela verify <bundle_or_dmg_path>")
+        return 1
+    target: str = nox.os.arg(2)
+    try:
+        if nox.strings.ends_with(nox.strings.lower(target), ".dmg"):
+            verify_macos_dmg(target)
+        else:
+            verify_macos_signature(target)
+        print("vela verify: OK (" + target + ")")
+        return 0
+    except VelaError as ve:
+        print("vela verify: FAIL [" + ve.code + "] " + ve.detail)
+        return 1
+
 def _cmd_clean() -> int:
     removed: int = 0
     if nox.fs.is_dir("dist"):
@@ -673,8 +768,20 @@ def _main_cli() -> int:
             i = i + 1
         return _cmd_doctor(as_json)
 
-    if sub == "new":
+    if sub == "new" or sub == "create":
         return _cmd_new(argc)
+
+    if sub == "permissions":
+        return _cmd_permissions(argc)
+
+    if sub == "icon":
+        return _cmd_icon(argc)
+
+    if sub == "sign":
+        return _cmd_sign(argc)
+
+    if sub == "verify":
+        return _cmd_verify(argc)
 
     if sub == "init":
         return _cmd_init(argc)
@@ -707,7 +814,7 @@ def _main_cli() -> int:
     if sub == "dev":
         return _cmd_dev(argc)
 
-    if sub == "package":
+    if sub == "package" or sub == "bundle":
         return _cmd_package(argc)
 
     if sub == "plugin":

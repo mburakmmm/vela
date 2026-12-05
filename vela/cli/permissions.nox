@@ -1,0 +1,86 @@
+# Vela CLI Permissions Inspector (`vela permissions [dir] [--json]`).
+# Audits vela.json security settings + vela.plugins.json granted permissions cleanly.
+
+import nox.fs
+import nox.json
+import nox.path
+import nox.strings
+from vela.core.config import AppConfig, parse_app_config_json
+from vela.core.errors import VelaError
+from vela.plugin.registry import InstalledPluginRecord, read_installed_plugins
+from vela.plugin.sdk import PluginAuditReport, VelaPluginSpec, audit_plugin_manifest, parse_plugin_manifest_json
+
+def _perm_in_list(xs: list[str], want: str) -> bool:
+    i: int = 0
+    while i < len(xs):
+        if xs[i] == want:
+            return True
+        i = i + 1
+    return False
+
+def audit_project_permissions(project_dir: str, vela_json_path: str, as_json: bool) -> int:
+    has_app_cfg: bool = False
+    dev_mode: bool = False
+    csp_allow_wasm: bool = False
+    issues: list[str] = []
+
+    cfg_full: str = nox.path.join(project_dir, vela_json_path) if not nox.strings.contains(vela_json_path, "/") else vela_json_path
+    if nox.fs.is_file(cfg_full):
+        has_app_cfg = True
+        try:
+            cfg: AppConfig = parse_app_config_json(nox.fs.read_to_string(cfg_full))
+            dev_mode = cfg.dev_mode
+            csp_allow_wasm = cfg.csp_allow_wasm
+        except VelaError as ve:
+            issues.append("config error: " + ve.detail)
+
+    records: list[InstalledPluginRecord] = []
+    try:
+        records = read_installed_plugins(project_dir)
+    except VelaError as pe:
+        issues.append("plugins error: " + pe.detail)
+
+    enabled_count: int = 0
+    i: int = 0
+    while i < len(records):
+        r: InstalledPluginRecord = records[i]
+        i = i + 1
+        if r.enabled:
+            enabled_count = enabled_count + 1
+            mpath: str = nox.path.join(r.package_path, "plugin.json")
+            if not nox.fs.is_file(mpath):
+                issues.append("missing manifest for enabled plugin '" + r.plugin_id + "': " + mpath)
+            else:
+                try:
+                    spec: VelaPluginSpec = parse_plugin_manifest_json(nox.fs.read_to_string(mpath))
+                    rep: PluginAuditReport = audit_plugin_manifest(spec)
+                    if not rep.ok:
+                        issues.append("plugin '" + r.plugin_id + "' failed audit")
+                    pi: int = 0
+                    while pi < len(spec.permissions):
+                        req_p: str = spec.permissions[pi]
+                        pi = pi + 1
+                        if not _perm_in_list(r.granted_permissions, req_p):
+                            issues.append("enabled plugin '" + r.plugin_id + "' missing granted permission: " + req_p)
+                except VelaError as me:
+                    issues.append("manifest error for '" + r.plugin_id + "': " + me.detail)
+
+    ok: bool = len(issues) == 0
+    if as_json:
+        iparts: list[str] = []
+        ii: int = 0
+        while ii < len(issues):
+            iparts.append(nox.json.dump_string(issues[ii]))
+            ii = ii + 1
+        out: str = "{" + "\"ok\":" + ("true" if ok else "false") + ",\"has_app_config\":" + ("true" if has_app_cfg else "false") + ",\"dev_mode\":" + ("true" if dev_mode else "false") + ",\"csp_allow_wasm\":" + ("true" if csp_allow_wasm else "false") + ",\"installed_plugins\":" + str(len(records)) + ",\"enabled_plugins\":" + str(enabled_count) + ",\"issues\":[" + nox.strings.join(iparts, ",") + "]}"
+        print(out)
+    else:
+        print("Vela Permissions Audit: " + ("PASS" if ok else "FAIL"))
+        print("  App config:        " + (cfg_full if has_app_cfg else "absent"))
+        print("  dev_mode / wasm:   " + ("true" if dev_mode else "false") + " / " + ("true" if csp_allow_wasm else "false"))
+        print("  Plugins:           " + str(len(records)) + " installed, " + str(enabled_count) + " enabled")
+        j: int = 0
+        while j < len(issues):
+            print("  ISSUE: " + issues[j])
+            j = j + 1
+    return 0 if ok else 1

@@ -172,3 +172,79 @@ def package_macos_app(spec: MacOSBundleSpec) -> str:
         except ProcessError:
             return app_dir
     return app_dir
+
+def _validate_rel_or_abs(label: str, path_val: str) -> None:
+    t: str = nox.strings.trim(path_val)
+    if len(t) == 0 or nox.strings.contains(t, ".."):
+        raise VelaError(ERR_INVALID_CONFIG, "invalid " + label + ": " + path_val)
+
+def sign_macos_bundle(bundle_path: str, identity: str = "-") -> None:
+    _validate_rel_or_abs("bundle_path", bundle_path)
+    ident: str = nox.strings.trim(identity)
+    if len(ident) == 0:
+        raise VelaError(ERR_INVALID_CONFIG, "codesign identity must not be empty")
+    if not nox.fs.exists(bundle_path):
+        raise VelaError(ERR_INVALID_CONFIG, "bundle_path not found: " + bundle_path)
+    if not nox.fs.is_file("/usr/bin/codesign"):
+        raise VelaError(ERR_PLATFORM, "/usr/bin/codesign not available")
+    try:
+        cmd: Command = Command("/usr/bin/codesign")
+        cmd.arg_list(["--force", "--deep", "--sign", ident, bundle_path])
+        out: Output = cmd.run()
+        if not out.success():
+            raise VelaError(ERR_PLATFORM, "codesign failed: " + out.stderr)
+    except ProcessError as pe:
+        raise VelaError(ERR_PLATFORM, "codesign error: " + str(pe))
+
+def verify_macos_signature(bundle_path: str) -> None:
+    _validate_rel_or_abs("bundle_path", bundle_path)
+    if not nox.fs.exists(bundle_path):
+        raise VelaError(ERR_INVALID_CONFIG, "bundle_path not found: " + bundle_path)
+    if not nox.fs.is_file("/usr/bin/codesign"):
+        raise VelaError(ERR_PLATFORM, "/usr/bin/codesign not available")
+    try:
+        cmd: Command = Command("/usr/bin/codesign")
+        cmd.arg_list(["--verify", "--deep", "--strict", bundle_path])
+        out: Output = cmd.run()
+        if not out.success():
+            raise VelaError(ERR_PLATFORM, "codesign verify failed: " + out.stderr)
+    except ProcessError as pe:
+        raise VelaError(ERR_PLATFORM, "codesign verify error: " + str(pe))
+
+def create_macos_dmg(app_bundle_path: str, out_dmg_path: str, volume_name: str) -> str:
+    _validate_rel_or_abs("app_bundle_path", app_bundle_path)
+    _validate_rel_or_abs("out_dmg_path", out_dmg_path)
+    vol: str = nox.strings.trim(volume_name)
+    if len(vol) == 0 or nox.strings.contains(vol, "/"):
+        raise VelaError(ERR_INVALID_CONFIG, "invalid DMG volume_name: " + volume_name)
+    if not nox.fs.is_dir(app_bundle_path):
+        raise VelaError(ERR_INVALID_CONFIG, "app_bundle_path not found: " + app_bundle_path)
+    if not nox.fs.is_file("/usr/bin/hdiutil"):
+        raise VelaError(ERR_PLATFORM, "/usr/bin/hdiutil not available")
+    dmg_dir: str = nox.path.dirname(out_dmg_path)
+    if len(dmg_dir) > 0 and dmg_dir != ".":
+        _ensure_dir_tree(dmg_dir)
+    try:
+        cmd: Command = Command("/usr/bin/hdiutil")
+        cmd.arg_list(["create", "-volname", vol, "-srcfolder", app_bundle_path, "-ov", "-format", "UDZO", out_dmg_path])
+        out: Output = cmd.run()
+        if not out.success():
+            raise VelaError(ERR_PLATFORM, "hdiutil create failed: " + out.stderr)
+    except ProcessError as pe:
+        raise VelaError(ERR_PLATFORM, "hdiutil create error: " + str(pe))
+    return out_dmg_path
+
+def verify_macos_dmg(dmg_path: str) -> None:
+    _validate_rel_or_abs("dmg_path", dmg_path)
+    if not nox.fs.is_file(dmg_path):
+        raise VelaError(ERR_INVALID_CONFIG, "dmg_path not found: " + dmg_path)
+    if not nox.fs.is_file("/usr/bin/hdiutil"):
+        raise VelaError(ERR_PLATFORM, "/usr/bin/hdiutil not available")
+    try:
+        cmd: Command = Command("/usr/bin/hdiutil")
+        cmd.arg_list(["verify", dmg_path])
+        out: Output = cmd.run()
+        if not out.success():
+            raise VelaError(ERR_PLATFORM, "hdiutil verify failed: " + out.stderr)
+    except ProcessError as pe:
+        raise VelaError(ERR_PLATFORM, "hdiutil verify error: " + str(pe))

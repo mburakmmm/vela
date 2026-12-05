@@ -332,3 +332,17 @@ Executed identical-contract release builds (`benchmarks/competitors/`) on `Mac16
   - `./build/vela plugin list` (16/16 listed cleanly).
   - `noxc test tests/`: **`32 passed, 0 failed (32 total)`** (`official_plugins_test: PASS (16/16 official plugins audited)` + `plugin_runtime_and_wasm_boundary_test: PASS`).
   - `./build/vela measure-source --json`: `{"prod_nox_loc":6881,"prod_native_loc":2966,"prod_js_loc":209,"prod_total_loc":10056,"prod_nox_pct":"68.42%","all_nox_loc":10137,"all_exec_loc":13544,"all_nox_pct":"74.84%"}`.
+
+
+## Release `v0.12.0` & Faz 4 DX CLI + Packaging 2.0 (`0.15.x–0.16.x`) (2026-12-05)
+
+- **Release `v0.12.0`**:
+  - Bumped `nox.json` & `VELA_CLI_VERSION` to `0.12.0`, updated `CHANGELOG.md`, committed (`0e3521c`), pushed `main` + tag `v0.12.0`, and submitted via `noxc publish mburakmmm/vela --ref v0.12.0 ... --source mixed` (`submitted: vela (id=a0a0afa4-220e-4f52-b1a9-947886451d51) as @mburakmmm — awaiting approval`).
+- **Faz 4 DX CLI & Cross-OS Packaging 2.0**:
+  - Extended [`vela/packager/macos.nox`](../vela/packager/macos.nox) (`sign_macos_bundle`, `verify_macos_signature`, `create_macos_dmg`, `verify_macos_dmg` using `/usr/bin/codesign` & `/usr/bin/hdiutil`), [`vela/packager/windows.nox`](../vela/packager/windows.nox) (`render_wix_msi_manifest`), and [`vela/packager/linux.nox`](../vela/packager/linux.nox) (`render_appimage_apprun`, `render_rpm_spec`).
+  - Created [`vela/cli/permissions.nox`](../vela/cli/permissions.nox) (`audit_project_permissions`) and wired `vela create`, `vela bundle`, `vela permissions`, `vela icon`, `vela sign`, `vela verify`, plus `--format macos-dmg|windows-msi|linux-rpm|linux-appimage` into [`vela/cli/main.nox`](../vela/cli/main.nox) and `.github/workflows/ci.yml`.
+- **Full Verification & Source Ratio**:
+  - Live macOS packaging & code-signing contract test ([`tests/contract/macos_dmg_and_sign_test.nox`](../tests/contract/macos_dmg_and_sign_test.nox)): `macos_dmg_and_sign_test: PASS (bytes=1483983)` (Windows `.msi`/NSIS, Linux `.deb`/`.rpm`/AppImage install, and Apple notarization remain `NOT VERIFIED` locally).
+  - CLI smoke tests (`./build/vela permissions --json`, `./build/vela icon`), `noxc check` across all Faz 4 files, and `noxc build -o build/vela vela/cli/main.nox` passed.
+  - `noxc test tests/`: **`34 passed, 0 failed (34 total)`** (adds `faz4_packaging_and_dx_test` & `macos_dmg_and_sign_test`).
+  - `./build/vela measure-source --json`: `{"prod_nox_loc":7141,"prod_native_loc":2966,"prod_js_loc":209,"prod_total_loc":10316,"prod_nox_pct":"69.22%","all_nox_loc":10462,"all_exec_loc":13869,"all_nox_pct":"75.43%"}`.

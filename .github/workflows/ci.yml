@@ -125,6 +125,7 @@ jobs:
             vela/codegen/embed.nox \
             vela/cli/source_stats.nox \
             vela/cli/scaffold.nox \
+            vela/cli/permissions.nox \
             vela/cli/release_gate.nox \
             vela/cli/main.nox \
             examples/multiwindow/generated/vela_bindings_gen.nox \

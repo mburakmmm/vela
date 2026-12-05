@@ -1,0 +1,47 @@
+# Live macOS Faz 4 contract test:
+# Packages a real `.app`, applies ad-hoc `codesign`, verifies signature strictly,
+# builds a compressed `.dmg` via `/usr/bin/hdiutil`, verifies `.dmg`, and cleans up.
+
+import nox.fs
+import nox.path
+import nox.test
+from vela.packager.macos import MacOSBundleSpec, create_macos_dmg, package_macos_app, sign_macos_bundle, verify_macos_dmg, verify_macos_signature
+
+def _rm_tree(p: str) -> None:
+    if not nox.fs.is_dir(p):
+        return
+    entries: list[str] = nox.fs.read_dir(p)
+    i: int = 0
+    while i < len(entries):
+        sub: str = nox.path.join(p, entries[i])
+        i = i + 1
+        if nox.fs.is_dir(sub):
+            _rm_tree(sub)
+        elif nox.fs.is_file(sub):
+            nox.fs.remove_file(sub)
+    nox.fs.remove_dir(p)
+
+tmp_root: str = "build/test_faz4_dmg"
+_rm_tree(tmp_root)
+nox.fs.create_dir(tmp_root)
+
+# Stage a small executable file from existing build artifacts
+bin_src: str = "build/vela"
+if not nox.fs.is_file(bin_src):
+    bin_src = "build/libvela_macos.dylib"
+
+app_dir: str = package_macos_app(MacOSBundleSpec("VelaDmgProbe", "dev.vela.dmgprobe", "0.15.0", bin_src, "build/libvela_macos.dylib", tmp_root, ""))
+nox.test.assert_true(nox.fs.is_dir(app_dir), "macOS .app bundle created")
+
+sign_macos_bundle(app_dir, "-")
+verify_macos_signature(app_dir)
+
+dmg_path: str = nox.path.join(tmp_root, "VelaDmgProbe-0.15.0.dmg")
+out_dmg: str = create_macos_dmg(app_dir, dmg_path, "VelaDmgProbe")
+nox.test.assert_true(out_dmg == dmg_path and nox.fs.is_file(dmg_path), "macOS .dmg file created")
+dmg_meta: nox.fs.FileMetadata = nox.fs.metadata(dmg_path)
+nox.test.assert_true(dmg_meta.size > 0, "macOS .dmg size non-zero")
+verify_macos_dmg(dmg_path)
+
+_rm_tree(tmp_root)
+print("macos_dmg_and_sign_test: PASS (bytes=" + str(dmg_meta.size) + ")")

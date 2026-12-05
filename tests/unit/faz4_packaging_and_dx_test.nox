@@ -1,0 +1,41 @@
+# Unit tests for Faz 4 cross-OS installer manifests & `vela permissions` audit.
+
+import nox.fs
+import nox.path
+import nox.strings
+import nox.test
+from vela.cli.permissions import audit_project_permissions
+from vela.packager.linux import render_appimage_apprun, render_rpm_spec
+from vela.packager.windows import render_wix_msi_manifest
+from vela.plugin.registry import add_plugin_to_project, set_plugin_enabled
+
+wxs: str = render_wix_msi_manifest("VelaApp", "0.15.0", "6D632F88-3F45-4A84-9F9B-000000000001", "VelaApp.exe")
+nox.test.assert_true(nox.strings.contains(wxs, "wixtoolset.org/schemas/v4/wxs"), "WiX v4 MSI XML rendered")
+nox.test.assert_true(nox.strings.contains(wxs, "VelaApp.exe"), "WiX EXE reference included")
+
+apprun: str = render_appimage_apprun("velaapp")
+nox.test.assert_true(nox.strings.contains(apprun, "#!/bin/sh") and nox.strings.contains(apprun, "/usr/bin/velaapp"), "AppImage AppRun script rendered")
+
+rpm: str = render_rpm_spec("VelaApp", "0.15.0", "x86_64")
+nox.test.assert_true(nox.strings.contains(rpm, "Name:           velaapp") and nox.strings.contains(rpm, "webkit2gtk4.1"), "RPM spec rendered")
+
+# Permissions CLI audit pass & fail-closed checks
+tmp_dir: str = "build/test_faz4_perms_tmp"
+cfg_path: str = nox.path.join(tmp_dir, "vela.plugins.json")
+if nox.fs.is_file(cfg_path):
+    nox.fs.remove_file(cfg_path)
+if nox.fs.is_dir(tmp_dir):
+    nox.fs.remove_dir(tmp_dir)
+
+add_plugin_to_project(tmp_dir, "fs")
+nox.test.assert_true(audit_project_permissions(tmp_dir, "vela.json", False) == 0, "disabled plugin passes permissions audit")
+
+set_plugin_enabled(tmp_dir, "fs", True, ["fs.read"])
+nox.test.assert_true(audit_project_permissions(tmp_dir, "vela.json", False) == 1, "enabled plugin missing fs.write fails permissions audit")
+
+set_plugin_enabled(tmp_dir, "fs", True, ["fs.read", "fs.write"])
+nox.test.assert_true(audit_project_permissions(tmp_dir, "vela.json", False) == 0, "enabled plugin with all grants passes permissions audit")
+
+nox.fs.remove_file(cfg_path)
+nox.fs.remove_dir(tmp_dir)
+print("faz4_packaging_and_dx_test: PASS")
