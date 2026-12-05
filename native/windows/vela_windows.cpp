@@ -1348,7 +1348,7 @@ VELA_API int32_t vela_tray_set(uint64_t h, int32_t visible, const char *tooltip)
     nid.hWnd = hwnd;
     nid.uID = 1;
     nid.uFlags = NIF_ICON | NIF_TIP;
-    nid.hIcon = LoadIconW(NULL, IDI_APPLICATION);
+    nid.hIcon = LoadIconW(NULL, MAKEINTRESOURCEW(32512));
     std::wstring wtip = utf8_to_wide(tooltip ? tooltip : "Vela");
     size_t n = wtip.size();
     size_t cap = (sizeof(nid.szTip) / sizeof(nid.szTip[0])) - 1;
