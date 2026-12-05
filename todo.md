@@ -173,7 +173,8 @@ Kaynak yol haritası: [`ROADMAP.md`](ROADMAP.md) (Tauri 2.x işlevsellik kapsam�
 - [x] Async IPC stres & hata aktarımı kapısı (`tests/contract/async_ipc_stress_test.nox`: 64 eşzamanlı görev, `wake_calls=96`, 65. istek `ERR_RATE_LIMITED`, 32 görevlik navigasyon iptal fırtınası)
 - [x] Binary ikili updater izin (`preserve_exec_bit` / `chmod 755`), gömülü NUL yedekleme & otomatik bütünlük geri alma (`verify_post_update_or_rollback` — `tests/unit/updater_ed25519_test.nox`)
 - [x] Aktif pencere sırasında `WKWebView` XPC helper (`WebContent`/`Networking`/`GPU`) toplam RAM ölçümü: `baseline 0.0 MiB`, **aktif pencere medyan `71.5 MiB` (`73,296 KiB`)**, `post-run 0.0 MiB` (`docs/performance/competitor-comparison-macos-arm64.md` — toplam `141.0 MiB` vs Electron `341.8 MiB`)
-- [ ] `NOT VERIFIED` Linux Xvfb canlı WebKitGTK 4.1 (`tests/linux/xvfb_webview_probe.nox` CI'a bağlandı; uzak GitHub Actions sonucu bekleniyor) ve gerçek Windows (`WebView2`) canlı WebView testi + optimize edilmiş Tauri A/B kıyası
+- [x] Linux Xvfb canlı WebKitGTK 4.1 E2E IPC probu (`native/linux/vela_linux.c` 8 MiB OS GTK pthread + `WebKitSecurityManager`, GitHub Actions `47548583940` 6/6 yeşil: `xvfb_webview_probe: PASS (origin=vela://app, nav_gen=2)`, `elapsed_ms=665`, `vela_abi_test: PASS (ABI v1, caps=0xd3)`)
+- [ ] `NOT VERIFIED` Gerçek Windows (`WebView2`) canlı WebView GUI testi ve optimize edilmiş Tauri A/B kıyası
 - [ ] `NOT VERIFIED` Gerçek imzalı ikili `.app`/Windows kullanımda-dosya updater akışı ve gerçek NNI dinamik eklenti yükleme yaşam döngüsü
 
 ### Faz 1 (`0.11.x`) — Gelişmiş Pencere & UI Yönetimi

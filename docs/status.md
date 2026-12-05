@@ -361,3 +361,17 @@ Executed identical-contract release builds (`benchmarks/competitors/`) on `Mac16
   - `noxc test tests/`: **`36 passed, 0 failed (36 total)`**.
   - `./build/vela measure-source --json`: `{"prod_nox_loc":7249,"prod_native_loc":2966,"prod_js_loc":209,"prod_total_loc":10424,"prod_nox_pct":"69.54%","all_nox_loc":10687,"all_exec_loc":14094,"all_nox_pct":"75.82%"}`.
   - Remaining `NOT VERIFIED` / deferred items: 30-minute continuous soak, interactive live GUI & installer runs on `windows-x64` / `linux-x64`, Apple notarization, external security audit, and `BLOCKED` Faz 5–6 (`FFI 2.0` + Mobile).
+
+
+## Linux Live WebKitGTK 4.1 Xvfb & 6/6 Cross-OS CI Green (2026-12-05)
+
+- **Root Cause & Fix ([`native/linux/vela_linux.c`](../native/linux/vela_linux.c))**:
+  - Nox runs `.nox` user code on an alternate green-thread stack outside Linux `pthread_getattr_np` bounds, triggering `JSC::sanitizeStackForVM` -> `SIGABRT` inside `WebKitWebView` initialization.
+  - Routed all GTK3 / WebKitGTK / JSC calls synchronously onto a dedicated `8 MiB` OS pthread (`gtk_thread` / `gtk_run_sync`) and registered `vela://` as secure + CORS-enabled via `WebKitSecurityManager` (`de53e82`).
+- **Observed GitHub Actions Proof (Run `47548583940` + `Security Gates` `47548583979`)**:
+  - **6/6 CI jobs passed (`✓`)**: `Windows Leaf Shim (Win32 + WebView2) & C ABI`, `Linux Leaf Shim (WebKitGTK 4.1) & ASan/UBSan ABI`, `macOS Leaf Shim, ASan/UBSan ABI & Contract Suite`, and `Core Nox & Unit Tests` (`ubuntu-latest`, `windows-latest`, `macos-latest`).
+  - Live Linux WebKitGTK 4.1 probe (`tests/linux/xvfb_webview_probe.nox` under `xvfb-run`):
+    - `vela_abi_test: PASS (ABI v1, caps=0xd3)`
+    - `xvfb_webview_probe diag: elapsed_ms=665 step=21 done=true ok=true crashed=false nav_gen=2 calls=1 origin=vela://app args={"ok":true,"echo":{"msg":"live-linux"}}`
+    - `xvfb_webview_probe: PASS (origin=vela://app, nav_gen=2)`
+  - Live Windows (`WebView2`) interactive GUI and cross-OS installer execution remain `NOT VERIFIED`.
