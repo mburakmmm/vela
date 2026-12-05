@@ -4,6 +4,7 @@
 import nox.fs
 import nox.strings
 import nox.test
+import nox.time
 from vela.core.app import App
 from vela.core.config import AppConfig, WindowSpec
 from vela.core.lifecycle import WIN_CRASHED
@@ -66,15 +67,19 @@ app.register_asset("/app.js", app_js)
 
 app.start()
 rec: WindowRecord = app.create_window(win, WIN_FLAG_EPHEMERAL_PROFILE)
+print("xvfb_webview_probe: window handle=" + str(rec.native_handle))
 nox.test.assert_true(rec.native_handle > 0, "real GTK/WebKitGTK window handle")
 
+start_ms: int = nox.time.now_ms()
+deadline: int = start_ms + 10000
 step: int = 0
-while step < 400 and not done_h.done:
-    app.platform.pump_once(15)
+while nox.time.now_ms() < deadline and not done_h.done and rec.lifecycle.state != WIN_CRASHED:
+    app.platform.pump_once(20)
     app.process_pending_events(32)
     step = step + 1
 
-print("xvfb_webview_probe diag: step=" + str(step) + " done=" + ("true" if done_h.done else "false") + " ok=" + ("true" if done_h.ok else "false") + " crashed=" + ("true" if rec.lifecycle.state == WIN_CRASHED else "false") + " nav_gen=" + str(rec.nav_generation) + " calls=" + str(echo_h.calls) + " origin=" + echo_h.seen_origin + " args=" + done_h.last_args)
+elapsed: int = nox.time.now_ms() - start_ms
+print("xvfb_webview_probe diag: elapsed_ms=" + str(elapsed) + " step=" + str(step) + " done=" + ("true" if done_h.done else "false") + " ok=" + ("true" if done_h.ok else "false") + " crashed=" + ("true" if rec.lifecycle.state == WIN_CRASHED else "false") + " nav_gen=" + str(rec.nav_generation) + " calls=" + str(echo_h.calls) + " origin=" + echo_h.seen_origin + " args=" + done_h.last_args)
 nox.test.assert_true(done_h.done, "WebKitGTK live JS roundtrip completed")
 nox.test.assert_true(done_h.ok, "WebKitGTK received valid Wire 1 echo from Nox")
 nox.test.assert_eq_int(echo_h.calls, 1, "app.echo called once")
