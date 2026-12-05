@@ -51,6 +51,16 @@ int main(void) {
     assert(strcmp(vela_dialog_save_file(0, "Save", "out.txt"), "") == 0);
     assert(vela_dialog_message_box(0, "T", "B", "info") == VELA_ERR_INVALID_HANDLE);
 
+    /* Faz 1 window state, effects, and theme ABI checks */
+    assert(vela_window_set_state(0, 1ULL, VELA_WIN_OP_MINIMIZE) == VELA_ERR_INVALID_HANDLE);
+    assert(vela_window_set_state(host, 999999ULL, 999) == VELA_ERR_INVALID_ARG);
+    assert(vela_window_set_state(host, 999999ULL, VELA_WIN_OP_MAXIMIZE) == VELA_ERR_INVALID_HANDLE);
+    assert(vela_window_set_effect(0, 1ULL, VELA_EFFECT_NONE) == VELA_ERR_INVALID_HANDLE);
+    assert(vela_window_set_effect(host, 999999ULL, 999) == VELA_ERR_INVALID_ARG || vela_window_set_effect(host, 999999ULL, 999) == VELA_ERR_INVALID_HANDLE);
+    assert(vela_platform_system_theme(0) == -VELA_ERR_INVALID_HANDLE);
+    int32_t theme = vela_platform_system_theme(host);
+    assert(theme == 0 || theme == 1);
+
     /* Destroy & double-destroy idempotency */
     assert(vela_platform_destroy(host) == VELA_OK);
     assert(vela_platform_destroy(host) == VELA_OK);

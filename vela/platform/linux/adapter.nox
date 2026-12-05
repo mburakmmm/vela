@@ -17,6 +17,9 @@ extern def vela_window_create(host_handle: int, title: str, width: i32, height: 
 extern def vela_window_destroy(host_handle: int, window_id: int) -> i32 from "build/libvela_linux.so"
 extern def vela_window_set_title(host_handle: int, window_id: int, title: str) -> i32 from "build/libvela_linux.so"
 extern def vela_window_set_bounds(host_handle: int, window_id: int, x: i32, y: i32, w: i32, h: i32) -> i32 from "build/libvela_linux.so"
+extern def vela_window_set_state(host_handle: int, window_id: int, state_op: i32) -> i32 from "build/libvela_linux.so"
+extern def vela_window_set_effect(host_handle: int, window_id: int, effect_kind: i32) -> i32 from "build/libvela_linux.so"
+extern def vela_platform_system_theme(host_handle: int) -> i32 from "build/libvela_linux.so"
 
 extern def vela_webview_load_url(host_handle: int, window_id: int, url: str) -> i32 from "build/libvela_linux.so"
 extern def vela_webview_eval_bridge_event(host_handle: int, window_id: int, expected_nav_gen: int, json_payload: str) -> i32 from "build/libvela_linux.so"
@@ -90,6 +93,22 @@ class LinuxPlatformAdapter:
         rc: int = int(vela_window_set_bounds(self.host_handle, native_handle, i32(x), i32(y), i32(width), i32(height)))
         if rc != 0:
             _raise_linux_err("vela_window_set_bounds", rc)
+
+    def set_window_state(self, native_handle: int, state_op: int) -> None:
+        rc: int = int(vela_window_set_state(self.host_handle, native_handle, i32(state_op)))
+        if rc != 0:
+            _raise_linux_err("vela_window_set_state", rc)
+
+    def set_window_effect(self, native_handle: int, effect_kind: int) -> None:
+        rc: int = int(vela_window_set_effect(self.host_handle, native_handle, i32(effect_kind)))
+        if rc != 0:
+            _raise_linux_err("vela_window_set_effect", rc)
+
+    def system_theme(self) -> int:
+        res: int = int(vela_platform_system_theme(self.host_handle))
+        if res < 0:
+            _raise_linux_err("vela_platform_system_theme", 0 - res)
+        return res
 
     def load_url(self, native_handle: int, url: str) -> None:
         rc: int = int(vela_webview_load_url(self.host_handle, native_handle, url))

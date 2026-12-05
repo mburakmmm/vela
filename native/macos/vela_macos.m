@@ -708,3 +708,97 @@ int32_t vela_dialog_message_box(uint64_t h, const char *title, const char *body,
     }
     return fail_err(VELA_OK, "");
 }
+
+int32_t vela_window_set_state(uint64_t h, uint64_t wid, int32_t state_op) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (![NSThread isMainThread]) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    if (state_op < VELA_WIN_OP_MINIMIZE || state_op > VELA_WIN_OP_ALWAYS_ON_TOP_OFF) {
+        return fail_err(VELA_ERR_INVALID_ARG, "invalid window state_op");
+    }
+    @autoreleasepool {
+        pthread_mutex_lock(&host->lock);
+        VelaWinSlot *s = find_win_locked(host, wid);
+        NSWindow *w = (s && s->ns_window) ? (__bridge NSWindow *)s->ns_window : nil;
+        pthread_mutex_unlock(&host->lock);
+        if (!w) return fail_err(VELA_ERR_INVALID_HANDLE, "unknown window");
+        switch (state_op) {
+            case VELA_WIN_OP_MINIMIZE: [w miniaturize:nil]; break;
+            case VELA_WIN_OP_MAXIMIZE: if (![w isZoomed]) [w zoom:nil]; break;
+            case VELA_WIN_OP_RESTORE:
+                if ([w isMiniaturized]) [w deminiaturize:nil];
+                else if ([w isZoomed]) [w zoom:nil];
+                break;
+            case VELA_WIN_OP_FULLSCREEN_ENTER:
+                if (!([w styleMask] & NSWindowStyleMaskFullScreen)) [w toggleFullScreen:nil];
+                break;
+            case VELA_WIN_OP_FULLSCREEN_EXIT:
+                if ([w styleMask] & NSWindowStyleMaskFullScreen) [w toggleFullScreen:nil];
+                break;
+            case VELA_WIN_OP_FOCUS:
+                [w makeKeyAndOrderFront:nil];
+                [NSApp activateIgnoringOtherApps:YES];
+                break;
+            case VELA_WIN_OP_ALWAYS_ON_TOP_ON: [w setLevel:NSFloatingWindowLevel]; break;
+            case VELA_WIN_OP_ALWAYS_ON_TOP_OFF: [w setLevel:NSNormalWindowLevel]; break;
+            default: return fail_err(VELA_ERR_INVALID_ARG, "invalid state_op");
+        }
+    }
+    return fail_err(VELA_OK, "");
+}
+
+int32_t vela_window_set_effect(uint64_t h, uint64_t wid, int32_t effect_kind) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (![NSThread isMainThread]) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    if (effect_kind == VELA_EFFECT_MICA || effect_kind == VELA_EFFECT_ACRYLIC) {
+        return fail_err(VELA_ERR_UNSUPPORTED, "Mica/Acrylic effect unsupported on macOS");
+    }
+    if (effect_kind < VELA_EFFECT_NONE || effect_kind > VELA_EFFECT_ACRYLIC) {
+        return fail_err(VELA_ERR_INVALID_ARG, "unknown effect_kind");
+    }
+    @autoreleasepool {
+        pthread_mutex_lock(&host->lock);
+        VelaWinSlot *s = find_win_locked(host, wid);
+        NSWindow *w = (s && s->ns_window) ? (__bridge NSWindow *)s->ns_window : nil;
+        WKWebView *wv = (s && s->wk_webview) ? (__bridge WKWebView *)s->wk_webview : nil;
+        pthread_mutex_unlock(&host->lock);
+        if (!w || !wv) return fail_err(VELA_ERR_INVALID_HANDLE, "unknown window");
+        NSView *cv = w.contentView;
+        NSVisualEffectView *existing = nil;
+        for (NSView *sub in cv.subviews) {
+            if ([sub isKindOfClass:[NSVisualEffectView class]]) { existing = (NSVisualEffectView *)sub; break; }
+        }
+        if (effect_kind == VELA_EFFECT_NONE) {
+            if (existing) [existing removeFromSuperview];
+            [w setOpaque:YES];
+            [w setBackgroundColor:[NSColor windowBackgroundColor]];
+            return fail_err(VELA_OK, "");
+        }
+        NSVisualEffectMaterial mat = (effect_kind == VELA_EFFECT_VIBRANCY_HUD) ? NSVisualEffectMaterialHUDWindow : NSVisualEffectMaterialSidebar;
+        if (!existing) {
+            existing = [[NSVisualEffectView alloc] initWithFrame:cv.bounds];
+            existing.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+            [cv addSubview:existing positioned:NSWindowBelow relativeTo:wv];
+        }
+        existing.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+        existing.state = NSVisualEffectStateFollowsWindowActiveState;
+        existing.material = mat;
+        [w setOpaque:NO];
+        [w setBackgroundColor:[NSColor clearColor]];
+    }
+    return fail_err(VELA_OK, "");
+}
+
+int32_t vela_platform_system_theme(uint64_t h) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return -VELA_ERR_INVALID_HANDLE; }
+    if (![NSThread isMainThread]) { fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required"); return -VELA_ERR_NOT_MAIN_THREAD; }
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        NSAppearance *app = [NSApp effectiveAppearance];
+        NSAppearanceName match = [app bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+        fail_err(VELA_OK, "");
+        return [match isEqualToString:NSAppearanceNameDarkAqua] ? 1 : 0;
+    }
+}

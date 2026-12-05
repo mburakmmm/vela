@@ -706,3 +706,56 @@ int32_t vela_dialog_message_box(uint64_t h, const char *title, const char *body,
     if (!lookup_host(h)) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
     return fail_err(VELA_ERR_UNSUPPORTED, "dialog_message_box unsupported on Linux leaf shim");
 }
+
+int32_t vela_window_set_state(uint64_t h, uint64_t wid, int32_t state_op) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    if (state_op < VELA_WIN_OP_MINIMIZE || state_op > VELA_WIN_OP_ALWAYS_ON_TOP_OFF) {
+        return fail_err(VELA_ERR_INVALID_ARG, "invalid window state_op");
+    }
+    pthread_mutex_lock(&host->lock);
+    VelaWinSlot *s = find_win_locked(host, wid);
+    GtkWidget *w = s ? s->window : NULL;
+    pthread_mutex_unlock(&host->lock);
+    if (!w) return fail_err(VELA_ERR_INVALID_HANDLE, "unknown window");
+    switch (state_op) {
+        case VELA_WIN_OP_MINIMIZE: gtk_window_iconify(GTK_WINDOW(w)); break;
+        case VELA_WIN_OP_MAXIMIZE: gtk_window_maximize(GTK_WINDOW(w)); break;
+        case VELA_WIN_OP_RESTORE: gtk_window_deiconify(GTK_WINDOW(w)); gtk_window_unmaximize(GTK_WINDOW(w)); break;
+        case VELA_WIN_OP_FULLSCREEN_ENTER: gtk_window_fullscreen(GTK_WINDOW(w)); break;
+        case VELA_WIN_OP_FULLSCREEN_EXIT: gtk_window_unfullscreen(GTK_WINDOW(w)); break;
+        case VELA_WIN_OP_FOCUS: gtk_window_present(GTK_WINDOW(w)); break;
+        case VELA_WIN_OP_ALWAYS_ON_TOP_ON: gtk_window_set_keep_above(GTK_WINDOW(w), TRUE); break;
+        case VELA_WIN_OP_ALWAYS_ON_TOP_OFF: gtk_window_set_keep_above(GTK_WINDOW(w), FALSE); break;
+        default: return fail_err(VELA_ERR_INVALID_ARG, "invalid state_op");
+    }
+    return fail_err(VELA_OK, "");
+}
+
+int32_t vela_window_set_effect(uint64_t h, uint64_t wid, int32_t effect_kind) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    pthread_mutex_lock(&host->lock);
+    VelaWinSlot *s = find_win_locked(host, wid);
+    pthread_mutex_unlock(&host->lock);
+    if (!s) return fail_err(VELA_ERR_INVALID_HANDLE, "unknown window");
+    if (effect_kind == VELA_EFFECT_NONE) return fail_err(VELA_OK, "");
+    if (effect_kind < VELA_EFFECT_NONE || effect_kind > VELA_EFFECT_ACRYLIC) {
+        return fail_err(VELA_ERR_INVALID_ARG, "unknown effect_kind");
+    }
+    return fail_err(VELA_ERR_UNSUPPORTED, "blur/vibrancy/mica effects unsupported on Linux GTK3 leaf shim");
+}
+
+int32_t vela_platform_system_theme(uint64_t h) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return -VELA_ERR_INVALID_HANDLE; }
+    if (!is_main_thread(host)) { fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required"); return -VELA_ERR_NOT_MAIN_THREAD; }
+    if (!host->gtk_ready) { fail_err(VELA_OK, ""); return 0; }
+    gboolean prefer_dark = FALSE;
+    GtkSettings *settings = gtk_settings_get_default();
+    if (settings) g_object_get(settings, "gtk-application-prefer-dark-theme", &prefer_dark, NULL);
+    fail_err(VELA_OK, "");
+    return prefer_dark ? 1 : 0;
+}

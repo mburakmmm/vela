@@ -265,3 +265,15 @@ Executed identical-contract release builds (`benchmarks/competitors/`) on `Mac16
 - **Active-Window WebKit XPC Helper RSS Instrumentation (`benchmarks/competitors/vela_app/main.nox`, `run_comparison.nox`)**: Added live `_sample_webkit_xpc_rss_kib()` during the 1.5s active-window idle window and `webkit_xpc_active_vela_kib` reporting (`noxc check` + `vela-app` rebuilt; live benchmark run `NOT VERIFIED` until user requests benchmark).
 - **Linux Live WebKitGTK 4.1 Xvfb CI Probe (`tests/linux/xvfb_webview_probe.nox`, `.github/workflows/ci.yml`)**: Added live GTK + WebKitGTK `vela://app` echo probe and wired `xvfb-run -a` execution into `linux-native-abi` CI (`noxc check` passed locally; remote Linux CI execution `NOT VERIFIED` until pushed).
 - **Full Suite**: `noxc test tests/` -> **`27 passed, 0 failed (27 total)`**.
+
+
+## Active-Window WebKit XPC Memory Measurement & Faz 1 Package 1 (2026-12-05)
+
+- **Clean Benchmark with Live WebKit XPC Helper RSS ([`docs/performance/competitor-comparison-macos-arm64.md`](performance/competitor-comparison-macos-arm64.md))**:
+  - Observed active-window `WebKit.WebContent`/`Networking`/`GPU` XPC helper median RSS while Vela's hidden `WKWebView` window was alive: **`71.5 MiB` (`73,296 KiB`)** (baseline `0.0 MiB`, post-run `0.0 MiB`). Combined host (`69.5 MiB`) + XPC helpers (`71.5 MiB`) = **`141.0 MiB`** total footprint vs Electron 35 (`341.8 MiB` attributable tree, 3 children).
+  - Updated 10-round medians: **Vela** `0.83 MiB` / `0.30 MiB .tar.gz` | Cold p50 **`318 ms`** (vs Tauri `340 ms`, Wails `332 ms`, Electron `268 ms`) | IPC p50 **`89 us`**, p99 **`165 us`** (vs Tauri `710 us`, Wails `639 us`), `7619 req/s` | Host RSS **`69.5 MiB`**.
+- **Faz 1 Package 1 — Window Controls, Vibrancy Effects & System Theme (`0.11.x`)**:
+  - Added `vela_window_set_state`, `vela_window_set_effect`, and `vela_platform_system_theme` across `native/include/vela_platform.h`, `native/macos/vela_macos.m` (`NSVisualEffectView` `SIDEBAR`/`HUD`, `NSWindow` state ops, `effectiveAppearance` light/dark), `native/linux/vela_linux.c`, and `native/windows/vela_windows.cpp` (`ERR_UNSUPPORTED` on unimplemented backdrop effects), plus `vela/platform/{adapter,macos/adapter,linux/adapter,windows/adapter}.nox`.
+  - `./build/vela_abi_test` (ASan + UBSan): `vela_abi_test: PASS (ABI v1, caps=0xff)`.
+  - `tests/contract/macos_window_effects_test.nox`: `macos_window_effects_test: PASS (theme=0)` (`ALWAYS_ON_TOP`, `MAXIMIZE`/`RESTORE`, `VIBRANCY_SIDEBAR`/`HUD`, `NONE`, explicit `ERR_UNSUPPORTED` on `EFFECT_MICA`).
+  - `noxc test tests/`: **`28 passed, 0 failed (28 total)`**.

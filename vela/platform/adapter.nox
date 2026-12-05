@@ -21,6 +21,24 @@ WIN_FLAG_CUSTOM_CHROME: int = 2
 WIN_FLAG_HIDDEN: int = 4
 WIN_FLAG_EPHEMERAL_PROFILE: int = 8
 
+WIN_OP_MINIMIZE: int = 1
+WIN_OP_MAXIMIZE: int = 2
+WIN_OP_RESTORE: int = 3
+WIN_OP_FULLSCREEN_ENTER: int = 4
+WIN_OP_FULLSCREEN_EXIT: int = 5
+WIN_OP_FOCUS: int = 6
+WIN_OP_ALWAYS_ON_TOP_ON: int = 7
+WIN_OP_ALWAYS_ON_TOP_OFF: int = 8
+
+EFFECT_NONE: int = 0
+EFFECT_VIBRANCY_SIDEBAR: int = 1
+EFFECT_VIBRANCY_HUD: int = 2
+EFFECT_MICA: int = 3
+EFFECT_ACRYLIC: int = 4
+
+THEME_LIGHT: int = 0
+THEME_DARK: int = 1
+
 class PlatformEvent:
     kind: int
     native_window_handle: int

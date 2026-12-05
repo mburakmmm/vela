@@ -1,0 +1,38 @@
+# Live macOS Faz 1 contract test:
+# Verifies native NSWindow state ops (ALWAYS_ON_TOP, MAXIMIZE, RESTORE),
+# NSVisualEffectView vibrancy (SIDEBAR/HUD -> NONE), explicit ERR_UNSUPPORTED for MICA,
+# and live OS appearance detection (THEME_LIGHT / THEME_DARK).
+
+import nox.test
+from vela.core.errors import ERR_UNSUPPORTED, VelaError
+from vela.platform.adapter import EFFECT_MICA, EFFECT_NONE, EFFECT_VIBRANCY_HUD, EFFECT_VIBRANCY_SIDEBAR, THEME_DARK, THEME_LIGHT, WIN_FLAG_EPHEMERAL_PROFILE, WIN_FLAG_HIDDEN, WIN_FLAG_RESIZABLE, WIN_OP_ALWAYS_ON_TOP_OFF, WIN_OP_ALWAYS_ON_TOP_ON, WIN_OP_MAXIMIZE, WIN_OP_RESTORE
+from vela.platform.macos.adapter import MacOSPlatformAdapter
+
+mac: MacOSPlatformAdapter = MacOSPlatformAdapter()
+mac.start()
+
+wid: int = mac.create_window("Faz 1 Effects Probe", 480, 320, WIN_FLAG_HIDDEN + WIN_FLAG_RESIZABLE + WIN_FLAG_EPHEMERAL_PROFILE)
+nox.test.assert_true(wid > 0, "hidden NSWindow created")
+
+theme: int = mac.system_theme()
+nox.test.assert_true(theme == THEME_LIGHT or theme == THEME_DARK, "valid macOS system theme reported: " + str(theme))
+
+mac.set_window_state(wid, WIN_OP_ALWAYS_ON_TOP_ON)
+mac.set_window_state(wid, WIN_OP_ALWAYS_ON_TOP_OFF)
+mac.set_window_state(wid, WIN_OP_MAXIMIZE)
+mac.set_window_state(wid, WIN_OP_RESTORE)
+
+mac.set_window_effect(wid, EFFECT_VIBRANCY_SIDEBAR)
+mac.set_window_effect(wid, EFFECT_VIBRANCY_HUD)
+mac.set_window_effect(wid, EFFECT_NONE)
+
+mica_unsup: bool = False
+try:
+    mac.set_window_effect(wid, EFFECT_MICA)
+except VelaError as ve:
+    mica_unsup = ve.code == ERR_UNSUPPORTED
+nox.test.assert_true(mica_unsup, "MICA raises explicit ERR_UNSUPPORTED on macOS")
+
+mac.destroy_window(wid)
+mac.shutdown()
+print("macos_window_effects_test: PASS (theme=" + str(theme) + ")")

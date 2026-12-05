@@ -936,4 +936,62 @@ VELA_API int32_t vela_dialog_message_box(uint64_t h, const char *title, const ch
     return fail_err(VELA_ERR_UNSUPPORTED, "dialog_message_box unsupported on Windows leaf shim");
 }
 
+VELA_API int32_t vela_window_set_state(uint64_t h, uint64_t wid, int32_t state_op) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    if (state_op < VELA_WIN_OP_MINIMIZE || state_op > VELA_WIN_OP_ALWAYS_ON_TOP_OFF) {
+        return fail_err(VELA_ERR_INVALID_ARG, "invalid window state_op");
+    }
+    EnterCriticalSection(&host->lock);
+    VelaWinSlot *s = find_win_locked(host, wid);
+    HWND hwnd = s ? s->hwnd : NULL;
+    LeaveCriticalSection(&host->lock);
+    if (!hwnd) return fail_err(VELA_ERR_INVALID_HANDLE, "unknown window");
+    switch (state_op) {
+        case VELA_WIN_OP_MINIMIZE: ShowWindow(hwnd, SW_MINIMIZE); break;
+        case VELA_WIN_OP_MAXIMIZE: ShowWindow(hwnd, SW_MAXIMIZE); break;
+        case VELA_WIN_OP_RESTORE: ShowWindow(hwnd, SW_RESTORE); break;
+        case VELA_WIN_OP_FULLSCREEN_ENTER: ShowWindow(hwnd, SW_MAXIMIZE); break;
+        case VELA_WIN_OP_FULLSCREEN_EXIT: ShowWindow(hwnd, SW_RESTORE); break;
+        case VELA_WIN_OP_FOCUS: SetForegroundWindow(hwnd); break;
+        case VELA_WIN_OP_ALWAYS_ON_TOP_ON: SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); break;
+        case VELA_WIN_OP_ALWAYS_ON_TOP_OFF: SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); break;
+        default: return fail_err(VELA_ERR_INVALID_ARG, "invalid state_op");
+    }
+    return fail_err(VELA_OK, "");
+}
+
+VELA_API int32_t vela_window_set_effect(uint64_t h, uint64_t wid, int32_t effect_kind) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    EnterCriticalSection(&host->lock);
+    VelaWinSlot *s = find_win_locked(host, wid);
+    LeaveCriticalSection(&host->lock);
+    if (!s) return fail_err(VELA_ERR_INVALID_HANDLE, "unknown window");
+    if (effect_kind == VELA_EFFECT_NONE) return fail_err(VELA_OK, "");
+    if (effect_kind < VELA_EFFECT_NONE || effect_kind > VELA_EFFECT_ACRYLIC) {
+        return fail_err(VELA_ERR_INVALID_ARG, "unknown effect_kind");
+    }
+    return fail_err(VELA_ERR_UNSUPPORTED, "DWM backdrop effects not yet wired on Windows leaf shim");
+}
+
+VELA_API int32_t vela_platform_system_theme(uint64_t h) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return -VELA_ERR_INVALID_HANDLE; }
+    if (!is_main_thread(host)) { fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required"); return -VELA_ERR_NOT_MAIN_THREAD; }
+    typedef LONG (WINAPI *PFN_RegGetValueW)(HKEY, LPCWSTR, LPCWSTR, DWORD, LPDWORD, PVOID, LPDWORD);
+    HMODULE adv = GetModuleHandleW(L"Advapi32.dll");
+    if (!adv) adv = LoadLibraryW(L"Advapi32.dll");
+    PFN_RegGetValueW pReg = adv ? (PFN_RegGetValueW)GetProcAddress(adv, "RegGetValueW") : NULL;
+    DWORD light = 1;
+    DWORD sz = sizeof(DWORD);
+    if (pReg) {
+        pReg(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme", 0x00000010u, NULL, &light, &sz);
+    }
+    fail_err(VELA_OK, "");
+    return (light == 0) ? 1 : 0;
+}
+
 } /* extern "C" */

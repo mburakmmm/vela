@@ -172,14 +172,15 @@ Kaynak yol haritası: [`ROADMAP.md`](ROADMAP.md) (Tauri 2.x işlevsellik kapsam�
 - [x] Binary-safe `vela embed` & `AssetProvider.register_base64` (`.png`, `.wasm`, `.woff2`, NUL bayt birebir `sha256` + `byte_len` doğrulaması: `tests/unit/codegen_embed_test.nox`)
 - [x] Async IPC stres & hata aktarımı kapısı (`tests/contract/async_ipc_stress_test.nox`: 64 eşzamanlı görev, `wake_calls=96`, 65. istek `ERR_RATE_LIMITED`, 32 görevlik navigasyon iptal fırtınası)
 - [x] Binary ikili updater izin (`preserve_exec_bit` / `chmod 755`), gömülü NUL yedekleme & otomatik bütünlük geri alma (`verify_post_update_or_rollback` — `tests/unit/updater_ed25519_test.nox`)
-- [ ] `NOT VERIFIED` Aktif pencere sırasında `WKWebView` XPC helper (`WebContent`/`Networking`/`GPU`) toplam RAM ölçümü (enstrümantasyon `vela_app` ve `run_comparison.nox`'a eklendi; benchmark çalıştırma onayı bekleniyor)
+- [x] Aktif pencere sırasında `WKWebView` XPC helper (`WebContent`/`Networking`/`GPU`) toplam RAM ölçümü: `baseline 0.0 MiB`, **aktif pencere medyan `71.5 MiB` (`73,296 KiB`)**, `post-run 0.0 MiB` (`docs/performance/competitor-comparison-macos-arm64.md` — toplam `141.0 MiB` vs Electron `341.8 MiB`)
 - [ ] `NOT VERIFIED` Linux Xvfb canlı WebKitGTK 4.1 (`tests/linux/xvfb_webview_probe.nox` CI'a bağlandı; uzak GitHub Actions sonucu bekleniyor) ve gerçek Windows (`WebView2`) canlı WebView testi + optimize edilmiş Tauri A/B kıyası
 - [ ] `NOT VERIFIED` Gerçek imzalı ikili `.app`/Windows kullanımda-dosya updater akışı ve gerçek NNI dinamik eklenti yükleme yaşam döngüsü
 
 ### Faz 1 (`0.11.x`) — Gelişmiş Pencere & UI Yönetimi
-- [ ] `vela.window` tam yaşam döngüsü (minimize, maximize, fullscreen, focus, always-on-top, bounds/state)
+- [x] `vela.window` pencere durum kontrolleri (`minimize`, `maximize`, `restore`, `fullscreen`, `focus`, `always-on-top` — `vela_window_set_state` 3 OS yaprak ABI + macOS canlı testi)
+- [x] `vela.effects` & `vela.theme` (`NSVisualEffectView` macOS vibrancy `SIDEBAR`/`HUD`/`NONE`, `MICA`/`ACRYLIC` üzerinde açık `ERR_UNSUPPORTED`, `vela_platform_system_theme` 3 OS + `tests/contract/macos_window_effects_test.nox`)
 - [ ] `vela.webview` (zoom, cookies, print, download izolasyonu, navigation kontrolleri)
-- [ ] `vela.menu`, `vela.tray`, `vela.effects` (macOS vibrancy, Windows Mica/blur), `vela.screen`, `vela.theme`, `vela.dragdrop`
+- [ ] `vela.menu`, `vela.tray`, `vela.screen`, `vela.dragdrop` canlı OS yaprak köprüleri
 
 ### Faz 2 & Faz 3 (`0.12.x–0.14.x`) — Modüler Resmi Plugin Ekosistemi & SDK
 - [ ] Dosya & veri plugin'leri: `vela-fs`, `vela-dialog`, `vela-clipboard`, `vela-store`, `vela-sql`, `vela-secure-store`, `vela-keychain`, `vela-persisted-scope`

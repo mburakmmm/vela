@@ -74,6 +74,27 @@ enum VelaEventKind {
     VELA_EVENT_RENDERER_CRASHED = 5
 };
 
+/* Window state operations for vela_window_set_state(). */
+enum VelaWindowStateOp {
+    VELA_WIN_OP_MINIMIZE = 1,
+    VELA_WIN_OP_MAXIMIZE = 2,
+    VELA_WIN_OP_RESTORE = 3,
+    VELA_WIN_OP_FULLSCREEN_ENTER = 4,
+    VELA_WIN_OP_FULLSCREEN_EXIT = 5,
+    VELA_WIN_OP_FOCUS = 6,
+    VELA_WIN_OP_ALWAYS_ON_TOP_ON = 7,
+    VELA_WIN_OP_ALWAYS_ON_TOP_OFF = 8
+};
+
+/* Platform window visual effects for vela_window_set_effect(). */
+enum VelaWindowEffect {
+    VELA_EFFECT_NONE = 0,
+    VELA_EFFECT_VIBRANCY_SIDEBAR = 1,
+    VELA_EFFECT_VIBRANCY_HUD = 2,
+    VELA_EFFECT_MICA = 3,
+    VELA_EFFECT_ACRYLIC = 4
+};
+
 /* ABI & diagnostics (caller thread: any). */
 VELA_API uint32_t vela_platform_abi_version(void);
 VELA_API int32_t vela_platform_probe_capabilities(uint32_t *out_flags);
@@ -120,6 +141,11 @@ VELA_API int32_t vela_clipboard_set_text(uint64_t host_handle, const char *utf8_
 VELA_API const char *vela_dialog_open_file(uint64_t host_handle, const char *title, int32_t multiple);
 VELA_API const char *vela_dialog_save_file(uint64_t host_handle, const char *title, const char *default_name);
 VELA_API int32_t vela_dialog_message_box(uint64_t host_handle, const char *title, const char *body, const char *kind);
+
+/* Faz 1 window state, visual effects, and system appearance (caller thread: OS main thread). */
+VELA_API int32_t vela_window_set_state(uint64_t host_handle, uint64_t window_id, int32_t state_op);
+VELA_API int32_t vela_window_set_effect(uint64_t host_handle, uint64_t window_id, int32_t effect_kind);
+VELA_API int32_t vela_platform_system_theme(uint64_t host_handle);
 
 #ifdef __cplusplus
 }
