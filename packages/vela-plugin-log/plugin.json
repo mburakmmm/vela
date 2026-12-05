@@ -9,5 +9,5 @@
   "commands": ["log.write", "log.flush"],
   "platforms": ["macos-arm64", "windows-x64", "linux-x64"],
   "description": "Structured redacting application logger with bounded rotation",
-  "license": "Apache-2.0"
+  "license": "MIT"
 }

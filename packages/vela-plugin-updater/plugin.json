@@ -9,5 +9,5 @@
   "commands": ["updater.check", "updater.verify", "updater.apply"],
   "platforms": ["macos-arm64", "windows-x64", "linux-x64"],
   "description": "Ed25519 signed updater with SHA-256 verification and atomic rollback",
-  "license": "Apache-2.0"
+  "license": "MIT"
 }

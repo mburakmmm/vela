@@ -8,7 +8,7 @@ import nox.test
 from vela.core.errors import ERR_INVALID_CONFIG, ERR_INVALID_STATE, VelaError
 from vela.plugin.sdk import PLUGIN_EXEC_IN_PROCESS, PLUGIN_EXEC_NNI, PLUGIN_EXEC_WASM, PluginAuditReport, VelaPluginSpec, audit_plugin_manifest, parse_plugin_manifest_json, scaffold_plugin_package
 
-valid_raw: str = "{\n  \"schema_version\": 1,\n  \"plugin_id\": \"notes-sync\",\n  \"version\": \"0.2.0\",\n  \"api_version\": 1,\n  \"execution_model\": \"wasm\",\n  \"entry\": \"src/plugin.nox\",\n  \"permissions\": [\"notes-sync.read\", \"storage:app\"],\n  \"commands\": [\"notes_sync.pull\", \"notes_sync.push\"],\n  \"platforms\": [\"macos-arm64\", \"windows-x64\", \"linux-x64\"],\n  \"license\": \"Apache-2.0\"\n}"
+valid_raw: str = "{\n  \"schema_version\": 1,\n  \"plugin_id\": \"notes-sync\",\n  \"version\": \"0.2.0\",\n  \"api_version\": 1,\n  \"execution_model\": \"wasm\",\n  \"entry\": \"src/plugin.nox\",\n  \"permissions\": [\"notes-sync.read\", \"storage:app\"],\n  \"commands\": [\"notes_sync.pull\", \"notes_sync.push\"],\n  \"platforms\": [\"macos-arm64\", \"windows-x64\", \"linux-x64\"],\n  \"license\": \"MIT\"\n}"
 
 spec: VelaPluginSpec = parse_plugin_manifest_json(valid_raw)
 nox.test.assert_true(spec.plugin_id == "notes-sync", "plugin_id parsed")

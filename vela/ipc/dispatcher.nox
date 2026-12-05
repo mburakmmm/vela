@@ -144,8 +144,10 @@ class CommandDispatcher:
 
     def clear_view_limits(self, webview_id: int) -> None:
         if webview_id in self.buckets:
-            b: _ViewBucket = self.buckets[webview_id]
-            b.in_flight = 0
+            del self.buckets[webview_id]
+
+    def active_bucket_count(self) -> int:
+        return len(self.buckets)
 
     def _consume_rate_limit(self, webview_id: int, now_ms: int) -> bool:
         max_tokens: int = self.rate_burst * 1000

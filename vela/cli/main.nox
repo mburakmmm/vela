@@ -17,14 +17,14 @@ from vela.codegen.embed import write_or_check_embedded_assets
 from vela.codegen.generator import write_or_check_bindings
 from vela.core.config import AppConfig, parse_app_config_json
 from vela.core.errors import VelaError
-from vela.packager.linux import DEFAULT_LINUX_ICON_PATH, render_appimage_apprun, render_deb_control, render_desktop_entry, render_rpm_spec
+from vela.packager.linux import DEFAULT_LINUX_ICON_PATH, package_linux_deb, render_appimage_apprun, render_deb_control, render_desktop_entry, render_rpm_spec
 from vela.packager.macos import DEFAULT_MACOS_ICON_PATH, MacOSBundleSpec, create_macos_dmg, package_macos_app, resolve_macos_icon_path, sign_macos_bundle, verify_macos_dmg, verify_macos_signature
 from vela.packager.sbom import write_sbom_bundle
 from vela.packager.windows import DEFAULT_WINDOWS_ICON_PATH, render_nsis_script, render_windows_manifest, render_wix_msi_manifest
 from vela.plugin.registry import OfficialPluginEntry, add_plugin_to_project, list_project_plugins, official_plugin_catalog, remove_plugin_from_project, set_plugin_enabled
 from vela.plugin.sdk import PluginAuditReport, VelaPluginSpec, audit_plugin_manifest, parse_plugin_manifest_json, scaffold_plugin_package
 
-VELA_CLI_VERSION: str = "0.15.0"
+VELA_CLI_VERSION: str = "0.16.0"
 
 def _resolve_exe(prog: str) -> str:
     if nox.strings.contains(prog, "/") or nox.strings.contains(prog, "\\"):
@@ -83,7 +83,7 @@ def _print_help() -> None:
     print("  vela package|bundle --format macos-app|macos-dmg|windows-nsis|windows-msi|linux-deb|linux-rpm|linux-appimage --name <name> [--out-dir <dir>] [--bin <path>] [--icon <path>]")
     print("  vela sign <bundle_or_bin> [--identity <id>]")
     print("  vela verify <bundle_or_dmg>")
-    print("  vela sbom [--out <path>] [--artifacts <a,b,c>]")
+    print("  vela sbom [--out <path>] [--artifacts <a,b,c>] [--dir <project_dir>]")
     print("  vela plugin new <plugin_id> [--model in-process|nni|wasm] [--dir <path>]")
     print("  vela plugin list [--dir <path>] [--json]")
     print("  vela plugin add|remove <plugin_id> [--dir <path>]")
@@ -447,13 +447,17 @@ def _cmd_package(argc: int) -> int:
             lin_icon_src: str = nox.strings.trim(icon_path)
             if len(lin_icon_src) == 0 and nox.fs.is_file(DEFAULT_LINUX_ICON_PATH):
                 lin_icon_src = DEFAULT_LINUX_ICON_PATH
+            if nox.fs.is_file("/usr/bin/dpkg-deb") and nox.fs.is_file(bin_path):
+                deb_out: str = package_linux_deb(name, version, bundle_id, bin_path, out_dir, "amd64", lin_icon_src)
+                print("vela package: created " + deb_out)
+                return 0
             if len(lin_icon_src) > 0:
                 if not nox.fs.is_file(lin_icon_src):
                     raise VelaError(ERR_INVALID_CONFIG, "icon_path not found: " + lin_icon_src)
                 nox.fs.copy(lin_icon_src, nox.path.join(out_dir, bundle_id + ".png"))
             nox.fs.write_string_atomic(nox.path.join(out_dir, name + ".desktop"), render_desktop_entry(name, bundle_id, nox.strings.lower(name)))
             nox.fs.write_string_atomic(nox.path.join(out_dir, "control"), render_deb_control(name, version, "amd64"))
-            print("vela package: generated Linux .desktop + control in " + out_dir + " (Linux package install NOT VERIFIED)")
+            print("vela package: generated Linux .desktop + control in " + out_dir + " (Linux .deb build skipped: dpkg-deb or binary unavailable)")
             return 0
         if fmt == "linux-rpm":
             if not nox.fs.is_dir(out_dir):
@@ -735,6 +739,7 @@ def _cmd_verify(argc: int) -> int:
 def _cmd_sbom(argc: int) -> int:
     out_path: str = "build/vela.cdx.json"
     arts_raw: str = ""
+    project_dir: str = "."
     i: int = 2
     while i < argc:
         a: str = nox.os.arg(i)
@@ -743,6 +748,9 @@ def _cmd_sbom(argc: int) -> int:
             i = i + 2
         elif a == "--artifacts" and i + 1 < argc:
             arts_raw = nox.os.arg(i + 1)
+            i = i + 2
+        elif a == "--dir" and i + 1 < argc:
+            project_dir = nox.os.arg(i + 1)
             i = i + 2
         else:
             print("vela sbom: unknown argument: " + a)
@@ -759,7 +767,7 @@ def _cmd_sbom(argc: int) -> int:
     else:
         artifacts = ["nox.json", "LICENSE", "NOTICE", "build/vela", "build/libvela_macos.dylib"]
     try:
-        written: str = write_sbom_bundle(out_path, "vela", VELA_CLI_VERSION, _run_probe("noxc", ["--version"]), artifacts)
+        written: str = write_sbom_bundle(out_path, "vela", VELA_CLI_VERSION, _run_probe("noxc", ["--version"]), artifacts, project_dir)
         print("vela sbom: wrote CycloneDX 1.5 SBOM to " + written)
         return 0
     except VelaError as ve:

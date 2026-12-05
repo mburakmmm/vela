@@ -6,7 +6,7 @@ import nox.json
 import nox.path
 import nox.strings
 from vela.core.errors import ERR_INVALID_CONFIG, VelaError
-from vela.plugin.registry import OfficialPluginEntry, official_plugin_catalog
+from vela.plugin.registry import InstalledPluginRecord, OfficialPluginEntry, PLUGINS_CONFIG_FILENAME, official_plugin_catalog, read_installed_plugins
 
 def _validate_artifact_path(p: str) -> str:
     t: str = nox.strings.trim(p)
@@ -43,7 +43,25 @@ def generate_sha256_manifest(artifact_paths: list[str]) -> str:
             lines.append(digest + "  " + p)
     return nox.strings.join(lines, "\n") + ("\n" if len(lines) > 0 else "")
 
-def generate_cyclonedx_sbom_json(project_name: str, version: str, nox_version: str, artifact_paths: list[str]) -> str:
+def _plugin_component_json(plugin_id: str, version: str, package_path: str, has_enabled: bool, enabled: bool) -> str:
+    mpath: str = nox.path.join(package_path, "plugin.json")
+    epath: str = nox.path.join(package_path, "src/plugin.nox")
+    hash_json: str = "[]"
+    props: list[str] = []
+    if nox.fs.is_file(mpath):
+        mdigest: str = nox.strings.lower(nox.crypto.sha256(nox.fs.read_to_string(mpath)))
+        hash_json = "[{\"alg\":\"SHA-256\",\"content\":" + nox.json.dump_string(mdigest) + "}]"
+        props.append("{\"name\":\"vela:manifest_sha256\",\"value\":" + nox.json.dump_string(mdigest) + "}")
+    if nox.fs.is_file(epath):
+        edigest: str = nox.strings.lower(nox.crypto.sha256(nox.fs.read_to_string(epath)))
+        props.append("{\"name\":\"vela:entry_sha256\",\"value\":" + nox.json.dump_string(edigest) + "}")
+    if has_enabled:
+        en_s: str = "true" if enabled else "false"
+        props.append("{\"name\":\"vela:enabled\",\"value\":\"" + en_s + "\"}")
+    props_json: str = "[" + nox.strings.join(props, ",") + "]"
+    return "    {\"type\":\"library\",\"name\":" + nox.json.dump_string("vela-plugin-" + plugin_id) + ",\"version\":" + nox.json.dump_string(version) + ",\"hashes\":" + hash_json + ",\"properties\":" + props_json + "}"
+
+def generate_cyclonedx_sbom_json(project_name: str, version: str, nox_version: str, artifact_paths: list[str], project_dir: str = "") -> str:
     if len(nox.strings.trim(project_name)) == 0 or len(nox.strings.trim(version)) == 0:
         raise VelaError(ERR_INVALID_CONFIG, "project_name and version required for SBOM")
 
@@ -57,25 +75,28 @@ def generate_cyclonedx_sbom_json(project_name: str, version: str, nox_version: s
             comp: str = "    {\"type\":\"file\",\"name\":" + nox.json.dump_string(p) + ",\"version\":" + nox.json.dump_string(version) + ",\"hashes\":[{\"alg\":\"SHA-256\",\"content\":" + nox.json.dump_string(digest) + "}]}"
             components.append(comp)
 
-    cat: list[OfficialPluginEntry] = official_plugin_catalog()
-    pi: int = 0
-    while pi < len(cat):
-        ent: OfficialPluginEntry = cat[pi]
-        pi = pi + 1
-        mpath: str = nox.path.join(ent.package_path, "plugin.json")
-        hash_json: str = "[]"
-        if nox.fs.is_file(mpath):
-            mdigest: str = nox.strings.lower(nox.crypto.sha256(nox.fs.read_to_string(mpath)))
-            hash_json = "[{\"alg\":\"SHA-256\",\"content\":" + nox.json.dump_string(mdigest) + "}]"
-        pcomp: str = "    {\"type\":\"library\",\"name\":" + nox.json.dump_string("vela-plugin-" + ent.plugin_id) + ",\"version\":" + nox.json.dump_string(ent.version) + ",\"hashes\":" + hash_json + "}"
-        components.append(pcomp)
+    pdir: str = nox.strings.trim(project_dir)
+    if len(pdir) > 0 and nox.fs.is_file(nox.path.join(pdir, PLUGINS_CONFIG_FILENAME)):
+        installed: list[InstalledPluginRecord] = read_installed_plugins(pdir)
+        ii: int = 0
+        while ii < len(installed):
+            rec: InstalledPluginRecord = installed[ii]
+            ii = ii + 1
+            components.append(_plugin_component_json(rec.plugin_id, rec.version, rec.package_path, True, rec.enabled))
+    else:
+        cat: list[OfficialPluginEntry] = official_plugin_catalog()
+        pi: int = 0
+        while pi < len(cat):
+            ent: OfficialPluginEntry = cat[pi]
+            pi = pi + 1
+            components.append(_plugin_component_json(ent.plugin_id, ent.version, ent.package_path, False, False))
 
-    meta: str = "\"metadata\":{\"tools\":[{\"vendor\":\"Nox\",\"name\":\"noxc\",\"version\":" + nox.json.dump_string(nox_version) + "}],\"component\":{\"type\":\"framework\",\"name\":" + nox.json.dump_string(project_name) + ",\"version\":" + nox.json.dump_string(version) + ",\"licenses\":[{\"license\":{\"id\":\"Apache-2.0\"}}]}}"
+    meta: str = "\"metadata\":{\"tools\":[{\"vendor\":\"Nox\",\"name\":\"noxc\",\"version\":" + nox.json.dump_string(nox_version) + "}],\"component\":{\"type\":\"framework\",\"name\":" + nox.json.dump_string(project_name) + ",\"version\":" + nox.json.dump_string(version) + ",\"licenses\":[{\"license\":{\"id\":\"MIT\"}}]}}"
     return "{\n  \"bomFormat\": \"CycloneDX\",\n  \"specVersion\": \"1.5\",\n  \"version\": 1,\n  " + meta + ",\n  \"components\": [\n" + nox.strings.join(components, ",\n") + "\n  ]\n}\n"
 
-def write_sbom_bundle(out_json_path: str, project_name: str, version: str, nox_version: str, artifact_paths: list[str]) -> str:
+def write_sbom_bundle(out_json_path: str, project_name: str, version: str, nox_version: str, artifact_paths: list[str], project_dir: str = "") -> str:
     target: str = _validate_artifact_path(out_json_path)
     _ensure_parent_dir(target)
-    sbom: str = generate_cyclonedx_sbom_json(project_name, version, nox_version, artifact_paths)
+    sbom: str = generate_cyclonedx_sbom_json(project_name, version, nox_version, artifact_paths, project_dir)
     nox.fs.write_string_atomic(target, sbom)
     return target

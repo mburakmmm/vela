@@ -9,5 +9,5 @@
   "commands": ["single_instance.acquire", "single_instance.focus_primary"],
   "platforms": ["macos-arm64", "windows-x64", "linux-x64"],
   "description": "Deterministic single-instance lock and primary window activation",
-  "license": "Apache-2.0"
+  "license": "MIT"
 }

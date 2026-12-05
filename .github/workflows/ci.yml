@@ -99,6 +99,7 @@ jobs:
             vela/plugin/manager.nox \
             vela/plugin/sdk.nox \
             vela/plugin/registry.nox \
+            vela/plugin/official_handlers.nox \
             vela/plugin/runtime.nox \
             vela/services/screen.nox \
             vela/webview/policy.nox \
@@ -296,6 +297,13 @@ jobs:
             exit "$rc"
           fi
 
+      - name: Build real Linux .deb package and inspect contents
+        run: |
+          noxc build -o build/vela vela/cli/main.nox
+          ./build/vela package --format linux-deb --name VelaDemo --version 0.16.0 --id dev.vela.demo --bin build/vela --out-dir build/deb_out
+          dpkg-deb --info build/deb_out/velademo_0.16.0_amd64.deb
+          dpkg-deb --contents build/deb_out/velademo_0.16.0_amd64.deb
+
   windows-native-abi:
     name: Windows Leaf Shim (Win32 + WebView2) & C ABI
     runs-on: windows-latest
@@ -329,9 +337,16 @@ jobs:
       - name: Compile Windows Win32/WebView2 leaf shim & run C ABI test
         shell: cmd
         run: |
+          copy build\wv2\build\native\x64\WebView2Loader.dll build\WebView2Loader.dll
           cl.exe /nologo /LD /EHsc /W3 /DVELA_BUILDING_DLL /DVELA_HAS_WEBVIEW2 /I native\include /I build\wv2\build\native\include native\windows\vela_windows.cpp /link /OUT:build\vela_windows.dll /IMPLIB:build\vela_windows.lib
           cl.exe /nologo /W3 /I native\include tests\abi\vela_abi_test.c build\vela_windows.lib /Fe:build\vela_abi_test.exe
           build\vela_abi_test.exe
 
-      - name: Type-check Windows Nox adapter
-        run: noxc check vela/platform/windows/adapter.nox
+      - name: Type-check Windows Nox adapter & run live WebView2 IPC probe
+        shell: powershell
+        run: |
+          $env:PATH = "$PWD\build;$env:PATH"
+          noxc check vela/platform/windows/adapter.nox
+          noxc check tests/windows/webview2_live_probe.nox
+          noxc build -o build\webview2_probe.exe tests/windows/webview2_live_probe.nox
+          .\build\webview2_probe.exe

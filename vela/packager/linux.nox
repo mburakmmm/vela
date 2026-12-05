@@ -1,7 +1,11 @@
-# Vela Linux .desktop and Debian package control generator (Linux host execution NOT VERIFIED).
+# Vela Linux .desktop, Debian (.deb) package builder, AppImage & RPM helpers.
 
+import nox.fs
+import nox.path
+import nox.process
 import nox.strings
-from vela.core.errors import ERR_INVALID_CONFIG, VelaError
+from nox.process import Command, Output, ProcessError
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_PLATFORM, ERR_UNSUPPORTED, VelaError
 
 DEFAULT_LINUX_ICON_PATH: str = "assets/brand/vela-icon-512.png"
 
@@ -27,4 +31,97 @@ def render_rpm_spec(pkg_name: str, version: str, arch: str = "x86_64") -> str:
     if len(nox.strings.trim(pkg_name)) == 0 or len(nox.strings.trim(version)) == 0:
         raise VelaError(ERR_INVALID_CONFIG, "pkg_name and version required for RPM spec")
     low: str = nox.strings.lower(pkg_name)
-    return "Name:           " + low + "\n" + "Version:        " + version + "\n" + "Release:        1%{?dist}\n" + "Summary:        " + pkg_name + " desktop application built with Vela\n" + "License:        Apache-2.0\n" + "BuildArch:      " + arch + "\n" + "Requires:       webkit2gtk4.1, gtk3, xdg-desktop-portal\n\n" + "%description\n" + pkg_name + " built with Vela and Nox.\n\n" + "%files\n" + "/usr/bin/" + low + "\n" + "/usr/share/applications/" + low + ".desktop\n"
+    return "Name:           " + low + "\n" + "Version:        " + version + "\n" + "Release:        1%{?dist}\n" + "Summary:        " + pkg_name + " desktop application built with Vela\n" + "License:        MIT\n" + "BuildArch:      " + arch + "\n" + "Requires:       webkit2gtk4.1, gtk3, xdg-desktop-portal\n\n" + "%description\n" + pkg_name + " built with Vela and Nox.\n\n" + "%files\n" + "/usr/bin/" + low + "\n" + "/usr/share/applications/" + low + ".desktop\n"
+
+def _ensure_dir_lin(dir_path: str) -> None:
+    if len(dir_path) == 0 or dir_path == "." or nox.fs.is_dir(dir_path):
+        return
+    parts: list[str] = nox.strings.split(dir_path, "/")
+    cur: str = ""
+    i: int = 0
+    while i < len(parts):
+        seg: str = parts[i]
+        i = i + 1
+        if len(seg) == 0:
+            if len(cur) == 0:
+                cur = "/"
+            continue
+        cur = seg if len(cur) == 0 else (("/" + seg) if cur == "/" else (cur + "/" + seg))
+        if cur != "." and not nox.fs.is_dir(cur):
+            nox.fs.create_dir(cur)
+
+def _rm_tree_lin(dir_path: str) -> None:
+    if not nox.fs.is_dir(dir_path):
+        return
+    entries: list[str] = nox.fs.read_dir(dir_path)
+    i: int = 0
+    while i < len(entries):
+        sub: str = nox.path.join(dir_path, entries[i])
+        if nox.fs.is_dir(sub):
+            _rm_tree_lin(sub)
+        else:
+            nox.fs.remove_file(sub)
+        i = i + 1
+    nox.fs.remove_dir(dir_path)
+
+def package_linux_deb(pkg_name: str, version: str, app_id: str, binary_path: str, out_dir: str, arch: str = "amd64", icon_path: str = "") -> str:
+    if len(nox.strings.trim(pkg_name)) == 0 or len(nox.strings.trim(version)) == 0 or len(nox.strings.trim(app_id)) == 0:
+        raise VelaError(ERR_INVALID_CONFIG, "pkg_name, version, and app_id required for .deb package")
+    if nox.strings.contains(pkg_name, "..") or nox.strings.contains(pkg_name, "/"):
+        raise VelaError(ERR_INVALID_CONFIG, "invalid pkg_name for .deb package")
+    if not nox.fs.is_file(binary_path):
+        raise VelaError(ERR_INVALID_CONFIG, "linux binary not found: " + binary_path)
+    if not nox.fs.is_file("/usr/bin/dpkg-deb"):
+        raise VelaError(ERR_UNSUPPORTED, "/usr/bin/dpkg-deb unavailable on this host")
+
+    low: str = nox.strings.lower(pkg_name)
+    _ensure_dir_lin(out_dir)
+    stage_dir: str = nox.path.join(out_dir, low + "_" + version + "_" + arch + "_stage")
+    _rm_tree_lin(stage_dir)
+
+    debian_dir: str = nox.path.join(stage_dir, "DEBIAN")
+    bin_dir: str = nox.path.join(stage_dir, "usr/bin")
+    apps_dir: str = nox.path.join(stage_dir, "usr/share/applications")
+    _ensure_dir_lin(debian_dir)
+    _ensure_dir_lin(bin_dir)
+    _ensure_dir_lin(apps_dir)
+
+    nox.fs.write_string_atomic(nox.path.join(debian_dir, "control"), render_deb_control(pkg_name, version, arch))
+    nox.fs.write_string_atomic(nox.path.join(apps_dir, low + ".desktop"), render_desktop_entry(pkg_name, app_id, low))
+    target_bin: str = nox.path.join(bin_dir, low)
+    nox.fs.copy(binary_path, target_bin)
+
+    if len(nox.strings.trim(icon_path)) > 0:
+        if not nox.fs.is_file(icon_path):
+            raise VelaError(ERR_INVALID_CONFIG, "icon_path not found: " + icon_path)
+        icons_dir: str = nox.path.join(stage_dir, "usr/share/icons/hicolor/512x512/apps")
+        _ensure_dir_lin(icons_dir)
+        nox.fs.copy(icon_path, nox.path.join(icons_dir, app_id + ".png"))
+
+    if nox.fs.is_file("/bin/chmod"):
+        try:
+            ccmd: Command = Command("/bin/chmod")
+            ccmd.arg("755")
+            ccmd.arg(target_bin)
+            ccmd.run()
+        except ProcessError:
+            pass
+
+    out_deb: str = nox.path.join(out_dir, low + "_" + version + "_" + arch + ".deb")
+    if nox.fs.is_file(out_deb):
+        nox.fs.remove_file(out_deb)
+    try:
+        cmd: Command = Command("/usr/bin/dpkg-deb")
+        cmd.arg("--build")
+        cmd.arg(stage_dir)
+        cmd.arg(out_deb)
+        out: Output = cmd.run()
+        if not out.success() or not nox.fs.is_file(out_deb):
+            _rm_tree_lin(stage_dir)
+            raise VelaError(ERR_PLATFORM, "dpkg-deb failed: " + out.stderr)
+    except ProcessError as pe:
+        _rm_tree_lin(stage_dir)
+        raise VelaError(ERR_PLATFORM, "dpkg-deb invocation error: " + str(pe))
+
+    _rm_tree_lin(stage_dir)
+    return out_deb

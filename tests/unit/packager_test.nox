@@ -1,8 +1,8 @@
 import nox.fs
 import nox.strings
 import nox.test
-from vela.core.errors import ERR_INVALID_CONFIG, VelaError
-from vela.packager.linux import render_deb_control, render_desktop_entry
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_UNSUPPORTED, VelaError
+from vela.packager.linux import package_linux_deb, render_deb_control, render_desktop_entry
 from vela.packager.macos import DEFAULT_MACOS_ICON_PATH, MacOSBundleSpec, package_macos_app, render_entitlements_plist, render_info_plist
 from vela.packager.windows import render_nsis_script, render_windows_manifest
 
@@ -67,6 +67,26 @@ if nox.fs.is_file("assets/brand/vela-icon-256.png") and nox.fs.is_file("/usr/bin
     nox.fs.remove_dir(custom_dir + "/Contents/Resources")
     nox.fs.remove_dir(custom_dir + "/Contents")
     nox.fs.remove_dir(custom_dir)
+
+# 4. Linux .deb package contract (builds real .deb if dpkg-deb exists, or raises ERR_UNSUPPORTED cleanly)
+deb_missing_err: bool = False
+try:
+    package_linux_deb("TestVela", "0.16.0", "dev.vela.test", tmp_dist + "/nonexistent_bin", tmp_dist)
+except VelaError as ve2:
+    deb_missing_err = ve2.code == ERR_INVALID_CONFIG
+nox.test.assert_true(deb_missing_err, "missing binary rejected by package_linux_deb")
+
+if nox.fs.is_file("/usr/bin/dpkg-deb"):
+    deb_file: str = package_linux_deb("TestVela", "0.16.0", "dev.vela.test", dummy_bin, tmp_dist)
+    nox.test.assert_true(nox.fs.is_file(deb_file), "real .deb archive created")
+    nox.fs.remove_file(deb_file)
+else:
+    deb_unsup: bool = False
+    try:
+        package_linux_deb("TestVela", "0.16.0", "dev.vela.test", dummy_bin, tmp_dist)
+    except VelaError as ve3:
+        deb_unsup = ve3.code == ERR_UNSUPPORTED
+    nox.test.assert_true(deb_unsup, "missing dpkg-deb raises explicit ERR_UNSUPPORTED")
 
 # Cleanup temp packaging tree
 nox.fs.remove_file(app_dir + "/Contents/Info.plist")

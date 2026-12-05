@@ -113,6 +113,7 @@ nox.test.assert_true(fake.destroys == 1000, "all 1000 windows destroyed")
 nox.test.assert_true(app.events.active_count() == 0, "zero leaked event subscriptions")
 nox.test.assert_true(app.tasks.active_count() == 0, "zero active tasks remaining")
 nox.test.assert_true(len(app.in_flight_async) == 0, "zero in-flight async tasks remaining")
+nox.test.assert_eq_int(app.dispatcher.active_bucket_count(), 0, "zero leaked rate-limit buckets after 1000 cycles")
 
 app.shutdown()
 nox.test.assert_true(app.lifecycle.state == APP_CLOSED, "clean shutdown after 1000 cycles")

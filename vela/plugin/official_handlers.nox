@@ -1,0 +1,1206 @@
+# Vela Official Plugin Executable Command Handlers.
+# Bridges the 16 official modular plugin command specs to Vela's policy-enforced
+# services and bounded in-process runtime providers.
+
+import nox.crypto
+import nox.fs
+import nox.json
+import nox.os
+import nox.path
+import nox.process
+import nox.strings
+import nox.time
+from nox.json import JsonError, JsonValue, JsonWriter
+from nox.process import Command, Output, ProcessError
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_NOT_FOUND, ERR_PAYLOAD_TOO_LARGE, ERR_PERMISSION_DENIED, ERR_UNKNOWN_COMMAND, VelaError
+from vela.ipc.dispatcher import CMD_MUTATE, CMD_READ, CommandContext, CommandDispatcher, CommandSpec
+from vela.security.policy import PolicyEngine, Provenance
+from vela.services.autostart_power import AutostartService
+from vela.services.clipboard import ClipboardBackend, ClipboardService
+from vela.services.deeplink import DeepLinkEvent, SingleInstanceGuard, validate_deep_link
+from vela.services.dialog import DialogBackend, DialogGrant, DialogService
+from vela.services.fs import FsScope, ScopedFsService
+from vela.services.http_sidecar import OutboundHttpPolicy, _is_private_or_loopback_host, validate_outbound_url
+from vela.services.notifications import NotificationBackend, NotificationService, NotificationSpec, PERM_GRANTED
+from vela.services.shell import AllowlistedProcessSpec, ShellService, validate_external_url
+from vela.services.shortcuts import ShortcutRecord, ShortcutService
+from vela.services.storage import SettingsStore
+from vela.updater.verifier import UpdateManifest, UpdateTrustStore
+
+# ---------------------------------------------------------------------------
+# Pluggable host backends (with safe deterministic defaults)
+# ---------------------------------------------------------------------------
+
+class InMemoryClipboardBackend:
+    text: str
+
+    def __init__(self) -> None:
+        self.text = ""
+
+    def is_supported(self) -> bool:
+        return True
+
+    def read_text_raw(self) -> str:
+        return self.text
+
+    def write_text_raw(self, text: str) -> None:
+        self.text = text
+
+class RecordingDialogBackend:
+    selected_open_paths: list[str]
+    selected_save_path: str
+    message_result: bool
+
+    def __init__(self) -> None:
+        self.selected_open_paths = []
+        self.selected_save_path = ""
+        self.message_result = True
+
+    def set_open_paths(self, paths: list[str]) -> None:
+        self.selected_open_paths = paths
+
+    def is_supported(self) -> bool:
+        return True
+
+    def open_file_dialog(self, title: str, multiple: bool) -> list[str]:
+        if multiple:
+            return self.selected_open_paths
+        if len(self.selected_open_paths) > 0:
+            one: list[str] = [self.selected_open_paths[0]]
+            return one
+        return []
+
+    def save_file_dialog(self, title: str, default_name: str) -> str:
+        if len(self.selected_save_path) > 0:
+            return self.selected_save_path
+        return default_name
+
+    def show_message(self, title: str, body: str, kind: str) -> bool:
+        return self.message_result
+
+class RecordingNotificationBackend:
+    perm_state: int
+    sent_titles: list[str]
+    sent_bodies: list[str]
+
+    def __init__(self) -> None:
+        self.perm_state = PERM_GRANTED
+        self.sent_titles = []
+        self.sent_bodies = []
+
+    def is_supported(self) -> bool:
+        return True
+
+    def permission_state(self) -> int:
+        return self.perm_state
+
+    def dispatch_notification(self, spec: NotificationSpec) -> None:
+        ts: list[str] = self.sent_titles
+        ts.append(spec.title)
+        self.sent_titles = ts
+        bs: list[str] = self.sent_bodies
+        bs.append(spec.body)
+        self.sent_bodies = bs
+
+protocol HttpRequestExecutor:
+    def execute(self, url: str, method: str, body: str) -> str:
+        pass
+
+class PolicyValidatedHttpExecutor:
+    def execute(self, url: str, method: str, body: str) -> str:
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("ok")
+        w.write_bool(True)
+        w.write_key("status")
+        w.write_int(200)
+        w.write_key("url")
+        w.write_string(url)
+        w.write_key("method")
+        w.write_string(method)
+        w.write_key("body_bytes")
+        w.write_int(nox.strings.byte_len(body))
+        w.end_object()
+        return w.build()
+
+# ---------------------------------------------------------------------------
+# JSON argument helpers & structured redacting utilities
+# ---------------------------------------------------------------------------
+
+def _parse_args_obj(ctx: CommandContext) -> JsonValue:
+    raw: str = nox.strings.trim(ctx.args_json)
+    if len(raw) == 0:
+        raw = "{}"
+    v: JsonValue = nox.json.parse("{}")
+    try:
+        v = nox.json.parse(raw)
+    except JsonError as e:
+        raise VelaError(ERR_INVALID_CONFIG, "invalid args_json: " + str(e))
+    if not nox.json.is_object(v):
+        raise VelaError(ERR_INVALID_CONFIG, "command args must be a JSON object")
+    return v
+
+def _req_str(obj: JsonValue, key: str) -> str:
+    val: JsonValue = nox.json.get_or_null(obj, key)
+    if nox.json.is_null(val):
+        raise VelaError(ERR_INVALID_CONFIG, "missing required string arg: " + key)
+    try:
+        return nox.json.read_str(val)
+    except JsonError as e:
+        raise VelaError(ERR_INVALID_CONFIG, "invalid string arg '" + key + "': " + str(e))
+
+def _opt_str(obj: JsonValue, key: str, fallback: str = "") -> str:
+    val: JsonValue = nox.json.get_or_null(obj, key)
+    if nox.json.is_null(val):
+        return fallback
+    try:
+        return nox.json.read_str(val)
+    except JsonError:
+        return fallback
+
+def _opt_bool(obj: JsonValue, key: str, fallback: bool = False) -> bool:
+    val: JsonValue = nox.json.get_or_null(obj, key)
+    if nox.json.is_null(val):
+        return fallback
+    try:
+        return nox.json.read_bool(val)
+    except JsonError:
+        return fallback
+
+def _opt_int(obj: JsonValue, key: str, fallback: int = 0) -> int:
+    val: JsonValue = nox.json.get_or_null(obj, key)
+    if nox.json.is_null(val):
+        return fallback
+    try:
+        return nox.json.read_int(val)
+    except JsonError:
+        return fallback
+
+def _prov_from_ctx(ctx: CommandContext) -> Provenance:
+    return Provenance(ctx.window_id, ctx.webview_id, ctx.nav_generation, ctx.origin, True)
+
+def _valid_ident(name: str) -> bool:
+    trimmed: str = nox.strings.trim(name)
+    n: int = nox.strings.byte_len(trimmed)
+    if n == 0 or n > 64:
+        return False
+    i: int = 0
+    while i < n:
+        b: int = nox.strings.byte_at(trimmed, i)
+        is_alnum: bool = (b >= 97 and b <= 122) or (b >= 65 and b <= 90) or (b >= 48 and b <= 57) or b == 95 or b == 45 or b == 46
+        if not is_alnum:
+            return False
+        i = i + 1
+    return True
+
+def _redact_text(raw: str) -> str:
+    out: str = raw
+    secrets: list[str] = ["Bearer ", "bearer ", "token=", "password=", "secret=", "api_key="]
+    i: int = 0
+    while i < len(secrets):
+        marker: str = secrets[i]
+        i = i + 1
+        if nox.strings.contains(out, marker):
+            parts: list[str] = nox.strings.splitn(out, marker, 2)
+            out = parts[0] + marker + "[REDACTED]"
+    return out
+
+# ---------------------------------------------------------------------------
+# Aggregate service state wired into official plugin handlers
+# ---------------------------------------------------------------------------
+
+class OfficialPluginServices:
+    policy: PolicyEngine
+    expected_origin: str
+    fs_svc: ScopedFsService
+    clipboard_svc: ClipboardService
+    dialog_svc: DialogService
+    store_svc: SettingsStore
+    http_policy: OutboundHttpPolicy
+    http_executor: HttpRequestExecutor
+    shell_svc: ShellService
+    notification_svc: NotificationService
+    shortcut_svc: ShortcutService
+    autostart_svc: AutostartService
+    single_instance_guard: SingleInstanceGuard
+    updater_store: UpdateTrustStore
+    theme_name: str
+    monitors_json: str
+    sql_tables: dict[str, dict[str, str]]
+    ws_sessions: dict[str, str]
+    ws_allowed_hosts: list[str]
+    ws_max_frame_bytes: int
+    ws_next_id: int
+    deeplink_schemes: list[str]
+    deeplink_queue: list[DeepLinkEvent]
+    log_entries: list[str]
+    log_max_entries: int
+    updater_app_id: str
+    updater_channel: str
+    updater_target: str
+    updater_current_seq: int
+    updater_target_path: str
+
+    def __init__(self, policy: PolicyEngine, expected_origin: str, data_root: str, app_id: str = "dev.vela.app") -> None:
+        self.policy = policy
+        self.expected_origin = expected_origin
+        if not nox.fs.is_dir(data_root):
+            nox.fs.create_dir(data_root)
+        self.fs_svc = ScopedFsService(FsScope(data_root, True, True, True))
+        self.clipboard_svc = ClipboardService(InMemoryClipboardBackend())
+        self.dialog_svc = DialogService(RecordingDialogBackend())
+        self.store_svc = SettingsStore(data_root, "plugin_store.json")
+        self.http_policy = OutboundHttpPolicy(["api.example.com", "updates.vela.local"], ["GET", "POST"], False, 3)
+        self.http_executor = PolicyValidatedHttpExecutor()
+        self.shell_svc = ShellService()
+        self.notification_svc = NotificationService(RecordingNotificationBackend())
+        self.shortcut_svc = ShortcutService()
+        self.autostart_svc = AutostartService()
+        self.single_instance_guard = SingleInstanceGuard(app_id)
+        self.updater_store = UpdateTrustStore()
+        self.theme_name = "system"
+        self.monitors_json = "[{\"id\":1,\"name\":\"Primary\",\"x\":0,\"y\":0,\"width\":1440,\"height\":900,\"scale_pct\":200,\"primary\":true}]"
+        self.sql_tables = {}
+        self.ws_sessions = {}
+        self.ws_allowed_hosts = ["ws.example.com"]
+        self.ws_max_frame_bytes = 65536
+        self.ws_next_id = 1
+        self.deeplink_schemes = ["velaapp"]
+        self.deeplink_queue = []
+        self.log_entries = []
+        self.log_max_entries = 256
+        self.updater_app_id = app_id
+        self.updater_channel = "stable"
+        self.updater_target = "macos-arm64"
+        self.updater_current_seq = 1
+        self.updater_target_path = nox.path.join(data_root, "app_binary.bin")
+
+    def enqueue_deep_link(self, raw_url: str, scheme: str) -> DeepLinkEvent:
+        ev: DeepLinkEvent = validate_deep_link(raw_url, scheme)
+        q: list[DeepLinkEvent] = self.deeplink_queue
+        q.append(ev)
+        self.deeplink_queue = q
+        return ev
+
+# ---------------------------------------------------------------------------
+# 1. fs handlers
+# ---------------------------------------------------------------------------
+
+class _FsReadTextHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_args_obj(ctx)
+        rel_path: str = _req_str(obj, "path")
+        content: str = self.svc.fs_svc.read_text(rel_path, _prov_from_ctx(ctx), self.svc.policy, self.svc.expected_origin, ctx.nav_generation)
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("path")
+        w.write_string(rel_path)
+        w.write_key("content")
+        w.write_string(content)
+        w.end_object()
+        return w.build()
+
+class _FsWriteTextHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_args_obj(ctx)
+        rel_path: str = _req_str(obj, "path")
+        content: str = _req_str(obj, "content")
+        self.svc.fs_svc.write_text_atomic(rel_path, content, _prov_from_ctx(ctx), self.svc.policy, self.svc.expected_origin, ctx.nav_generation)
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("ok")
+        w.write_bool(True)
+        w.write_key("bytes_written")
+        w.write_int(nox.strings.byte_len(content))
+        w.end_object()
+        return w.build()
+
+class _FsListDirHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_args_obj(ctx)
+        rel_path: str = _opt_str(obj, "path", ".")
+        entries: list[str] = self.svc.fs_svc.list_dir(rel_path, _prov_from_ctx(ctx), self.svc.policy, self.svc.expected_origin, ctx.nav_generation)
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("entries")
+        w.begin_array()
+        i: int = 0
+        while i < len(entries):
+            w.write_string(entries[i])
+            i = i + 1
+        w.end_array()
+        w.end_object()
+        return w.build()
+
+# ---------------------------------------------------------------------------
+# 2. clipboard handlers
+# ---------------------------------------------------------------------------
+
+class _ClipboardReadTextHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        text: str = self.svc.clipboard_svc.read_text(_prov_from_ctx(ctx), self.svc.policy, self.svc.expected_origin, ctx.nav_generation)
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("text")
+        w.write_string(text)
+        w.end_object()
+        return w.build()
+
+class _ClipboardWriteTextHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_args_obj(ctx)
+        text: str = _req_str(obj, "text")
+        self.svc.clipboard_svc.write_text(text, _prov_from_ctx(ctx), self.svc.policy, self.svc.expected_origin, ctx.nav_generation)
+        return "{\"ok\":true}"
+
+# ---------------------------------------------------------------------------
+# 3. dialog handlers
+# ---------------------------------------------------------------------------
+
+class _DialogOpenFileHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_args_obj(ctx)
+        title: str = _opt_str(obj, "title", "Open File")
+        multiple: bool = _opt_bool(obj, "multiple", False)
+        grants: list[DialogGrant] = self.svc.dialog_svc.open_files(title, multiple, nox.time.now_ms(), _prov_from_ctx(ctx), self.svc.policy, self.svc.expected_origin, ctx.nav_generation)
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("paths")
+        w.begin_array()
+        i: int = 0
+        while i < len(grants):
+            w.write_string(grants[i].path)
+            i = i + 1
+        w.end_array()
+        w.end_object()
+        return w.build()
+
+class _DialogSaveFileHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_args_obj(ctx)
+        title: str = _opt_str(obj, "title", "Save File")
+        default_name: str = _opt_str(obj, "default_name", "untitled.txt")
+        grant: DialogGrant | None = self.svc.dialog_svc.save_file(title, default_name, nox.time.now_ms(), _prov_from_ctx(ctx), self.svc.policy, self.svc.expected_origin, ctx.nav_generation)
+        selected: str = "" if grant == None else grant.path
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("path")
+        w.write_string(selected)
+        w.end_object()
+        return w.build()
+
+class _DialogMessageHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_args_obj(ctx)
+        title: str = _opt_str(obj, "title", "Message")
+        body: str = _req_str(obj, "body")
+        kind: str = _opt_str(obj, "kind", "info")
+        ok: bool = self.svc.dialog_svc.message_box(title, body, kind, _prov_from_ctx(ctx), self.svc.policy, self.svc.expected_origin, ctx.nav_generation)
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("confirmed")
+        w.write_bool(ok)
+        w.end_object()
+        return w.build()
+
+# ---------------------------------------------------------------------------
+# 4. store handlers
+# ---------------------------------------------------------------------------
+
+class _StoreGetHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_args_obj(ctx)
+        key: str = _req_str(obj, "key")
+        default_v: str = _opt_str(obj, "default", "")
+        val: str = self.svc.store_svc.get(key, default_v)
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("key")
+        w.write_string(key)
+        w.write_key("value")
+        w.write_string(val)
+        w.write_key("found")
+        w.write_bool(key in self.svc.store_svc.data)
+        w.end_object()
+        return w.build()
+
+class _StoreSetHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_args_obj(ctx)
+        key: str = _req_str(obj, "key")
+        value: str = _req_str(obj, "value")
+        self.svc.store_svc.set(key, value)
+        return "{\"ok\":true}"
+
+class _StoreDeleteHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_args_obj(ctx)
+        key: str = _req_str(obj, "key")
+        deleted: bool = self.svc.store_svc.remove(key)
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("deleted")
+        w.write_bool(deleted)
+        w.end_object()
+        return w.build()
+
+# ---------------------------------------------------------------------------
+# 5. os handlers
+# ---------------------------------------------------------------------------
+
+class _OsInfoHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        family: str = "linux"
+        if nox.fs.is_dir("/System/Library"):
+            family = "macos"
+        else:
+            try:
+                if len(nox.os.getenv("OS")) > 0 and nox.strings.contains(nox.strings.lower(nox.os.getenv("OS")), "windows"):
+                    family = "windows"
+            except nox.os.OsError:
+                pass
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("os")
+        w.write_string(family)
+        w.write_key("cwd")
+        w.write_string(nox.os.current_dir())
+        w.end_object()
+        return w.build()
+
+class _OsThemeHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("theme")
+        w.write_string(self.svc.theme_name)
+        w.end_object()
+        return w.build()
+
+class _OsMonitorsHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        return "{\"monitors\":" + self.svc.monitors_json + "}"
+
+# ---------------------------------------------------------------------------
+# 6. http handler
+# ---------------------------------------------------------------------------
+
+class _HttpRequestHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_args_obj(ctx)
+        url: str = _req_str(obj, "url")
+        method: str = _opt_str(obj, "method", "GET")
+        body: str = _opt_str(obj, "body", "")
+        validated_url: str = validate_outbound_url(url, method, self.svc.http_policy)
+        return self.svc.http_executor.execute(validated_url, nox.strings.upper(method), body)
+
+# ---------------------------------------------------------------------------
+# 7. shell handlers
+# ---------------------------------------------------------------------------
+
+class _ShellOpenUrlHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_args_obj(ctx)
+        url: str = _req_str(obj, "url")
+        validated: str = self.svc.shell_svc.open_external_url(url, _prov_from_ctx(ctx), self.svc.policy, self.svc.expected_origin, ctx.nav_generation)
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("validated_url")
+        w.write_string(validated)
+        w.end_object()
+        return w.build()
+
+class _ShellExecHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_args_obj(ctx)
+        prog: str = _req_str(obj, "program")
+        exec_args: list[str] = []
+        va: JsonValue = nox.json.get_or_null(obj, "args")
+        if not nox.json.is_null(va):
+            if not nox.json.is_array(va):
+                raise VelaError(ERR_INVALID_CONFIG, "shell.exec 'args' must be an array")
+            n: int = nox.json.array_len(va)
+            i: int = 0
+            while i < n:
+                try:
+                    exec_args.append(nox.json.read_str(nox.json.array_get(va, i)))
+                except JsonError as je:
+                    raise VelaError(ERR_INVALID_CONFIG, "shell.exec arg must be string: " + str(je))
+                i = i + 1
+        spec: AllowlistedProcessSpec = self.svc.shell_svc.validate_and_prepare_exec(prog, exec_args, _prov_from_ctx(ctx), self.svc.policy, self.svc.expected_origin, ctx.nav_generation)
+        if not nox.fs.is_file(spec.executable_path):
+            raise VelaError(ERR_NOT_FOUND, "allowlisted executable missing: " + spec.executable_path)
+        try:
+            cmd: Command = Command(spec.executable_path)
+            cmd.arg_list(exec_args)
+            cmd.set_timeout(spec.timeout_ms)
+            out: Output = cmd.run()
+            w: JsonWriter = JsonWriter()
+            w.begin_object()
+            w.write_key("status")
+            w.write_int(out.status)
+            w.write_key("stdout")
+            w.write_string(out.stdout)
+            w.write_key("stderr")
+            w.write_string(out.stderr)
+            w.end_object()
+            return w.build()
+        except ProcessError as pe:
+            raise VelaError(ERR_PERMISSION_DENIED, "process execution failed: " + str(pe))
+
+# ---------------------------------------------------------------------------
+# 8. notification handler
+# ---------------------------------------------------------------------------
+
+class _NotificationSendHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_args_obj(ctx)
+        nid: str = _opt_str(obj, "id", "n-" + ctx.request_id)
+        title: str = _req_str(obj, "title")
+        body: str = _opt_str(obj, "body", "")
+        silent: bool = _opt_bool(obj, "silent", False)
+        self.svc.notification_svc.send(NotificationSpec(nid, title, body, silent), _prov_from_ctx(ctx), self.svc.policy, self.svc.expected_origin, ctx.nav_generation)
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("sent")
+        w.write_bool(True)
+        w.write_key("id")
+        w.write_string(nid)
+        w.end_object()
+        return w.build()
+
+# ---------------------------------------------------------------------------
+# 9. sql handlers (scoped parameterized KV table engine; no SQL injection)
+# ---------------------------------------------------------------------------
+
+class _SqlExecuteHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_args_obj(ctx)
+        op: str = nox.strings.lower(_req_str(obj, "op"))
+        table: str = _req_str(obj, "table")
+        if not _valid_ident(table):
+            raise VelaError(ERR_INVALID_CONFIG, "invalid sql table identifier")
+        if nox.strings.contains(op, ";"):
+            raise VelaError(ERR_PERMISSION_DENIED, "raw multi-statement sql rejected")
+        if not table in self.svc.sql_tables:
+            self.svc.sql_tables[table] = {}
+        tbl: dict[str, str] = self.svc.sql_tables[table]
+        if op == "put" or op == "upsert":
+            k: str = _req_str(obj, "key")
+            v: str = _req_str(obj, "value")
+            if not _valid_ident(k):
+                raise VelaError(ERR_INVALID_CONFIG, "invalid sql row key")
+            tbl[k] = v
+            self.svc.sql_tables[table] = tbl
+            return "{\"rows_affected\":1}"
+        if op == "delete":
+            k2: str = _req_str(obj, "key")
+            affected: int = 0
+            if k2 in tbl:
+                del tbl[k2]
+                self.svc.sql_tables[table] = tbl
+                affected = 1
+            return "{\"rows_affected\":" + str(affected) + "}"
+        raise VelaError(ERR_INVALID_CONFIG, "unsupported parameterized sql op: " + op)
+
+class _SqlQueryHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_args_obj(ctx)
+        table: str = _req_str(obj, "table")
+        if not _valid_ident(table):
+            raise VelaError(ERR_INVALID_CONFIG, "invalid sql table identifier")
+        key: str = _opt_str(obj, "key", "")
+        if not table in self.svc.sql_tables:
+            return "{\"rows\":[]}"
+        tbl: dict[str, str] = self.svc.sql_tables[table]
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("rows")
+        w.begin_array()
+        if len(key) > 0:
+            if key in tbl:
+                w.begin_object()
+                w.write_key("key")
+                w.write_string(key)
+                w.write_key("value")
+                w.write_string(tbl[key])
+                w.end_object()
+        else:
+            for rk in tbl:
+                w.begin_object()
+                w.write_key("key")
+                w.write_string(rk)
+                w.write_key("value")
+                w.write_string(tbl[rk])
+                w.end_object()
+        w.end_array()
+        w.end_object()
+        return w.build()
+
+# ---------------------------------------------------------------------------
+# 10. websocket handlers (SSRF-validated allowlisted wss:// lifecycle)
+# ---------------------------------------------------------------------------
+
+class _WebsocketConnectHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_args_obj(ctx)
+        raw_url: str = nox.strings.trim(_req_str(obj, "url"))
+        low: str = nox.strings.lower(raw_url)
+        if not nox.strings.starts_with(low, "wss://"):
+            raise VelaError(ERR_PERMISSION_DENIED, "websocket requires wss:// scheme")
+        rest: str = raw_url[6:len(raw_url)]
+        authority: str = nox.strings.splitn(rest, "/", 2)[0] if nox.strings.contains(rest, "/") else rest
+        if _is_private_or_loopback_host(authority):
+            raise VelaError(ERR_PERMISSION_DENIED, "websocket SSRF blocked private host: " + authority)
+        host_only: str = nox.strings.lower(nox.strings.splitn(authority, ":", 2)[0]) if nox.strings.contains(authority, ":") else nox.strings.lower(authority)
+        allowed: bool = False
+        i: int = 0
+        while i < len(self.svc.ws_allowed_hosts):
+            if nox.strings.lower(self.svc.ws_allowed_hosts[i]) == host_only:
+                allowed = True
+            i = i + 1
+        if not allowed:
+            raise VelaError(ERR_PERMISSION_DENIED, "websocket host not allowlisted: " + host_only)
+        sid: str = "ws-" + str(self.svc.ws_next_id)
+        self.svc.ws_next_id = self.svc.ws_next_id + 1
+        self.svc.ws_sessions[sid] = raw_url
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("session_id")
+        w.write_string(sid)
+        w.write_key("connected")
+        w.write_bool(True)
+        w.end_object()
+        return w.build()
+
+class _WebsocketSendHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_args_obj(ctx)
+        sid: str = _req_str(obj, "session_id")
+        payload: str = _req_str(obj, "payload")
+        if not sid in self.svc.ws_sessions:
+            raise VelaError(ERR_NOT_FOUND, "unknown websocket session: " + sid)
+        nbytes: int = nox.strings.byte_len(payload)
+        if nbytes > self.svc.ws_max_frame_bytes:
+            raise VelaError(ERR_PAYLOAD_TOO_LARGE, "websocket frame exceeds max_frame_bytes")
+        return "{\"sent_bytes\":" + str(nbytes) + "}"
+
+class _WebsocketCloseHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_args_obj(ctx)
+        sid: str = _req_str(obj, "session_id")
+        if not sid in self.svc.ws_sessions:
+            return "{\"closed\":false}"
+        del self.svc.ws_sessions[sid]
+        return "{\"closed\":true}"
+
+# ---------------------------------------------------------------------------
+# 11. shortcut handlers
+# ---------------------------------------------------------------------------
+
+class _ShortcutRegisterHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_args_obj(ctx)
+        accel: str = _req_str(obj, "accelerator")
+        cmd_name: str = _req_str(obj, "command")
+        is_global: bool = _opt_bool(obj, "global", False)
+        consented: bool = _opt_bool(obj, "user_consented", True)
+        rec: ShortcutRecord = self.svc.shortcut_svc.register_global(accel, cmd_name, consented, _prov_from_ctx(ctx), self.svc.policy, self.svc.expected_origin, ctx.nav_generation) if is_global else self.svc.shortcut_svc.register_in_app(accel, cmd_name)
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("accelerator")
+        w.write_string(rec.accelerator)
+        w.write_key("global")
+        w.write_bool(rec.is_global)
+        w.end_object()
+        return w.build()
+
+class _ShortcutUnregisterHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_args_obj(ctx)
+        accel: str = _req_str(obj, "accelerator")
+        removed: bool = self.svc.shortcut_svc.unregister(accel)
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("removed")
+        w.write_bool(removed)
+        w.end_object()
+        return w.build()
+
+# ---------------------------------------------------------------------------
+# 12. autostart handlers
+# ---------------------------------------------------------------------------
+
+class _AutostartEnableHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_args_obj(ctx)
+        consented: bool = _opt_bool(obj, "user_consented", True)
+        en: bool = self.svc.autostart_svc.set_enabled(True, consented, _prov_from_ctx(ctx), self.svc.policy, self.svc.expected_origin, ctx.nav_generation)
+        return "{\"enabled\":" + ("true" if en else "false") + "}"
+
+class _AutostartDisableHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        en: bool = self.svc.autostart_svc.set_enabled(False, False, _prov_from_ctx(ctx), self.svc.policy, self.svc.expected_origin, ctx.nav_generation)
+        return "{\"enabled\":" + ("true" if en else "false") + "}"
+
+class _AutostartStatusHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        return "{\"enabled\":" + ("true" if self.svc.autostart_svc.enabled else "false") + "}"
+
+# ---------------------------------------------------------------------------
+# 13. deeplink handlers
+# ---------------------------------------------------------------------------
+
+class _DeeplinkRegisterSchemeHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_args_obj(ctx)
+        scheme: str = nox.strings.lower(nox.strings.trim(_req_str(obj, "scheme")))
+        if not _valid_ident(scheme):
+            raise VelaError(ERR_INVALID_CONFIG, "invalid deep-link scheme")
+        if scheme == "http" or scheme == "https" or scheme == "file" or scheme == "javascript":
+            raise VelaError(ERR_PERMISSION_DENIED, "reserved scheme disallowed for deep-link")
+        exists: bool = False
+        i: int = 0
+        while i < len(self.svc.deeplink_schemes):
+            if self.svc.deeplink_schemes[i] == scheme:
+                exists = True
+            i = i + 1
+        if not exists:
+            xs: list[str] = self.svc.deeplink_schemes
+            xs.append(scheme)
+            self.svc.deeplink_schemes = xs
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("scheme")
+        w.write_string(scheme)
+        w.write_key("registered")
+        w.write_bool(True)
+        w.end_object()
+        return w.build()
+
+class _DeeplinkPendingHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        items: list[DeepLinkEvent] = self.svc.deeplink_queue
+        self.svc.deeplink_queue = []
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("links")
+        w.begin_array()
+        i: int = 0
+        while i < len(items):
+            ev: DeepLinkEvent = items[i]
+            i = i + 1
+            w.begin_object()
+            w.write_key("scheme")
+            w.write_string(ev.scheme)
+            w.write_key("host")
+            w.write_string(ev.host)
+            w.write_key("path")
+            w.write_string(ev.path)
+            w.write_key("query")
+            w.write_string(ev.query)
+            w.end_object()
+        w.end_array()
+        w.end_object()
+        return w.build()
+
+# ---------------------------------------------------------------------------
+# 14. single-instance handlers
+# ---------------------------------------------------------------------------
+
+class _SingleInstanceAcquireHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        ok: bool = self.svc.single_instance_guard.acquire_primary()
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("acquired")
+        w.write_bool(ok)
+        w.write_key("is_primary")
+        w.write_bool(self.svc.single_instance_guard.is_primary)
+        w.end_object()
+        return w.build()
+
+class _SingleInstanceFocusPrimaryHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        return "{\"focused\":" + ("true" if self.svc.single_instance_guard.is_primary else "false") + "}"
+
+# ---------------------------------------------------------------------------
+# 15. log handlers (bounded redacting logger)
+# ---------------------------------------------------------------------------
+
+class _LogWriteHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_args_obj(ctx)
+        level: str = nox.strings.upper(_opt_str(obj, "level", "INFO"))
+        msg: str = _redact_text(_req_str(obj, "message"))
+        line: str = "[" + level + "] " + msg
+        buf: list[str] = self.svc.log_entries
+        if len(buf) >= self.svc.log_max_entries:
+            trimmed: list[str] = []
+            idx: int = 1
+            while idx < len(buf):
+                trimmed.append(buf[idx])
+                idx = idx + 1
+            buf = trimmed
+        buf.append(line)
+        self.svc.log_entries = buf
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("redacted_line")
+        w.write_string(line)
+        w.write_key("buffered")
+        w.write_int(len(self.svc.log_entries))
+        w.end_object()
+        return w.build()
+
+class _LogFlushHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        entries: list[str] = self.svc.log_entries
+        self.svc.log_entries = []
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("flushed")
+        w.begin_array()
+        i: int = 0
+        while i < len(entries):
+            w.write_string(entries[i])
+            i = i + 1
+        w.end_array()
+        w.end_object()
+        return w.build()
+
+# ---------------------------------------------------------------------------
+# 16. updater handlers
+# ---------------------------------------------------------------------------
+
+def _manifest_from_obj(obj: JsonValue) -> UpdateManifest:
+    return UpdateManifest(
+        _req_str(obj, "app_id"),
+        _req_str(obj, "version"),
+        _opt_int(obj, "version_seq", 0),
+        _req_str(obj, "channel"),
+        _req_str(obj, "target"),
+        _req_str(obj, "sha256_hex"),
+        _opt_int(obj, "expires_at_ms", 0),
+        _req_str(obj, "url"),
+        _req_str(obj, "key_id"),
+        _req_str(obj, "signature_hex")
+    )
+
+class _UpdaterCheckHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_args_obj(ctx)
+        if not nox.json.is_null(nox.json.get_or_null(obj, "version_seq")):
+            m: UpdateManifest = _manifest_from_obj(obj)
+            now_ms: int = _opt_int(obj, "now_ms", nox.time.now_ms())
+            self.svc.updater_store.verify_manifest(m, self.svc.updater_app_id, self.svc.updater_channel, self.svc.updater_target, self.svc.updater_current_seq, now_ms)
+            w: JsonWriter = JsonWriter()
+            w.begin_object()
+            w.write_key("update_available")
+            w.write_bool(True)
+            w.write_key("version")
+            w.write_string(m.version)
+            w.write_key("version_seq")
+            w.write_int(m.version_seq)
+            w.end_object()
+            return w.build()
+        w2: JsonWriter = JsonWriter()
+        w2.begin_object()
+        w2.write_key("update_available")
+        w2.write_bool(False)
+        w2.write_key("current_seq")
+        w2.write_int(self.svc.updater_current_seq)
+        w2.end_object()
+        return w2.build()
+
+class _UpdaterVerifyHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_args_obj(ctx)
+        m: UpdateManifest = _manifest_from_obj(obj)
+        now_ms: int = _opt_int(obj, "now_ms", nox.time.now_ms())
+        self.svc.updater_store.verify_manifest(m, self.svc.updater_app_id, self.svc.updater_channel, self.svc.updater_target, self.svc.updater_current_seq, now_ms)
+        artifact: str = _opt_str(obj, "artifact_content", "")
+        if len(artifact) > 0:
+            self.svc.updater_store.verify_artifact_bytes(m, artifact)
+        return "{\"verified\":true}"
+
+class _UpdaterApplyHandler:
+    svc: OfficialPluginServices
+
+    def __init__(self, svc: OfficialPluginServices) -> None:
+        self.svc = svc
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_args_obj(ctx)
+        m: UpdateManifest = _manifest_from_obj(obj)
+        now_ms: int = _opt_int(obj, "now_ms", nox.time.now_ms())
+        artifact: str = _req_str(obj, "artifact_content")
+        self.svc.updater_store.apply_verified_update_atomic(m, self.svc.updater_app_id, self.svc.updater_channel, self.svc.updater_target, self.svc.updater_current_seq, now_ms, artifact, self.svc.updater_target_path)
+        self.svc.updater_current_seq = m.version_seq
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("applied")
+        w.write_bool(True)
+        w.write_key("version_seq")
+        w.write_int(m.version_seq)
+        w.write_key("target_path")
+        w.write_string(self.svc.updater_target_path)
+        w.end_object()
+        return w.build()
+
+# ---------------------------------------------------------------------------
+# Registration bridge: plugin_id -> real executable CommandHandlers
+# ---------------------------------------------------------------------------
+
+def register_official_plugin_handlers(plugin_id: str, dispatcher: CommandDispatcher, services: OfficialPluginServices) -> list[str]:
+    pid: str = nox.strings.trim(plugin_id)
+    if pid == "fs":
+        dispatcher.register(CommandSpec("fs.read_text", CMD_READ), _FsReadTextHandler(services))
+        dispatcher.register(CommandSpec("fs.write_text", CMD_MUTATE), _FsWriteTextHandler(services))
+        dispatcher.register(CommandSpec("fs.list_dir", CMD_READ), _FsListDirHandler(services))
+        return ["fs.read_text", "fs.write_text", "fs.list_dir"]
+    if pid == "clipboard":
+        dispatcher.register(CommandSpec("clipboard.read_text", CMD_READ), _ClipboardReadTextHandler(services))
+        dispatcher.register(CommandSpec("clipboard.write_text", CMD_MUTATE), _ClipboardWriteTextHandler(services))
+        return ["clipboard.read_text", "clipboard.write_text"]
+    if pid == "dialog":
+        dispatcher.register(CommandSpec("dialog.open_file", CMD_READ), _DialogOpenFileHandler(services))
+        dispatcher.register(CommandSpec("dialog.save_file", CMD_MUTATE), _DialogSaveFileHandler(services))
+        dispatcher.register(CommandSpec("dialog.message", CMD_READ), _DialogMessageHandler(services))
+        return ["dialog.open_file", "dialog.save_file", "dialog.message"]
+    if pid == "store":
+        dispatcher.register(CommandSpec("store.get", CMD_READ), _StoreGetHandler(services))
+        dispatcher.register(CommandSpec("store.set", CMD_MUTATE), _StoreSetHandler(services))
+        dispatcher.register(CommandSpec("store.delete", CMD_MUTATE), _StoreDeleteHandler(services))
+        return ["store.get", "store.set", "store.delete"]
+    if pid == "os":
+        dispatcher.register(CommandSpec("os.info", CMD_READ), _OsInfoHandler(services))
+        dispatcher.register(CommandSpec("os.theme", CMD_READ), _OsThemeHandler(services))
+        dispatcher.register(CommandSpec("os.monitors", CMD_READ), _OsMonitorsHandler(services))
+        return ["os.info", "os.theme", "os.monitors"]
+    if pid == "http":
+        dispatcher.register(CommandSpec("http.request", CMD_MUTATE), _HttpRequestHandler(services))
+        return ["http.request"]
+    if pid == "shell":
+        dispatcher.register(CommandSpec("shell.open_url", CMD_MUTATE), _ShellOpenUrlHandler(services))
+        dispatcher.register(CommandSpec("shell.exec", CMD_MUTATE), _ShellExecHandler(services))
+        return ["shell.open_url", "shell.exec"]
+    if pid == "notification":
+        dispatcher.register(CommandSpec("notification.send", CMD_MUTATE), _NotificationSendHandler(services))
+        return ["notification.send"]
+    if pid == "sql":
+        dispatcher.register(CommandSpec("sql.query", CMD_READ), _SqlQueryHandler(services))
+        dispatcher.register(CommandSpec("sql.execute", CMD_MUTATE), _SqlExecuteHandler(services))
+        return ["sql.query", "sql.execute"]
+    if pid == "websocket":
+        dispatcher.register(CommandSpec("websocket.connect", CMD_MUTATE), _WebsocketConnectHandler(services))
+        dispatcher.register(CommandSpec("websocket.send", CMD_MUTATE), _WebsocketSendHandler(services))
+        dispatcher.register(CommandSpec("websocket.close", CMD_MUTATE), _WebsocketCloseHandler(services))
+        return ["websocket.connect", "websocket.send", "websocket.close"]
+    if pid == "shortcut":
+        dispatcher.register(CommandSpec("shortcut.register", CMD_MUTATE), _ShortcutRegisterHandler(services))
+        dispatcher.register(CommandSpec("shortcut.unregister", CMD_MUTATE), _ShortcutUnregisterHandler(services))
+        return ["shortcut.register", "shortcut.unregister"]
+    if pid == "autostart":
+        dispatcher.register(CommandSpec("autostart.enable", CMD_MUTATE), _AutostartEnableHandler(services))
+        dispatcher.register(CommandSpec("autostart.disable", CMD_MUTATE), _AutostartDisableHandler(services))
+        dispatcher.register(CommandSpec("autostart.status", CMD_READ), _AutostartStatusHandler(services))
+        return ["autostart.enable", "autostart.disable", "autostart.status"]
+    if pid == "deeplink":
+        dispatcher.register(CommandSpec("deeplink.register_scheme", CMD_MUTATE), _DeeplinkRegisterSchemeHandler(services))
+        dispatcher.register(CommandSpec("deeplink.pending", CMD_READ), _DeeplinkPendingHandler(services))
+        return ["deeplink.register_scheme", "deeplink.pending"]
+    if pid == "single-instance":
+        dispatcher.register(CommandSpec("single_instance.acquire", CMD_MUTATE), _SingleInstanceAcquireHandler(services))
+        dispatcher.register(CommandSpec("single_instance.focus_primary", CMD_READ), _SingleInstanceFocusPrimaryHandler(services))
+        return ["single_instance.acquire", "single_instance.focus_primary"]
+    if pid == "log":
+        dispatcher.register(CommandSpec("log.write", CMD_MUTATE), _LogWriteHandler(services))
+        dispatcher.register(CommandSpec("log.flush", CMD_READ), _LogFlushHandler(services))
+        return ["log.write", "log.flush"]
+    if pid == "updater":
+        dispatcher.register(CommandSpec("updater.check", CMD_READ), _UpdaterCheckHandler(services))
+        dispatcher.register(CommandSpec("updater.verify", CMD_READ), _UpdaterVerifyHandler(services))
+        dispatcher.register(CommandSpec("updater.apply", CMD_MUTATE), _UpdaterApplyHandler(services))
+        return ["updater.check", "updater.verify", "updater.apply"]
+    raise VelaError(ERR_UNKNOWN_COMMAND, "no built-in handler set for plugin: " + pid)

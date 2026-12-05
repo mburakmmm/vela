@@ -98,7 +98,7 @@ class VelaPluginSpec:
     description: str
     license_id: str
 
-    def __init__(self, plugin_id: str, version: str, execution_model: str, entry: str, permissions: list[str], commands: list[str], platforms: list[str], schema_version: int = 1, api_version: int = 1, description: str = "", license_id: str = "Apache-2.0") -> None:
+    def __init__(self, plugin_id: str, version: str, execution_model: str, entry: str, permissions: list[str], commands: list[str], platforms: list[str], schema_version: int = 1, api_version: int = 1, description: str = "", license_id: str = "MIT") -> None:
         _validate_plugin_id(plugin_id)
         if len(nox.strings.trim(version)) == 0:
             raise VelaError(ERR_INVALID_CONFIG, "plugin version required")
@@ -174,7 +174,7 @@ def parse_plugin_manifest_json(raw: str) -> VelaPluginSpec:
     schema_version: int = 1
     api_version: int = PLUGIN_SDK_API_VERSION
     description: str = ""
-    license_id: str = "Apache-2.0"
+    license_id: str = "MIT"
     perms: list[str] = []
     cmds: list[str] = []
     plats: list[str] = []
@@ -305,7 +305,7 @@ def scaffold_plugin_package(plugin_id: str, execution_model: str = "in-process",
     _ensure_dir_step(nox.path.join(pkg_dir, "src"))
 
     ns: str = nox.strings.replace(plugin_id, "-", "_")
-    manifest_json: str = "{\n" + "  \"schema_version\": 1,\n" + "  \"plugin_id\": \"" + plugin_id + "\",\n" + "  \"version\": \"0.1.0\",\n" + "  \"api_version\": 1,\n" + "  \"execution_model\": \"" + execution_model + "\",\n" + "  \"entry\": \"src/plugin.nox\",\n" + "  \"permissions\": [\"" + plugin_id + ".read\"],\n" + "  \"commands\": [\"" + ns + ".ping\"],\n" + "  \"platforms\": [\"macos-arm64\", \"windows-x64\", \"linux-x64\"],\n" + "  \"license\": \"Apache-2.0\"\n" + "}\n"
+    manifest_json: str = "{\n" + "  \"schema_version\": 1,\n" + "  \"plugin_id\": \"" + plugin_id + "\",\n" + "  \"version\": \"0.1.0\",\n" + "  \"api_version\": 1,\n" + "  \"execution_model\": \"" + execution_model + "\",\n" + "  \"entry\": \"src/plugin.nox\",\n" + "  \"permissions\": [\"" + plugin_id + ".read\"],\n" + "  \"commands\": [\"" + ns + ".ping\"],\n" + "  \"platforms\": [\"macos-arm64\", \"windows-x64\", \"linux-x64\"],\n" + "  \"license\": \"MIT\"\n" + "}\n"
 
     nox_json: str = "{\n" + "  \"name\": \"" + pkg_name + "\",\n" + "  \"version\": \"0.1.0-dev\",\n" + "  \"entry\": \"src/plugin.nox\",\n" + "  \"requires\": []\n" + "}\n"
 

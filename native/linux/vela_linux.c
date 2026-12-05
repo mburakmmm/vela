@@ -869,36 +869,177 @@ int32_t vela_event_ack(uint64_t h) {
     return VELA_OK;
 }
 
+static const char *set_linux_service_str(VelaHostState *host, const char *s);
+
+static GtkWindow *first_active_gtk_win(VelaHostState *host) {
+    pthread_mutex_lock(&host->lock);
+    GtkWindow *w = NULL;
+    for (uint32_t i = 0; i < VELA_MAX_WINDOWS; i++) {
+        if (host->windows[i].active && host->windows[i].window) {
+            w = GTK_WINDOW(host->windows[i].window);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&host->lock);
+    return w;
+}
+
+static void do_clipboard_get_text(void *arg) {
+    VelaLinuxCall *c = (VelaLinuxCall *)arg;
+    GtkClipboard *cb = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+    gchar *txt = cb ? gtk_clipboard_wait_for_text(cb) : NULL;
+    c->out_s = set_linux_service_str(c->host, txt ? txt : "");
+    if (txt) g_free(txt);
+    c->rc = fail_err(VELA_OK, "");
+}
+
 const char *vela_clipboard_get_text(uint64_t h) {
-    if (!lookup_host(h)) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return ""; }
-    fail_err(VELA_ERR_UNSUPPORTED, "clipboard_get_text unsupported on Linux leaf shim");
-    return "";
+    VelaHostState *host = lookup_host(h);
+    if (!host) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return ""; }
+    if (!is_main_thread(host)) { fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required"); return ""; }
+    if (!host->gtk_ready) { fail_err(VELA_ERR_UNSUPPORTED, "GTK display unavailable for clipboard"); return ""; }
+    VelaLinuxCall c = {0};
+    c.host = host;
+    gtk_run_sync(host, do_clipboard_get_text, &c);
+    return c.out_s ? c.out_s : "";
+}
+
+static void do_clipboard_set_text(void *arg) {
+    VelaLinuxCall *c = (VelaLinuxCall *)arg;
+    GtkClipboard *cb = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+    if (!cb) { c->rc = fail_err(VELA_ERR_UNSUPPORTED, "GTK clipboard unavailable"); return; }
+    gtk_clipboard_set_text(cb, c->s1, -1);
+    gtk_clipboard_store(cb);
+    c->rc = fail_err(VELA_OK, "");
 }
 
 int32_t vela_clipboard_set_text(uint64_t h, const char *utf8_text) {
-    if (!lookup_host(h)) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
     if (!utf8_text) return fail_err(VELA_ERR_INVALID_ARG, "utf8_text NULL");
-    return fail_err(VELA_ERR_UNSUPPORTED, "clipboard_set_text unsupported on Linux leaf shim");
+    if (!host->gtk_ready) return fail_err(VELA_ERR_UNSUPPORTED, "GTK display unavailable for clipboard");
+    VelaLinuxCall c = {0};
+    c.host = host; c.s1 = utf8_text;
+    gtk_run_sync(host, do_clipboard_set_text, &c);
+    return c.rc;
+}
+
+static void do_dialog_open_file(void *arg) {
+    VelaLinuxCall *c = (VelaLinuxCall *)arg;
+    GtkFileChooserNative *dlg = gtk_file_chooser_native_new(
+        c->s1 && c->s1[0] ? c->s1 : "Open File",
+        first_active_gtk_win(c->host),
+        GTK_FILE_CHOOSER_ACTION_OPEN,
+        "_Open", "_Cancel");
+    if (!dlg) { c->out_s = ""; c->rc = fail_err(VELA_ERR_PLATFORM, "gtk_file_chooser_native_new failed"); return; }
+    gtk_file_chooser_set_select_multiple(GTK_FILE_CHOOSER(dlg), c->i1 ? TRUE : FALSE);
+    gint res = gtk_native_dialog_run(GTK_NATIVE_DIALOG(dlg));
+    if (res == GTK_RESPONSE_ACCEPT) {
+        GSList *files = gtk_file_chooser_get_filenames(GTK_FILE_CHOOSER(dlg));
+        size_t total = 1;
+        for (GSList *it = files; it; it = it->next) {
+            const char *fp = (const char *)it->data;
+            if (fp) total += strlen(fp) + 1;
+        }
+        char *joined = (char *)malloc(total);
+        if (joined) {
+            joined[0] = '\0';
+            size_t off = 0;
+            for (GSList *it = files; it; it = it->next) {
+                const char *fp = (const char *)it->data;
+                if (!fp || !fp[0]) continue;
+                if (off > 0) joined[off++] = '\n';
+                size_t fl = strlen(fp);
+                memcpy(joined + off, fp, fl);
+                off += fl;
+            }
+            joined[off] = '\0';
+            c->out_s = set_linux_service_str(c->host, joined);
+            free(joined);
+        } else {
+            c->out_s = "";
+        }
+        g_slist_free_full(files, g_free);
+    } else {
+        c->out_s = "";
+    }
+    g_object_unref(dlg);
+    c->rc = fail_err(VELA_OK, "");
 }
 
 const char *vela_dialog_open_file(uint64_t h, const char *title, int32_t multiple) {
-    (void)title; (void)multiple;
-    if (!lookup_host(h)) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return ""; }
-    fail_err(VELA_ERR_UNSUPPORTED, "dialog_open_file unsupported on Linux leaf shim");
-    return "";
+    VelaHostState *host = lookup_host(h);
+    if (!host) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return ""; }
+    if (!is_main_thread(host)) { fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required"); return ""; }
+    if (!host->gtk_ready) { fail_err(VELA_ERR_UNSUPPORTED, "GTK display unavailable for dialog"); return ""; }
+    VelaLinuxCall c = {0};
+    c.host = host; c.s1 = title; c.i1 = multiple;
+    gtk_run_sync(host, do_dialog_open_file, &c);
+    return c.out_s ? c.out_s : "";
+}
+
+static void do_dialog_save_file(void *arg) {
+    VelaLinuxCall *c = (VelaLinuxCall *)arg;
+    GtkFileChooserNative *dlg = gtk_file_chooser_native_new(
+        c->s1 && c->s1[0] ? c->s1 : "Save File",
+        first_active_gtk_win(c->host),
+        GTK_FILE_CHOOSER_ACTION_SAVE,
+        "_Save", "_Cancel");
+    if (!dlg) { c->out_s = ""; c->rc = fail_err(VELA_ERR_PLATFORM, "gtk_file_chooser_native_new failed"); return; }
+    gtk_file_chooser_set_do_overwrite_confirmation(GTK_FILE_CHOOSER(dlg), TRUE);
+    if (c->s2 && c->s2[0]) gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(dlg), c->s2);
+    gint res = gtk_native_dialog_run(GTK_NATIVE_DIALOG(dlg));
+    if (res == GTK_RESPONSE_ACCEPT) {
+        gchar *fp = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dlg));
+        c->out_s = set_linux_service_str(c->host, fp ? fp : "");
+        if (fp) g_free(fp);
+    } else {
+        c->out_s = "";
+    }
+    g_object_unref(dlg);
+    c->rc = fail_err(VELA_OK, "");
 }
 
 const char *vela_dialog_save_file(uint64_t h, const char *title, const char *default_name) {
-    (void)title; (void)default_name;
-    if (!lookup_host(h)) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return ""; }
-    fail_err(VELA_ERR_UNSUPPORTED, "dialog_save_file unsupported on Linux leaf shim");
-    return "";
+    VelaHostState *host = lookup_host(h);
+    if (!host) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return ""; }
+    if (!is_main_thread(host)) { fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required"); return ""; }
+    if (!host->gtk_ready) { fail_err(VELA_ERR_UNSUPPORTED, "GTK display unavailable for dialog"); return ""; }
+    VelaLinuxCall c = {0};
+    c.host = host; c.s1 = title; c.s2 = default_name;
+    gtk_run_sync(host, do_dialog_save_file, &c);
+    return c.out_s ? c.out_s : "";
+}
+
+static void do_dialog_message_box(void *arg) {
+    VelaLinuxCall *c = (VelaLinuxCall *)arg;
+    GtkMessageType mtype = GTK_MESSAGE_INFO;
+    if (c->s3 && strcmp(c->s3, "warning") == 0) mtype = GTK_MESSAGE_WARNING;
+    else if (c->s3 && strcmp(c->s3, "error") == 0) mtype = GTK_MESSAGE_ERROR;
+    GtkWidget *dlg = gtk_message_dialog_new(
+        first_active_gtk_win(c->host),
+        GTK_DIALOG_MODAL,
+        mtype,
+        GTK_BUTTONS_OK,
+        "%s",
+        c->s2 ? c->s2 : "");
+    if (!dlg) { c->rc = fail_err(VELA_ERR_PLATFORM, "gtk_message_dialog_new failed"); return; }
+    gtk_window_set_title(GTK_WINDOW(dlg), c->s1 && c->s1[0] ? c->s1 : "Vela");
+    gtk_dialog_run(GTK_DIALOG(dlg));
+    gtk_widget_destroy(dlg);
+    c->rc = fail_err(VELA_OK, "");
 }
 
 int32_t vela_dialog_message_box(uint64_t h, const char *title, const char *body, const char *kind) {
-    (void)title; (void)body; (void)kind;
-    if (!lookup_host(h)) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
-    return fail_err(VELA_ERR_UNSUPPORTED, "dialog_message_box unsupported on Linux leaf shim");
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    if (!host->gtk_ready) return fail_err(VELA_ERR_UNSUPPORTED, "GTK display unavailable for dialog");
+    VelaLinuxCall c = {0};
+    c.host = host; c.s1 = title; c.s2 = body; c.s3 = kind;
+    gtk_run_sync(host, do_dialog_message_box, &c);
+    return c.rc;
 }
 
 static void do_window_set_state(void *arg) {

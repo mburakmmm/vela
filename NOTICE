@@ -2,7 +2,7 @@ Vela — Native power. Web freedom. Built with Nox.
 Copyright 2026 Vela Contributors.
 
 This product includes software developed by the Vela project under the
-Apache License, Version 2.0 (see LICENSE).
+MIT License (see LICENSE).
 
 Runtime & Platform Engine Notice:
 - Vela does NOT bundle Chromium, CEF, Electron, Node.js, Python, Go, Rust,

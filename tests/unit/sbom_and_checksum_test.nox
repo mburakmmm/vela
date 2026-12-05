@@ -3,16 +3,19 @@
 import nox.crypto
 import nox.fs
 import nox.json
+import nox.path
 import nox.strings
 import nox.test
 from nox.json import JsonValue
 from vela.core.errors import ERR_INVALID_CONFIG, VelaError
 from vela.packager.sbom import generate_cyclonedx_sbom_json, generate_sha256_manifest
+from vela.plugin.registry import add_plugin_to_project, set_plugin_enabled
 
 sbom_raw: str = generate_cyclonedx_sbom_json("vela", "0.15.0", "2.2.183", ["nox.json", "LICENSE", "NOTICE"])
 doc: JsonValue = nox.json.parse(sbom_raw)
 nox.test.assert_true(nox.json.read_str(nox.json.get(doc, "bomFormat")) == "CycloneDX", "bomFormat is CycloneDX")
 nox.test.assert_true(nox.json.read_str(nox.json.get(doc, "specVersion")) == "1.5", "specVersion is 1.5")
+nox.test.assert_true(nox.strings.contains(sbom_raw, "\"id\":\"MIT\""), "SBOM license is MIT")
 
 comps: JsonValue = nox.json.get(doc, "components")
 nox.test.assert_true(nox.json.is_array(comps), "components is array")
@@ -28,5 +31,24 @@ try:
 except VelaError as ve:
     bad_err = ve.code == ERR_INVALID_CONFIG
 nox.test.assert_true(bad_err, "path traversal rejected in SBOM generator")
+
+# Project-scoped SBOM includes only installed project plugins + entry source hash
+proj_tmp: str = "build/test_sbom_proj_tmp"
+cfg_p: str = nox.path.join(proj_tmp, "vela.plugins.json")
+if nox.fs.is_file(cfg_p):
+    nox.fs.remove_file(cfg_p)
+if nox.fs.is_dir(proj_tmp):
+    nox.fs.remove_dir(proj_tmp)
+add_plugin_to_project(proj_tmp, "fs")
+set_plugin_enabled(proj_tmp, "fs", True, ["fs.read", "fs.write"])
+scoped_raw: str = generate_cyclonedx_sbom_json("demo-app", "0.16.0", "2.2.183", ["nox.json"], proj_tmp)
+scoped_doc: JsonValue = nox.json.parse(scoped_raw)
+scoped_comps: JsonValue = nox.json.get(scoped_doc, "components")
+nox.test.assert_eq_int(nox.json.array_len(scoped_comps), 2, "1 artifact + 1 installed plugin")
+nox.test.assert_true(nox.strings.contains(scoped_raw, "vela-plugin-fs"), "installed plugin present in scoped SBOM")
+nox.test.assert_true(not nox.strings.contains(scoped_raw, "vela-plugin-sql"), "uninstalled plugin omitted from scoped SBOM")
+nox.test.assert_true(nox.strings.contains(scoped_raw, "vela:entry_sha256"), "entry source sha256 included")
+nox.fs.remove_file(cfg_p)
+nox.fs.remove_dir(proj_tmp)
 
 print("sbom_and_checksum_test: PASS (components=" + str(nox.json.array_len(comps)) + ")")

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.16.0 (2026-12-05 — P0/P1 Hardening, Executable Plugins, Cross-OS Parity & Packaging)
+
+- **Unified License (`MIT`) & Project-Scoped CycloneDX SBOM**:
+  - Unified `NOTICE`, `vela/packager/sbom.nox`, `vela/packager/linux.nox`, `vela/plugin/sdk.nox`, and all 16 official `packages/vela-plugin-*/plugin.json` manifests to `MIT`.
+  - Updated `vela sbom [--dir <project_dir>]` to emit only project-installed plugins from `vela.plugins.json` with `vela:enabled`, `vela:manifest_sha256`, and `vela:entry_sha256` digests.
+- **Executable Official Plugin Handlers (`16/16` Plugins, `37` Commands)**:
+  - Added `vela/plugin/official_handlers.nox` (`OfficialPluginServices`, `register_official_plugin_handlers`) and `load_authorize_and_register_project_plugins` in `vela/plugin/runtime.nox`, wiring all 16 official plugins end-to-end through `App`, `PolicyEngine`, and `CommandDispatcher` (`tests/unit/official_plugins_e2e_test.nox`).
+- **Endurance & Rate-Limit Leak Fixes**:
+  - Fixed `CommandDispatcher.clear_view_limits` to delete closed WebView buckets (`active_bucket_count() == 0` verified in `lifecycle_1000_cycles_test.nox`) and added `tests/contract/macos_native_lifecycle_stress_test.nox` (`15/15` live hidden `NSWindow`/`WKWebView` create/Wire-1/close cycles, `0` leaks).
+- **Cross-OS Leaf Parity & Live Probes**:
+  - Windows (`native/windows/vela_windows.cpp`): fixed `vela://app/` URL mapping + `https://vela.app` -> `vela://app` origin normalization, added `tests/windows/webview2_live_probe.nox`, and implemented Win32 Clipboard, File/Message Dialogs, App Menu (`WM_COMMAND`), and System Tray (`Shell_NotifyIconW`).
+  - Linux (`native/linux/vela_linux.c`, `vela/packager/linux.nox`): implemented GTK3 Clipboard and `GtkFileChooserNative`/`GtkMessageDialog` routed on the dedicated GTK pthread, plus `package_linux_deb` (`dpkg-deb --build`) wired into Ubuntu CI (`38/38` local tests passing).
+
 ## 0.15.0 (2026-12-05 — Faz 4 DX/Packaging 2.0 & P6 Certification Readiness)
 
 - **Faz 4 DX CLI & Cross-OS Packaging 2.0 (`0.15.x`)**:

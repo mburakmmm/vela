@@ -1,0 +1,87 @@
+# Native macOS arm64 WKWebView multi-cycle create/close stress test:
+# Verifies real NSWindow + WKWebView allocation, Wire 1 JS roundtrip, close_window teardown,
+# and zero leaked windows, rate-limit buckets, subscriptions, or async tasks over 15 consecutive native cycles.
+
+import nox.fs
+import nox.strings
+import nox.test
+from vela.core.app import App
+from vela.core.config import AppConfig, WindowSpec
+from vela.core.lifecycle import APP_CLOSED
+from vela.ipc.dispatcher import CMD_READ, CommandContext, CommandSpec
+from vela.platform.adapter import WIN_FLAG_EPHEMERAL_PROFILE, WIN_FLAG_HIDDEN
+from vela.platform.macos.adapter import MacOSPlatformAdapter
+from vela.window.registry import WindowRecord
+
+class NativeStressPingHandler:
+    calls: int
+    last_origin: str
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.last_origin = ""
+
+    def handle(self, ctx: CommandContext) -> str:
+        self.calls = self.calls + 1
+        self.last_origin = ctx.origin
+        return "{\"ok\":true,\"cycle_calls\":" + str(self.calls) + "}"
+
+class NativeStressDoneHandler:
+    done: bool
+
+    def __init__(self) -> None:
+        self.done = False
+
+    def handle(self, ctx: CommandContext) -> str:
+        self.done = True
+        return "{\"ack\":true}"
+
+html: str = "<!DOCTYPE html><html><head><meta charset='utf-8'></head><body><script src='/vela_bridge.js'></script><script src='/app.js'></script></body></html>"
+app_js: str = "window.vela.invoke('app.ping', {native: true}).then(r => window.vela.invoke('app.done', {ok: r.ok}));"
+
+base_win: WindowSpec = WindowSpec("main", "macOS Native Stress", 360, 240)
+cfg: AppConfig = AppConfig("dev.vela.macosstress", "0.16.0", base_win)
+mac: MacOSPlatformAdapter = MacOSPlatformAdapter()
+app: App = App(cfg, mac)
+
+ping_h: NativeStressPingHandler = NativeStressPingHandler()
+done_h: NativeStressDoneHandler = NativeStressDoneHandler()
+app.register_command(CommandSpec("app.ping", CMD_READ), ping_h)
+app.register_command(CommandSpec("app.done", CMD_READ), done_h)
+app.grant_command("app.ping", "*")
+app.grant_command("app.done", "*")
+
+app.register_asset("/index.html", html)
+app.register_asset("/vela_bridge.js", nox.fs.read_to_string("bridge/vela_bridge.js"))
+app.register_asset("/app.js", app_js)
+
+app.start()
+
+cycles: int = 15
+i: int = 0
+while i < cycles:
+    wid: str = "native-" + str(i)
+    done_h.done = False
+    rec: WindowRecord = app.create_window(WindowSpec(wid, "Stress " + str(i), 360, 240), WIN_FLAG_HIDDEN + WIN_FLAG_EPHEMERAL_PROFILE)
+    nox.test.assert_true(rec.native_handle > 0, "real native handle at cycle " + str(i))
+    step: int = 0
+    while step < 300 and not done_h.done:
+        app.platform.pump_once(15)
+        app.process_pending_events(32)
+        step = step + 1
+    nox.test.assert_true(done_h.done, "WKWebView roundtrip completed at cycle " + str(i))
+    nox.test.assert_eq_str(ping_h.last_origin, "vela://app", "verified WKSecurityOrigin")
+    app.close_window(wid)
+    app.platform.pump_once(10)
+    i = i + 1
+
+nox.test.assert_eq_int(ping_h.calls, cycles, "all 15 native cycles handled app.ping")
+nox.test.assert_eq_int(app.windows.count(), 0, "zero leaked native windows")
+nox.test.assert_eq_int(app.dispatcher.active_bucket_count(), 0, "zero leaked rate-limit buckets")
+nox.test.assert_eq_int(app.events.active_count(), 0, "zero leaked event subscriptions")
+nox.test.assert_eq_int(app.tasks.active_count(), 0, "zero active tasks remaining")
+nox.test.assert_eq_int(len(app.in_flight_async), 0, "zero in-flight async tasks remaining")
+
+app.shutdown()
+nox.test.assert_true(app.lifecycle.state == APP_CLOSED, "clean native shutdown")
+print("macos_native_lifecycle_stress_test: PASS (" + str(cycles) + "/" + str(cycles) + " live WKWebView cycles, 0 leaks)")
