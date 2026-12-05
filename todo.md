@@ -179,14 +179,14 @@ Kaynak yol haritası: [`ROADMAP.md`](ROADMAP.md) (Tauri 2.x işlevsellik kapsam�
 ### Faz 1 (`0.11.x`) — Gelişmiş Pencere & UI Yönetimi
 - [x] `vela.window` pencere durum kontrolleri (`minimize`, `maximize`, `restore`, `fullscreen`, `focus`, `always-on-top` — `vela_window_set_state` 3 OS yaprak ABI + macOS canlı testi)
 - [x] `vela.effects` & `vela.theme` (`NSVisualEffectView` macOS vibrancy `SIDEBAR`/`HUD`/`NONE`, `MICA`/`ACRYLIC` üzerinde açık `ERR_UNSUPPORTED`, `vela_platform_system_theme` 3 OS + `tests/contract/macos_window_effects_test.nox`)
-- [ ] `vela.webview` (zoom, cookies, print, download izolasyonu, navigation kontrolleri)
-- [ ] `vela.menu`, `vela.tray`, `vela.screen`, `vela.dragdrop` canlı OS yaprak köprüleri
+- [x] `vela.webview` zoom (`25..500%`), navigation kontrolleri (`reload`/`back`/`forward`/`stop`), cookie/data temizliği (`vela_webview_clear_data`), PDF yazdırma (`vela_webview_print_pdf` canlı `%PDF-` testi) + varsayılan-kapalı `CookiePolicy`/`DownloadPolicy` (`vela/webview/policy.nox`; Windows/Linux canlı GUI `NOT VERIFIED`)
+- [x] `vela.menu`, `vela.tray`, `vela.screen`, `vela.dragdrop` macOS canlı yaprak köprüleri (`NSMenu`, `NSStatusBar`, `NSScreen` + `NSEvent.mouseLocation`, `NSWindow registerForDraggedTypes` + `vela/services/screen.nox`; Linux/Windows canlı GUI `NOT VERIFIED`)
 
 ### Faz 2 & Faz 3 (`0.12.x–0.14.x`) — Modüler Resmi Plugin Ekosistemi & SDK
 - [ ] Dosya & veri plugin'leri: `vela-fs`, `vela-dialog`, `vela-clipboard`, `vela-store`, `vela-sql`, `vela-secure-store`, `vela-keychain`, `vela-persisted-scope`
 - [ ] Ağ & süreç plugin'leri: `vela-http`, `vela-websocket`, `vela-upload`, `vela-shell`, `vela-process`, `vela-sidecar`, `vela-opener`, `vela-localhost` (varsayılan kapalı)
 - [ ] Sistem plugin'leri: `vela-notification`, `vela-shortcut`, `vela-autostart`, `vela-deeplink`, `vela-single-instance`, `vela-os`, `vela-power`, `vela-window-state`, `vela-positioner`, `vela-updater`, `vela-log`, `vela-args`
-- [ ] Plugin SDK (`vela plugin new|add|remove|inspect|audit`), yetki manifestleri ve WASM izole çalıştırma sınırı
+- [ ] Plugin SDK kısmi doğrulama: `vela/plugin/sdk.nox` (`in-process` / `nni` / `wasm` yetki manifesti, güvenlik denetimi, `vela plugin new|inspect|audit` CLI + `tests/unit/plugin_sdk_test.nox`); `add`/`remove` ve izole WASM çalışma zamanı kapısı açık
 
 ### Faz 4 (`0.15.x–0.16.x`) — Geliştirici Deneyimi & Paketleme 2.0
 - [ ] `vela create`, HMR `vela dev`, `vela bundle`, `vela icon`, `vela permissions`, `vela sign`, `vela publish`

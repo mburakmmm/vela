@@ -61,6 +61,50 @@ int main(void) {
     int32_t theme = vela_platform_system_theme(host);
     assert(theme == 0 || theme == 1);
 
+    /* Faz 1 webview zoom and navigation ABI checks */
+    assert(vela_webview_set_zoom(0, 1ULL, 100) == VELA_ERR_INVALID_HANDLE);
+    assert(vela_webview_set_zoom(host, 999999ULL, 10) == VELA_ERR_INVALID_ARG);
+    assert(vela_webview_set_zoom(host, 999999ULL, 999) == VELA_ERR_INVALID_ARG);
+    assert(vela_webview_set_zoom(host, 999999ULL, 125) == VELA_ERR_INVALID_HANDLE);
+    assert(vela_webview_nav_action(0, 1ULL, VELA_WEBVIEW_NAV_RELOAD) == VELA_ERR_INVALID_HANDLE);
+    assert(vela_webview_nav_action(host, 999999ULL, 0) == VELA_ERR_INVALID_ARG);
+    assert(vela_webview_nav_action(host, 999999ULL, 99) == VELA_ERR_INVALID_ARG);
+    assert(vela_webview_nav_action(host, 999999ULL, VELA_WEBVIEW_NAV_STOP) == VELA_ERR_INVALID_HANDLE);
+
+    /* Faz 1 screen, menu, tray, drag-drop, data clear, print PDF ABI checks */
+    assert(vela_webview_clear_data(0, 1ULL) == VELA_ERR_INVALID_HANDLE);
+    assert(vela_webview_clear_data(host, 999999ULL) == VELA_ERR_INVALID_HANDLE);
+    assert(vela_webview_print_pdf(0, 1ULL, "x.pdf") == VELA_ERR_INVALID_HANDLE);
+    assert(vela_webview_print_pdf(host, 999999ULL, NULL) == VELA_ERR_INVALID_ARG);
+    assert(vela_webview_print_pdf(host, 999999ULL, "x.pdf") == VELA_ERR_INVALID_HANDLE);
+    assert(vela_window_set_drag_drop(0, 1ULL, 1) == VELA_ERR_INVALID_HANDLE);
+    assert(vela_window_set_drag_drop(host, 999999ULL, 1) == VELA_ERR_INVALID_HANDLE);
+
+    assert(strcmp(vela_screen_get_monitors_json(0), "[]") == 0);
+    const char *mons = vela_screen_get_monitors_json(host);
+    assert(mons && mons[0] == '[');
+    const char *cpos = vela_screen_cursor_pos_json(host);
+    assert(cpos && cpos[0] == '{');
+
+    assert(vela_menu_set_app_menu(0, "") == VELA_ERR_INVALID_HANDLE);
+    assert(vela_menu_set_app_menu(host, NULL) == VELA_ERR_INVALID_ARG);
+    int32_t rc_menu = vela_menu_set_app_menu(host, "quit\tQuit Vela\tq\t1\n---\t\t\t0\n");
+#ifdef __APPLE__
+    assert(rc_menu == VELA_OK);
+#else
+    assert(rc_menu == VELA_OK || rc_menu == VELA_ERR_UNSUPPORTED);
+#endif
+    assert(vela_tray_set(0, 1, "x") == VELA_ERR_INVALID_HANDLE);
+    int32_t rc_tray_on = vela_tray_set(host, 1, "Vela ABI Probe");
+    int32_t rc_tray_off = vela_tray_set(host, 0, "");
+#ifdef __APPLE__
+    assert(rc_tray_on == VELA_OK);
+    assert(rc_tray_off == VELA_OK);
+#else
+    assert(rc_tray_on == VELA_OK || rc_tray_on == VELA_ERR_UNSUPPORTED);
+    assert(rc_tray_off == VELA_OK || rc_tray_off == VELA_ERR_UNSUPPORTED);
+#endif
+
     /* Destroy & double-destroy idempotency */
     assert(vela_platform_destroy(host) == VELA_OK);
     assert(vela_platform_destroy(host) == VELA_OK);

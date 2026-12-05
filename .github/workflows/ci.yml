@@ -96,6 +96,9 @@ jobs:
             vela/packager/linux.nox \
             vela/updater/verifier.nox \
             vela/plugin/manager.nox \
+            vela/plugin/sdk.nox \
+            vela/services/screen.nox \
+            vela/webview/policy.nox \
             vela/bench/runner.nox \
             vela/ui/tokens.nox \
             vela/ui/components.nox \

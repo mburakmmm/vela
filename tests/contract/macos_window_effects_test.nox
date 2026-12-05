@@ -3,10 +3,14 @@
 # NSVisualEffectView vibrancy (SIDEBAR/HUD -> NONE), explicit ERR_UNSUPPORTED for MICA,
 # and live OS appearance detection (THEME_LIGHT / THEME_DARK).
 
+import nox.fs
+import nox.strings
 import nox.test
-from vela.core.errors import ERR_UNSUPPORTED, VelaError
-from vela.platform.adapter import EFFECT_MICA, EFFECT_NONE, EFFECT_VIBRANCY_HUD, EFFECT_VIBRANCY_SIDEBAR, THEME_DARK, THEME_LIGHT, WIN_FLAG_EPHEMERAL_PROFILE, WIN_FLAG_HIDDEN, WIN_FLAG_RESIZABLE, WIN_OP_ALWAYS_ON_TOP_OFF, WIN_OP_ALWAYS_ON_TOP_ON, WIN_OP_MAXIMIZE, WIN_OP_RESTORE
+from vela.core.errors import ERR_PLATFORM, ERR_UNSUPPORTED, VelaError
+from vela.platform.adapter import EFFECT_MICA, EFFECT_NONE, EFFECT_VIBRANCY_HUD, EFFECT_VIBRANCY_SIDEBAR, THEME_DARK, THEME_LIGHT, WEBVIEW_NAV_RELOAD, WEBVIEW_NAV_STOP, WIN_FLAG_EPHEMERAL_PROFILE, WIN_FLAG_HIDDEN, WIN_FLAG_RESIZABLE, WIN_OP_ALWAYS_ON_TOP_OFF, WIN_OP_ALWAYS_ON_TOP_ON, WIN_OP_MAXIMIZE, WIN_OP_RESTORE
 from vela.platform.macos.adapter import MacOSPlatformAdapter
+from vela.services.menu_tray import MenuItem, MenuModel, serialize_menu_spec
+from vela.services.screen import CursorPos, MonitorInfo, parse_cursor_pos_json, parse_monitors_json, primary_monitor
 
 mac: MacOSPlatformAdapter = MacOSPlatformAdapter()
 mac.start()
@@ -32,6 +36,55 @@ try:
 except VelaError as ve:
     mica_unsup = ve.code == ERR_UNSUPPORTED
 nox.test.assert_true(mica_unsup, "MICA raises explicit ERR_UNSUPPORTED on macOS")
+
+mac.set_webview_zoom(wid, 125)
+mac.set_webview_zoom(wid, 100)
+zoom_err: bool = False
+try:
+    mac.set_webview_zoom(wid, 10)
+except VelaError as ze:
+    zoom_err = ze.code == ERR_PLATFORM
+nox.test.assert_true(zoom_err, "out-of-range zoom rejected cleanly")
+
+mac.webview_nav(wid, WEBVIEW_NAV_STOP)
+mac.webview_nav(wid, WEBVIEW_NAV_RELOAD)
+nav_err: bool = False
+try:
+    mac.webview_nav(wid, 99)
+except VelaError as ne:
+    nav_err = ne.code == ERR_PLATFORM
+nox.test.assert_true(nav_err, "invalid webview nav action rejected cleanly")
+
+mons: list[MonitorInfo] = parse_monitors_json(mac.get_monitors_json())
+nox.test.assert_true(len(mons) >= 1, "at least one macOS screen reported")
+pmon: MonitorInfo = primary_monitor(mons)
+nox.test.assert_true(pmon.width > 0 and pmon.height > 0 and pmon.scale_pct >= 100, "primary screen bounds positive")
+
+cpos: CursorPos = parse_cursor_pos_json(mac.cursor_pos_json())
+nox.test.assert_true(cpos.x >= -16384 and cpos.y >= -16384, "cursor coordinates finite")
+
+menu: MenuModel = MenuModel()
+menu.add_item(MenuItem("about", "About Vela", "", True))
+menu.add_item(MenuItem("", "", "", True, False, True))
+menu.add_item(MenuItem("quit", "Quit Vela", "q", True))
+mac.set_app_menu(serialize_menu_spec(menu))
+
+mac.set_tray(True, "Vela Faz 1 Probe")
+mac.set_tray(False, "")
+
+mac.set_drag_drop_enabled(wid, True)
+mac.set_drag_drop_enabled(wid, False)
+
+mac.clear_webview_data(wid)
+
+pdf_path: str = "build/test_faz1_probe.pdf"
+if nox.fs.is_file(pdf_path):
+    nox.fs.remove_file(pdf_path)
+mac.print_webview_pdf(wid, pdf_path)
+nox.test.assert_true(nox.fs.is_file(pdf_path), "WKWebView print PDF file created")
+pdf_bytes: str = nox.fs.read_to_string(pdf_path)
+nox.test.assert_true(nox.strings.starts_with(pdf_bytes, "%PDF-"), "PDF starts with %PDF- header")
+nox.fs.remove_file(pdf_path)
 
 mac.destroy_window(wid)
 mac.shutdown()

@@ -27,6 +27,15 @@ extern def vela_webview_message_reply(host_handle: int, request_id: int, expecte
 extern def vela_webview_resource_reply(host_handle: int, request_id: int, status_code: i32, mime_type: str, csp_header: str, body: str, body_len: int) -> i32 from "build/vela_windows.dll"
 extern def vela_webview_resource_reply_file(host_handle: int, request_id: int, status_code: i32, mime_type: str, csp_header: str, file_path: str) -> i32 from "build/vela_windows.dll"
 extern def vela_webview_snapshot_png(host_handle: int, window_id: int, png_path: str) -> i32 from "build/vela_windows.dll"
+extern def vela_webview_set_zoom(host_handle: int, window_id: int, zoom_pct: i32) -> i32 from "build/vela_windows.dll"
+extern def vela_webview_nav_action(host_handle: int, window_id: int, action: i32) -> i32 from "build/vela_windows.dll"
+extern def vela_webview_clear_data(host_handle: int, window_id: int) -> i32 from "build/vela_windows.dll"
+extern def vela_webview_print_pdf(host_handle: int, window_id: int, pdf_path: str) -> i32 from "build/vela_windows.dll"
+extern def vela_window_set_drag_drop(host_handle: int, window_id: int, enabled: i32) -> i32 from "build/vela_windows.dll"
+extern def vela_screen_get_monitors_json(host_handle: int) -> ptr from "build/vela_windows.dll"
+extern def vela_screen_cursor_pos_json(host_handle: int) -> ptr from "build/vela_windows.dll"
+extern def vela_menu_set_app_menu(host_handle: int, items_spec: str) -> i32 from "build/vela_windows.dll"
+extern def vela_tray_set(host_handle: int, visible: i32, tooltip: str) -> i32 from "build/vela_windows.dll"
 
 extern def vela_platform_wake(host_handle: int) -> i32 from "build/vela_windows.dll"
 extern def vela_platform_pump_once(host_handle: int, timeout_ms: i32) -> i32 from "build/vela_windows.dll"
@@ -135,6 +144,57 @@ class WindowsPlatformAdapter:
         rc: int = int(vela_webview_snapshot_png(self.host_handle, native_handle, png_path))
         if rc != 0:
             _raise_win_err("vela_webview_snapshot_png", rc)
+
+    def set_webview_zoom(self, native_handle: int, zoom_pct: int) -> None:
+        rc: int = int(vela_webview_set_zoom(self.host_handle, native_handle, i32(zoom_pct)))
+        if rc != 0:
+            _raise_win_err("vela_webview_set_zoom", rc)
+
+    def webview_nav(self, native_handle: int, action: int) -> None:
+        rc: int = int(vela_webview_nav_action(self.host_handle, native_handle, i32(action)))
+        if rc != 0:
+            _raise_win_err("vela_webview_nav_action", rc)
+
+    def clear_webview_data(self, native_handle: int) -> None:
+        rc: int = int(vela_webview_clear_data(self.host_handle, native_handle))
+        if rc != 0:
+            _raise_win_err("vela_webview_clear_data", rc)
+
+    def print_webview_pdf(self, native_handle: int, pdf_path: str) -> None:
+        rc: int = int(vela_webview_print_pdf(self.host_handle, native_handle, pdf_path))
+        if rc != 0:
+            _raise_win_err("vela_webview_print_pdf", rc)
+
+    def set_drag_drop_enabled(self, native_handle: int, enabled: bool) -> None:
+        flag: i32 = i32(1) if enabled else i32(0)
+        rc: int = int(vela_window_set_drag_drop(self.host_handle, native_handle, flag))
+        if rc != 0:
+            _raise_win_err("vela_window_set_drag_drop", rc)
+
+    def get_monitors_json(self) -> str:
+        p: ptr = vela_screen_get_monitors_json(self.host_handle)
+        rc: int = int(vela_last_error_code())
+        if rc != 0:
+            _raise_win_err("vela_screen_get_monitors_json", rc)
+        return nox.ffi.cstr(p)
+
+    def cursor_pos_json(self) -> str:
+        p: ptr = vela_screen_cursor_pos_json(self.host_handle)
+        rc: int = int(vela_last_error_code())
+        if rc != 0:
+            _raise_win_err("vela_screen_cursor_pos_json", rc)
+        return nox.ffi.cstr(p)
+
+    def set_app_menu(self, items_spec: str) -> None:
+        rc: int = int(vela_menu_set_app_menu(self.host_handle, items_spec))
+        if rc != 0:
+            _raise_win_err("vela_menu_set_app_menu", rc)
+
+    def set_tray(self, visible: bool, tooltip: str = "") -> None:
+        vis: i32 = i32(1) if visible else i32(0)
+        rc: int = int(vela_tray_set(self.host_handle, vis, tooltip))
+        if rc != 0:
+            _raise_win_err("vela_tray_set", rc)
 
     def emit_event(self, native_handle: int, expected_nav_gen: int, json_payload: str) -> None:
         rc: int = int(vela_webview_eval_bridge_event(self.host_handle, native_handle, expected_nav_gen, json_payload))

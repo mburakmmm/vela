@@ -64,6 +64,7 @@ typedef struct VelaHostState {
     VelaPendingReq pending[VELA_MAX_PENDING_REQS];
     VelaQueuedEvent queue[VELA_EVENT_QUEUE_CAP], current_event;
     uint32_t q_head, q_tail, q_count;
+    char *service_str;
 } VelaHostState;
 
 static VelaHostState *g_host = NULL;
@@ -380,6 +381,8 @@ int32_t vela_platform_destroy(uint64_t h) {
         free_ev(&host->current_event);
         host->has_current = 0;
     }
+    free(host->service_str);
+    host->service_str = NULL;
     pthread_mutex_unlock(&host->lock);
     return fail_err(VELA_OK, "");
 }
@@ -758,4 +761,152 @@ int32_t vela_platform_system_theme(uint64_t h) {
     if (settings) g_object_get(settings, "gtk-application-prefer-dark-theme", &prefer_dark, NULL);
     fail_err(VELA_OK, "");
     return prefer_dark ? 1 : 0;
+}
+
+int32_t vela_webview_set_zoom(uint64_t h, uint64_t wid, int32_t zoom_pct) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    if (zoom_pct < 25 || zoom_pct > 500) {
+        return fail_err(VELA_ERR_INVALID_ARG, "zoom_pct must be between 25 and 500");
+    }
+    pthread_mutex_lock(&host->lock);
+    VelaWinSlot *s = find_win_locked(host, wid);
+    WebKitWebView *wv = s ? s->webview : NULL;
+    pthread_mutex_unlock(&host->lock);
+    if (!wv) return fail_err(VELA_ERR_INVALID_HANDLE, "unknown window");
+    webkit_web_view_set_zoom_level(wv, (gdouble)zoom_pct / 100.0);
+    return fail_err(VELA_OK, "");
+}
+
+int32_t vela_webview_nav_action(uint64_t h, uint64_t wid, int32_t action) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    if (action < VELA_WEBVIEW_NAV_RELOAD || action > VELA_WEBVIEW_NAV_STOP) {
+        return fail_err(VELA_ERR_INVALID_ARG, "invalid webview nav action");
+    }
+    pthread_mutex_lock(&host->lock);
+    VelaWinSlot *s = find_win_locked(host, wid);
+    WebKitWebView *wv = s ? s->webview : NULL;
+    pthread_mutex_unlock(&host->lock);
+    if (!wv) return fail_err(VELA_ERR_INVALID_HANDLE, "unknown window");
+    switch (action) {
+        case VELA_WEBVIEW_NAV_RELOAD: webkit_web_view_reload(wv); break;
+        case VELA_WEBVIEW_NAV_BACK:
+            if (webkit_web_view_can_go_back(wv)) webkit_web_view_go_back(wv);
+            break;
+        case VELA_WEBVIEW_NAV_FORWARD:
+            if (webkit_web_view_can_go_forward(wv)) webkit_web_view_go_forward(wv);
+            break;
+        case VELA_WEBVIEW_NAV_STOP: webkit_web_view_stop_loading(wv); break;
+        default: return fail_err(VELA_ERR_INVALID_ARG, "invalid webview nav action");
+    }
+    return fail_err(VELA_OK, "");
+}
+
+static const char *set_linux_service_str(VelaHostState *host, const char *s) {
+    pthread_mutex_lock(&host->lock);
+    free(host->service_str);
+    host->service_str = strdup(s ? s : "");
+    const char *res = host->service_str ? host->service_str : "";
+    pthread_mutex_unlock(&host->lock);
+    return res;
+}
+
+int32_t vela_webview_clear_data(uint64_t h, uint64_t wid) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    pthread_mutex_lock(&host->lock);
+    VelaWinSlot *s = find_win_locked(host, wid);
+    WebKitWebView *wv = s ? s->webview : NULL;
+    pthread_mutex_unlock(&host->lock);
+    if (!wv) return fail_err(VELA_ERR_INVALID_HANDLE, "unknown window");
+    WebKitWebsiteDataManager *dm = webkit_web_view_get_website_data_manager(wv);
+    if (dm) webkit_website_data_manager_clear(dm, WEBKIT_WEBSITE_DATA_ALL, 0, NULL, NULL, NULL);
+    return fail_err(VELA_OK, "");
+}
+
+int32_t vela_webview_print_pdf(uint64_t h, uint64_t wid, const char *pdf_path) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    if (!pdf_path || !pdf_path[0]) return fail_err(VELA_ERR_INVALID_ARG, "pdf_path required");
+    pthread_mutex_lock(&host->lock);
+    VelaWinSlot *s = find_win_locked(host, wid);
+    pthread_mutex_unlock(&host->lock);
+    if (!s) return fail_err(VELA_ERR_INVALID_HANDLE, "unknown window");
+    return fail_err(VELA_ERR_UNSUPPORTED, "print_pdf unsupported on Linux GTK3 leaf shim");
+}
+
+int32_t vela_window_set_drag_drop(uint64_t h, uint64_t wid, int32_t enabled) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    pthread_mutex_lock(&host->lock);
+    VelaWinSlot *s = find_win_locked(host, wid);
+    pthread_mutex_unlock(&host->lock);
+    if (!s) return fail_err(VELA_ERR_INVALID_HANDLE, "unknown window");
+    if (enabled == 0) return fail_err(VELA_OK, "");
+    return fail_err(VELA_ERR_UNSUPPORTED, "drag_drop native hook not wired on Linux GTK3 leaf shim");
+}
+
+const char *vela_screen_get_monitors_json(uint64_t h) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return "[]"; }
+    if (!is_main_thread(host)) { fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required"); return "[]"; }
+    if (!host->gtk_ready) { fail_err(VELA_OK, ""); return set_linux_service_str(host, "[]"); }
+    GdkDisplay *disp = gdk_display_get_default();
+    if (!disp) { fail_err(VELA_OK, ""); return set_linux_service_str(host, "[]"); }
+    int n = gdk_display_get_n_monitors(disp);
+    char buf[2048];
+    size_t off = 0;
+    off += (size_t)snprintf(buf + off, sizeof(buf) - off, "[");
+    for (int i = 0; i < n && off + 160 < sizeof(buf); i++) {
+        GdkMonitor *m = gdk_display_get_monitor(disp, i);
+        GdkRectangle geom = {0, 0, 0, 0};
+        if (m) gdk_monitor_get_geometry(m, &geom);
+        int scale = m ? gdk_monitor_get_scale_factor(m) : 1;
+        gboolean prim = m ? gdk_monitor_is_primary(m) : (i == 0);
+        off += (size_t)snprintf(buf + off, sizeof(buf) - off,
+            "%s{\"id\":%d,\"name\":\"Monitor %d\",\"x\":%d,\"y\":%d,\"width\":%d,\"height\":%d,\"scale_pct\":%d,\"primary\":%s}",
+            (i > 0) ? "," : "", i, i + 1, geom.x, geom.y, geom.width, geom.height, (scale > 0 ? scale * 100 : 100), prim ? "true" : "false");
+    }
+    snprintf(buf + off, sizeof(buf) - off, "]");
+    fail_err(VELA_OK, "");
+    return set_linux_service_str(host, buf);
+}
+
+const char *vela_screen_cursor_pos_json(uint64_t h) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return "{\"x\":0,\"y\":0}"; }
+    if (!is_main_thread(host)) { fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required"); return "{\"x\":0,\"y\":0}"; }
+    int x = 0, y = 0;
+    if (host->gtk_ready) {
+        GdkDisplay *disp = gdk_display_get_default();
+        GdkSeat *seat = disp ? gdk_display_get_default_seat(disp) : NULL;
+        GdkDevice *ptr_dev = seat ? gdk_seat_get_pointer(seat) : NULL;
+        if (ptr_dev) gdk_device_get_position(ptr_dev, NULL, &x, &y);
+    }
+    char buf[64];
+    snprintf(buf, sizeof(buf), "{\"x\":%d,\"y\":%d}", x, y);
+    fail_err(VELA_OK, "");
+    return set_linux_service_str(host, buf);
+}
+
+int32_t vela_menu_set_app_menu(uint64_t h, const char *items_spec) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    if (!items_spec) return fail_err(VELA_ERR_INVALID_ARG, "items_spec NULL");
+    return fail_err(VELA_ERR_UNSUPPORTED, "global app menu bar unsupported on Linux GTK3 leaf shim");
+}
+
+int32_t vela_tray_set(uint64_t h, int32_t visible, const char *tooltip) {
+    (void)visible; (void)tooltip;
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    return fail_err(VELA_ERR_UNSUPPORTED, "tray unsupported without AppIndicator portal");
 }

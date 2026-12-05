@@ -1,0 +1,94 @@
+# Vela typed screen/monitor geometry and cursor position parser (pure Nox).
+
+import nox.json
+import nox.strings
+from nox.json import JsonError, JsonValue
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_NOT_FOUND, VelaError
+
+class MonitorInfo:
+    id: int
+    name: str
+    x: int
+    y: int
+    width: int
+    height: int
+    scale_pct: int
+    primary: bool
+
+    def __init__(self, id: int, name: str, x: int, y: int, width: int, height: int, scale_pct: int, primary: bool) -> None:
+        self.id = id
+        self.name = name
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+        self.scale_pct = scale_pct
+        self.primary = primary
+
+class CursorPos:
+    x: int
+    y: int
+
+    def __init__(self, x: int, y: int) -> None:
+        self.x = x
+        self.y = y
+
+def parse_monitors_json(raw: str) -> list[MonitorInfo]:
+    if len(nox.strings.trim(raw)) == 0:
+        raise VelaError(ERR_INVALID_CONFIG, "monitors JSON is empty")
+    arr: JsonValue = nox.json.parse("[]")
+    try:
+        arr = nox.json.parse(raw)
+    except JsonError as e:
+        raise VelaError(ERR_INVALID_CONFIG, "invalid monitors JSON: " + str(e))
+    if not nox.json.is_array(arr):
+        raise VelaError(ERR_INVALID_CONFIG, "monitors root must be a JSON array")
+
+    out: list[MonitorInfo] = []
+    n: int = nox.json.array_len(arr)
+    i: int = 0
+    while i < n:
+        item: JsonValue = nox.json.array_get(arr, i)
+        i = i + 1
+        if not nox.json.is_object(item):
+            raise VelaError(ERR_INVALID_CONFIG, "monitor entry must be an object")
+        try:
+            mid: int = nox.json.read_int(nox.json.get(item, "id"))
+            mname: str = nox.json.read_str(nox.json.get(item, "name"))
+            mx: int = nox.json.read_int(nox.json.get(item, "x"))
+            my: int = nox.json.read_int(nox.json.get(item, "y"))
+            mw: int = nox.json.read_int(nox.json.get(item, "width"))
+            mh: int = nox.json.read_int(nox.json.get(item, "height"))
+            ms: int = nox.json.read_int(nox.json.get(item, "scale_pct"))
+            mp: bool = nox.json.read_bool(nox.json.get(item, "primary"))
+            out.append(MonitorInfo(mid, mname, mx, my, mw, mh, ms, mp))
+        except JsonError as e2:
+            raise VelaError(ERR_INVALID_CONFIG, "monitor field type error: " + str(e2))
+    return out
+
+def parse_cursor_pos_json(raw: str) -> CursorPos:
+    if len(nox.strings.trim(raw)) == 0:
+        raise VelaError(ERR_INVALID_CONFIG, "cursor JSON is empty")
+    obj: JsonValue = nox.json.parse("{}")
+    try:
+        obj = nox.json.parse(raw)
+    except JsonError as e:
+        raise VelaError(ERR_INVALID_CONFIG, "invalid cursor JSON: " + str(e))
+    if not nox.json.is_object(obj):
+        raise VelaError(ERR_INVALID_CONFIG, "cursor root must be a JSON object")
+    try:
+        cx: int = nox.json.read_int(nox.json.get(obj, "x"))
+        cy: int = nox.json.read_int(nox.json.get(obj, "y"))
+        return CursorPos(cx, cy)
+    except JsonError as e2:
+        raise VelaError(ERR_INVALID_CONFIG, "cursor field error: " + str(e2))
+
+def primary_monitor(monitors: list[MonitorInfo]) -> MonitorInfo:
+    if len(monitors) == 0:
+        raise VelaError(ERR_NOT_FOUND, "no active monitors reported")
+    i: int = 0
+    while i < len(monitors):
+        if monitors[i].primary:
+            return monitors[i]
+        i = i + 1
+    return monitors[0]

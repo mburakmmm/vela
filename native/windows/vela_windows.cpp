@@ -14,6 +14,7 @@
 #include <windows.h>
 #include <objbase.h>
 #include <shlwapi.h>
+#include <shellapi.h>
 #include "vela_platform.h"
 
 #ifdef VELA_HAS_WEBVIEW2
@@ -28,6 +29,7 @@
 
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "shlwapi.lib")
 
 #define VELA_EVENT_QUEUE_CAP 1024u
@@ -116,6 +118,7 @@ typedef struct VelaHostState {
     VelaPendingReq pending[VELA_MAX_PENDING_REQS];
     VelaQueuedEvent queue[VELA_EVENT_QUEUE_CAP], current_event;
     uint32_t q_head, q_tail, q_count;
+    char *service_str;
 } VelaHostState;
 
 static VelaHostState *g_host = NULL;
@@ -606,6 +609,8 @@ VELA_API int32_t vela_platform_destroy(uint64_t h) {
         free_ev(&host->current_event);
         host->has_current = 0;
     }
+    free(host->service_str);
+    host->service_str = NULL;
     if (host->wv2_loader) { FreeLibrary(host->wv2_loader); host->wv2_loader = NULL; }
     LeaveCriticalSection(&host->lock);
     if (host->com_inited) { CoUninitialize(); host->com_inited = 0; }
@@ -992,6 +997,150 @@ VELA_API int32_t vela_platform_system_theme(uint64_t h) {
     }
     fail_err(VELA_OK, "");
     return (light == 0) ? 1 : 0;
+}
+
+VELA_API int32_t vela_webview_set_zoom(uint64_t h, uint64_t wid, int32_t zoom_pct) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    if (zoom_pct < 25 || zoom_pct > 500) {
+        return fail_err(VELA_ERR_INVALID_ARG, "zoom_pct must be between 25 and 500");
+    }
+    EnterCriticalSection(&host->lock);
+    VelaWinSlot *s = find_win_locked(host, wid);
+    HWND hwnd = s ? s->hwnd : NULL;
+#ifdef VELA_HAS_WEBVIEW2
+    ICoreWebView2Controller *ctrl = s ? s->controller : NULL;
+#endif
+    LeaveCriticalSection(&host->lock);
+    if (!hwnd) return fail_err(VELA_ERR_INVALID_HANDLE, "unknown window");
+#ifdef VELA_HAS_WEBVIEW2
+    if (!ctrl) return fail_err(VELA_ERR_UNSUPPORTED, "WebView2 controller not yet initialized");
+    ctrl->put_ZoomFactor((double)zoom_pct / 100.0);
+    return fail_err(VELA_OK, "");
+#else
+    return fail_err(VELA_ERR_UNSUPPORTED, "WebView2 headers unavailable");
+#endif
+}
+
+VELA_API int32_t vela_webview_nav_action(uint64_t h, uint64_t wid, int32_t action) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    if (action < VELA_WEBVIEW_NAV_RELOAD || action > VELA_WEBVIEW_NAV_STOP) {
+        return fail_err(VELA_ERR_INVALID_ARG, "invalid webview nav action");
+    }
+    EnterCriticalSection(&host->lock);
+    VelaWinSlot *s = find_win_locked(host, wid);
+    HWND hwnd = s ? s->hwnd : NULL;
+#ifdef VELA_HAS_WEBVIEW2
+    ICoreWebView2 *wv = s ? s->webview : NULL;
+#endif
+    LeaveCriticalSection(&host->lock);
+    if (!hwnd) return fail_err(VELA_ERR_INVALID_HANDLE, "unknown window");
+#ifdef VELA_HAS_WEBVIEW2
+    if (!wv) return fail_err(VELA_ERR_UNSUPPORTED, "WebView2 view not yet initialized");
+    BOOL can = FALSE;
+    switch (action) {
+        case VELA_WEBVIEW_NAV_RELOAD: wv->Reload(); break;
+        case VELA_WEBVIEW_NAV_BACK:
+            if (SUCCEEDED(wv->get_CanGoBack(&can)) && can) wv->GoBack();
+            break;
+        case VELA_WEBVIEW_NAV_FORWARD:
+            if (SUCCEEDED(wv->get_CanGoForward(&can)) && can) wv->GoForward();
+            break;
+        case VELA_WEBVIEW_NAV_STOP: wv->Stop(); break;
+        default: return fail_err(VELA_ERR_INVALID_ARG, "invalid webview nav action");
+    }
+    return fail_err(VELA_OK, "");
+#else
+    return fail_err(VELA_ERR_UNSUPPORTED, "WebView2 headers unavailable");
+#endif
+}
+
+static const char *set_win_service_str(VelaHostState *host, const char *s) {
+    EnterCriticalSection(&host->lock);
+    free(host->service_str);
+    host->service_str = _strdup(s ? s : "");
+    const char *res = host->service_str ? host->service_str : "";
+    LeaveCriticalSection(&host->lock);
+    return res;
+}
+
+VELA_API int32_t vela_webview_clear_data(uint64_t h, uint64_t wid) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    EnterCriticalSection(&host->lock);
+    VelaWinSlot *s = find_win_locked(host, wid);
+    LeaveCriticalSection(&host->lock);
+    if (!s) return fail_err(VELA_ERR_INVALID_HANDLE, "unknown window");
+    return fail_err(VELA_ERR_UNSUPPORTED, "clear_data not yet wired on Windows leaf shim");
+}
+
+VELA_API int32_t vela_webview_print_pdf(uint64_t h, uint64_t wid, const char *pdf_path) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    if (!pdf_path || !pdf_path[0]) return fail_err(VELA_ERR_INVALID_ARG, "pdf_path required");
+    EnterCriticalSection(&host->lock);
+    VelaWinSlot *s = find_win_locked(host, wid);
+    LeaveCriticalSection(&host->lock);
+    if (!s) return fail_err(VELA_ERR_INVALID_HANDLE, "unknown window");
+    return fail_err(VELA_ERR_UNSUPPORTED, "print_pdf not yet wired on Windows leaf shim");
+}
+
+VELA_API int32_t vela_window_set_drag_drop(uint64_t h, uint64_t wid, int32_t enabled) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    EnterCriticalSection(&host->lock);
+    VelaWinSlot *s = find_win_locked(host, wid);
+    HWND hwnd = s ? s->hwnd : NULL;
+    LeaveCriticalSection(&host->lock);
+    if (!hwnd) return fail_err(VELA_ERR_INVALID_HANDLE, "unknown window");
+    DragAcceptFiles(hwnd, enabled ? TRUE : FALSE);
+    return fail_err(VELA_OK, "");
+}
+
+VELA_API const char *vela_screen_get_monitors_json(uint64_t h) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return "[]"; }
+    if (!is_main_thread(host)) { fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required"); return "[]"; }
+    int w = GetSystemMetrics(SM_CXSCREEN);
+    int ht = GetSystemMetrics(SM_CYSCREEN);
+    char buf[192];
+    snprintf(buf, sizeof(buf), "[{\"id\":0,\"name\":\"Primary\",\"x\":0,\"y\":0,\"width\":%d,\"height\":%d,\"scale_pct\":100,\"primary\":true}]", w, ht);
+    fail_err(VELA_OK, "");
+    return set_win_service_str(host, buf);
+}
+
+VELA_API const char *vela_screen_cursor_pos_json(uint64_t h) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return "{\"x\":0,\"y\":0}"; }
+    if (!is_main_thread(host)) { fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required"); return "{\"x\":0,\"y\":0}"; }
+    POINT pt = {0, 0};
+    GetCursorPos(&pt);
+    char buf[64];
+    snprintf(buf, sizeof(buf), "{\"x\":%ld,\"y\":%ld}", (long)pt.x, (long)pt.y);
+    fail_err(VELA_OK, "");
+    return set_win_service_str(host, buf);
+}
+
+VELA_API int32_t vela_menu_set_app_menu(uint64_t h, const char *items_spec) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    if (!items_spec) return fail_err(VELA_ERR_INVALID_ARG, "items_spec NULL");
+    return fail_err(VELA_ERR_UNSUPPORTED, "app menu not yet wired on Windows leaf shim");
+}
+
+VELA_API int32_t vela_tray_set(uint64_t h, int32_t visible, const char *tooltip) {
+    (void)visible; (void)tooltip;
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    return fail_err(VELA_ERR_UNSUPPORTED, "tray not yet wired on Windows leaf shim");
 }
 
 } /* extern "C" */

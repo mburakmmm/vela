@@ -1,0 +1,72 @@
+# Unit tests for Faz 1 pure-Nox modules:
+# `vela.services.screen`, `vela.services.menu_tray.serialize_menu_spec`, `vela.webview.policy`.
+
+import nox.test
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_PATH_INVALID, ERR_PAYLOAD_TOO_LARGE, ERR_PERMISSION_DENIED, VelaError
+from vela.services.menu_tray import MenuItem, MenuModel, serialize_menu_spec
+from vela.services.screen import CursorPos, MonitorInfo, parse_cursor_pos_json, parse_monitors_json, primary_monitor
+from vela.webview.policy import CookiePolicy, DownloadPolicy
+
+mons: list[MonitorInfo] = parse_monitors_json("[{\"id\":0,\"name\":\"Built-in\",\"x\":0,\"y\":0,\"width\":1512,\"height\":982,\"scale_pct\":200,\"primary\":true},{\"id\":1,\"name\":\"External\",\"x\":1512,\"y\":0,\"width\":2560,\"height\":1440,\"scale_pct\":100,\"primary\":false}]")
+nox.test.assert_true(len(mons) == 2, "two monitors parsed")
+prim: MonitorInfo = primary_monitor(mons)
+nox.test.assert_true(prim.id == 0 and prim.scale_pct == 200 and prim.primary, "primary monitor resolved")
+
+cpos: CursorPos = parse_cursor_pos_json("{\"x\":420,\"y\":190}")
+nox.test.assert_true(cpos.x == 420 and cpos.y == 190, "cursor position parsed")
+
+mm: MenuModel = MenuModel()
+mm.add_item(MenuItem("about", "About Vela", "", True))
+mm.add_item(MenuItem("", "", "", True, False, True))
+mm.add_item(MenuItem("quit", "Quit", "q", True))
+spec_text: str = serialize_menu_spec(mm)
+nox.test.assert_true(spec_text == "about\tAbout Vela\t\t1\n---\t\t\t0\nquit\tQuit\tq\t1", "menu spec serialized")
+
+# Cookie policy checks
+cp: CookiePolicy = CookiePolicy(True, ["example.com"])
+nox.test.assert_true(cp.allows_domain("example.com"), "exact domain allowed")
+nox.test.assert_true(cp.allows_domain("sub.example.com"), "subdomain allowed")
+nox.test.assert_true(not cp.allows_domain("evil-example.com"), "unrelated suffix denied")
+
+wild_err: bool = False
+try:
+    CookiePolicy(True, ["*.example.com"])
+except VelaError as ce:
+    wild_err = ce.code == ERR_INVALID_CONFIG
+nox.test.assert_true(wild_err, "wildcard cookie rule rejected")
+
+# Download policy checks (default-deny + traversal + size + extensions)
+dp_off: DownloadPolicy = DownloadPolicy(False, "build/dl", 1024, [".pdf"])
+dl_denied: bool = False
+try:
+    dp_off.validate_download_target("doc.pdf", 100)
+except VelaError as de1:
+    dl_denied = de1.code == ERR_PERMISSION_DENIED
+nox.test.assert_true(dl_denied, "disabled download policy denies target")
+
+dp_on: DownloadPolicy = DownloadPolicy(True, "build/dl", 1024, [".pdf", ".txt"])
+ok_path: str = dp_on.validate_download_target("report.PDF", 512)
+nox.test.assert_true(ok_path == "build/dl/report.PDF", "allowed download extension joined")
+
+trav_err: bool = False
+try:
+    dp_on.validate_download_target("../secret.pdf", 64)
+except VelaError as de2:
+    trav_err = de2.code == ERR_PATH_INVALID
+nox.test.assert_true(trav_err, "download filename traversal rejected")
+
+size_err: bool = False
+try:
+    dp_on.validate_download_target("huge.pdf", 4096)
+except VelaError as de3:
+    size_err = de3.code == ERR_PAYLOAD_TOO_LARGE
+nox.test.assert_true(size_err, "oversized download rejected")
+
+ext_err: bool = False
+try:
+    dp_on.validate_download_target("malware.sh", 64)
+except VelaError as de4:
+    ext_err = de4.code == ERR_PERMISSION_DENIED
+nox.test.assert_true(ext_err, "disallowed download extension rejected")
+
+print("faz1_screen_and_webview_policy_test: PASS")

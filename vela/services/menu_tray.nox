@@ -74,3 +74,16 @@ class TrayState:
         if not self.capability.is_supported():
             raise VelaError(ERR_UNSUPPORTED, self.capability.reason)
         self.visible = False
+
+def serialize_menu_spec(model: MenuModel) -> str:
+    lines: list[str] = []
+    i: int = 0
+    while i < len(model.items):
+        it: MenuItem = model.items[i]
+        i = i + 1
+        if it.is_separator:
+            lines.append("---\t\t\t0")
+        else:
+            en: str = "1" if it.enabled else "0"
+            lines.append(it.id + "\t" + it.label + "\t" + it.accelerator + "\t" + en)
+    return nox.strings.join(lines, "\n")

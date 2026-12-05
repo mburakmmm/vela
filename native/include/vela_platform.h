@@ -71,7 +71,9 @@ enum VelaEventKind {
     VELA_EVENT_RESOURCE_REQUEST = 2,
     VELA_EVENT_NAV_COMMITTED = 3,
     VELA_EVENT_WINDOW_CLOSE_REQUESTED = 4,
-    VELA_EVENT_RENDERER_CRASHED = 5
+    VELA_EVENT_RENDERER_CRASHED = 5,
+    VELA_EVENT_FILE_DROP = 6,
+    VELA_EVENT_MENU_CLICK = 7
 };
 
 /* Window state operations for vela_window_set_state(). */
@@ -93,6 +95,14 @@ enum VelaWindowEffect {
     VELA_EFFECT_VIBRANCY_HUD = 2,
     VELA_EFFECT_MICA = 3,
     VELA_EFFECT_ACRYLIC = 4
+};
+
+/* WebView navigation actions for vela_webview_nav_action(). */
+enum VelaWebViewNavAction {
+    VELA_WEBVIEW_NAV_RELOAD = 1,
+    VELA_WEBVIEW_NAV_BACK = 2,
+    VELA_WEBVIEW_NAV_FORWARD = 3,
+    VELA_WEBVIEW_NAV_STOP = 4
 };
 
 /* ABI & diagnostics (caller thread: any). */
@@ -146,6 +156,22 @@ VELA_API int32_t vela_dialog_message_box(uint64_t host_handle, const char *title
 VELA_API int32_t vela_window_set_state(uint64_t host_handle, uint64_t window_id, int32_t state_op);
 VELA_API int32_t vela_window_set_effect(uint64_t host_handle, uint64_t window_id, int32_t effect_kind);
 VELA_API int32_t vela_platform_system_theme(uint64_t host_handle);
+
+/* Faz 1 webview zoom (25..500 percent) and navigation actions (caller thread: OS main thread). */
+VELA_API int32_t vela_webview_set_zoom(uint64_t host_handle, uint64_t window_id, int32_t zoom_pct);
+VELA_API int32_t vela_webview_nav_action(uint64_t host_handle, uint64_t window_id, int32_t action);
+
+/* Faz 1 webview data/cookies, print-to-PDF, and drag-drop opt-in (caller thread: OS main thread). */
+VELA_API int32_t vela_webview_clear_data(uint64_t host_handle, uint64_t window_id);
+VELA_API int32_t vela_webview_print_pdf(uint64_t host_handle, uint64_t window_id, const char *pdf_path);
+VELA_API int32_t vela_window_set_drag_drop(uint64_t host_handle, uint64_t window_id, int32_t enabled);
+
+/* Faz 1 screen/monitor/cursor queries, native app menu, and system tray (caller thread: OS main thread).
+ * Returned strings remain valid until the next service/screen call on host_handle or host destroy. */
+VELA_API const char *vela_screen_get_monitors_json(uint64_t host_handle);
+VELA_API const char *vela_screen_cursor_pos_json(uint64_t host_handle);
+VELA_API int32_t vela_menu_set_app_menu(uint64_t host_handle, const char *items_spec);
+VELA_API int32_t vela_tray_set(uint64_t host_handle, int32_t visible, const char *tooltip);
 
 #ifdef __cplusplus
 }

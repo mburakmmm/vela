@@ -277,3 +277,33 @@ Executed identical-contract release builds (`benchmarks/competitors/`) on `Mac16
   - `./build/vela_abi_test` (ASan + UBSan): `vela_abi_test: PASS (ABI v1, caps=0xff)`.
   - `tests/contract/macos_window_effects_test.nox`: `macos_window_effects_test: PASS (theme=0)` (`ALWAYS_ON_TOP`, `MAXIMIZE`/`RESTORE`, `VIBRANCY_SIDEBAR`/`HUD`, `NONE`, explicit `ERR_UNSUPPORTED` on `EFFECT_MICA`).
   - `noxc test tests/`: **`28 passed, 0 failed (28 total)`**.
+
+
+## Faz 1 Package 2 (`vela.webview` Zoom/Nav) & Faz 2/3 Plugin SDK Foundation (2026-12-05)
+
+- **Faz 1 Package 2 — WebView Zoom & Navigation Controls (`0.11.x`)**:
+  - Added `VelaWebViewNavAction`, `vela_webview_set_zoom(25..500%)`, and `vela_webview_nav_action(RELOAD|BACK|FORWARD|STOP)` across `native/include/vela_platform.h`, `native/macos/vela_macos.m` (`WKWebView.pageZoom`, `reload`/`goBack`/`goForward`/`stopLoading`), `native/linux/vela_linux.c` (`webkit_web_view_*`), `native/windows/vela_windows.cpp` (`ICoreWebView2Controller::put_ZoomFactor`, `ICoreWebView2` nav actions with explicit `ERR_UNSUPPORTED` if uninitialized), plus `vela/platform/{adapter,macos/adapter,linux/adapter,windows/adapter}.nox`.
+  - `./build/vela_abi_test` (ASan + UBSan): `vela_abi_test: PASS (ABI v1, caps=0xff)` (including invalid handle, out-of-range zoom `10`/`999`, and invalid action checks).
+  - `tests/contract/macos_window_effects_test.nox`: `macos_window_effects_test: PASS (theme=0)` (adds live `WKWebView` zoom `125` -> `100`, `10` rejection, `WEBVIEW_NAV_STOP`, `WEBVIEW_NAV_RELOAD`).
+- **Faz 2/3 Foundation — Modular Plugin SDK & CLI (`0.12.x`)**:
+  - Added [`vela/plugin/sdk.nox`](../vela/plugin/sdk.nox) (`PLUGIN_EXEC_IN_PROCESS`, `PLUGIN_EXEC_NNI`, `PLUGIN_EXEC_WASM`, `VelaPluginSpec`, `parse_plugin_manifest_json`, `audit_plugin_manifest`, `scaffold_plugin_package`) and wired `vela plugin new|inspect|audit` into [`vela/cli/main.nox`](../vela/cli/main.nox) + `.github/workflows/ci.yml`.
+  - Smoke tested `./build/vela plugin new smoke-ext --model wasm --dir build/smoke_plg` -> `vela plugin inspect` -> `vela plugin audit --json` -> `{"ok":true,"plugin_id":"smoke-ext","execution_model":"wasm","warnings":[],"errors":[]}` (cleaned temp dir).
+- **Full Verification & Source Ratio**:
+  - `noxc check` passed on all modified/created `.nox` modules + `noxc build -o build/vela vela/cli/main.nox` built cleanly.
+  - `noxc test tests/`: **`29 passed, 0 failed (29 total)`** (includes `tests/unit/plugin_sdk_test.nox`).
+  - `./build/vela measure-source --json`: `{"prod_nox_loc":6222,"prod_native_loc":2575,"prod_js_loc":209,"prod_total_loc":9006,"prod_nox_pct":"69.08%","all_nox_loc":9273,"all_exec_loc":12259,"all_nox_pct":"75.64%"}`.
+
+
+## Faz 1 Completion (`0.11.x` Screen, Menu, Tray, Drag-Drop, Cookies/Downloads, Print PDF) (2026-12-05)
+
+- **C ABI v1 & Native Leaf Shims**:
+  - Extended [`native/include/vela_platform.h`](../native/include/vela_platform.h) (`VELA_EVENT_FILE_DROP = 6`, `VELA_EVENT_MENU_CLICK = 7`, `vela_webview_clear_data`, `vela_webview_print_pdf`, `vela_window_set_drag_drop`, `vela_screen_get_monitors_json`, `vela_screen_cursor_pos_json`, `vela_menu_set_app_menu`, `vela_tray_set`).
+  - Implemented all 7 macOS AppKit/`WKWebView` leaf hooks in [`native/macos/vela_macos.m`](../native/macos/vela_macos.m) (`WKWebsiteDataStore removeDataOfTypes`, `WKWebView createPDFWithConfiguration`, `registerForDraggedTypes`, `NSScreen`, `NSEvent.mouseLocation`, `NSMenu`, `NSStatusBar` cleanup), plus explicit Linux GTK3 (`native/linux/vela_linux.c`) and Windows (`native/windows/vela_windows.cpp`) leaf implementations (`NOT VERIFIED` locally; queued for CI).
+  - `./build/vela_abi_test` (ASan + UBSan): `vela_abi_test: PASS (ABI v1, caps=0xff)`.
+- **Pure-Nox Services & Policy**:
+  - Added [`vela/services/screen.nox`](../vela/services/screen.nox) (`MonitorInfo`, `CursorPos`, `parse_monitors_json`, `parse_cursor_pos_json`, `primary_monitor`), [`vela/webview/policy.nox`](../vela/webview/policy.nox) (`CookiePolicy`, default-deny `DownloadPolicy`), and `serialize_menu_spec` in [`vela/services/menu_tray.nox`](../vela/services/menu_tray.nox), plus adapters across `vela/platform/{adapter,macos/adapter,linux/adapter,windows/adapter}.nox` and `.github/workflows/ci.yml`.
+- **Full Verification & Source Ratio**:
+  - `tests/contract/macos_window_effects_test.nox`: `macos_window_effects_test: PASS (theme=0)` (includes live macOS screen/cursor query, `NSMenu`, `NSStatusItem` tray toggle, drag-drop registration, `WKWebsiteDataStore` clear data, and live `WKWebView` `%PDF-` print verification).
+  - `noxc check` passed on all modified/created `.nox` modules + `noxc build -o build/vela vela/cli/main.nox`.
+  - `noxc test tests/`: **`30 passed, 0 failed (30 total)`** (adds [`tests/unit/faz1_screen_and_webview_policy_test.nox`](../tests/unit/faz1_screen_and_webview_policy_test.nox)).
+  - `./build/vela measure-source --json`: `{"prod_nox_loc":6514,"prod_native_loc":2966,"prod_js_loc":209,"prod_total_loc":9689,"prod_nox_pct":"67.23%","all_nox_loc":9649,"all_exec_loc":13056,"all_nox_pct":"73.90%"}`.

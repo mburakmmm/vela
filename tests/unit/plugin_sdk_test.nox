@@ -1,0 +1,82 @@
+# Unit tests for Vela Plugin SDK (`vela.plugin.sdk`):
+# manifest parsing, execution models, capability audit, path safety, and clean scaffolding.
+
+import nox.fs
+import nox.path
+import nox.strings
+import nox.test
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_INVALID_STATE, VelaError
+from vela.plugin.sdk import PLUGIN_EXEC_IN_PROCESS, PLUGIN_EXEC_NNI, PLUGIN_EXEC_WASM, PluginAuditReport, VelaPluginSpec, audit_plugin_manifest, parse_plugin_manifest_json, scaffold_plugin_package
+
+valid_raw: str = "{\n  \"schema_version\": 1,\n  \"plugin_id\": \"notes-sync\",\n  \"version\": \"0.2.0\",\n  \"api_version\": 1,\n  \"execution_model\": \"wasm\",\n  \"entry\": \"src/plugin.nox\",\n  \"permissions\": [\"notes-sync.read\", \"storage:app\"],\n  \"commands\": [\"notes_sync.pull\", \"notes_sync.push\"],\n  \"platforms\": [\"macos-arm64\", \"windows-x64\", \"linux-x64\"],\n  \"license\": \"Apache-2.0\"\n}"
+
+spec: VelaPluginSpec = parse_plugin_manifest_json(valid_raw)
+nox.test.assert_true(spec.plugin_id == "notes-sync", "plugin_id parsed")
+nox.test.assert_true(spec.execution_model == PLUGIN_EXEC_WASM, "execution model parsed")
+nox.test.assert_true(spec.has_permission("notes-sync.read"), "has_permission true")
+nox.test.assert_true(not spec.has_permission("fs:all"), "has_permission false")
+
+rep: PluginAuditReport = audit_plugin_manifest(spec)
+nox.test.assert_true(rep.ok, "valid wasm plugin passes audit")
+nox.test.assert_true(len(rep.errors) == 0, "no audit errors")
+
+# Unknown manifest keys rejected fail-closed
+unk_err: bool = False
+try:
+    parse_plugin_manifest_json("{\"plugin_id\":\"ok\",\"version\":\"1.0\",\"execution_model\":\"in-process\",\"entry\":\"src/a.nox\",\"evil\":true}")
+except VelaError as ve:
+    unk_err = ve.code == ERR_INVALID_CONFIG
+nox.test.assert_true(unk_err, "unknown manifest key rejected")
+
+# Path traversal in entry rejected
+trav_err: bool = False
+try:
+    parse_plugin_manifest_json("{\"plugin_id\":\"ok\",\"version\":\"1.0\",\"execution_model\":\"nni\",\"entry\":\"../escape.nox\"}")
+except VelaError as ve2:
+    trav_err = ve2.code == ERR_INVALID_CONFIG
+nox.test.assert_true(trav_err, "entry path traversal rejected")
+
+# Broad permissions fail security audit
+broad_raw: str = "{\"plugin_id\":\"badcap\",\"version\":\"1.0.0\",\"execution_model\":\"in-process\",\"entry\":\"src/plugin.nox\",\"permissions\":[\"fs:all\"]}"
+broad_spec: VelaPluginSpec = parse_plugin_manifest_json(broad_raw)
+broad_rep: PluginAuditReport = audit_plugin_manifest(broad_spec)
+nox.test.assert_true(not broad_rep.ok, "overly broad permission rejected by audit")
+nox.test.assert_true(len(broad_rep.errors) >= 1, "audit recorded error for broad permission")
+
+def _cleanup_tree(p: str) -> None:
+    if not nox.fs.is_dir(p):
+        return
+    items: list[str] = nox.fs.read_dir(p)
+    i: int = 0
+    while i < len(items):
+        sub: str = nox.path.join(p, items[i])
+        if nox.fs.is_dir(sub):
+            _cleanup_tree(sub)
+        elif nox.fs.is_file(sub):
+            nox.fs.remove_file(sub)
+        i = i + 1
+    nox.fs.remove_dir(p)
+
+# Deterministic scaffold + parse + audit round-trip under temp path (cleaned afterwards)
+tmp_root: str = "build/test_plugin_sdk_tmp"
+_cleanup_tree(tmp_root)
+
+pkg_dir: str = scaffold_plugin_package("sample-ext", PLUGIN_EXEC_NNI, tmp_root)
+nox.test.assert_true(nox.fs.is_file(nox.path.join(pkg_dir, "plugin.json")), "plugin.json generated")
+nox.test.assert_true(nox.fs.is_file(nox.path.join(pkg_dir, "src/plugin.nox")), "src/plugin.nox generated")
+nox.test.assert_true(nox.fs.is_file(nox.path.join(pkg_dir, "native/README.md")), "NNI native dir generated")
+
+parsed_scaf: VelaPluginSpec = parse_plugin_manifest_json(nox.fs.read_to_string(nox.path.join(pkg_dir, "plugin.json")))
+nox.test.assert_true(parsed_scaf.execution_model == PLUGIN_EXEC_NNI, "scaffold manifest execution model")
+scaf_rep: PluginAuditReport = audit_plugin_manifest(parsed_scaf)
+nox.test.assert_true(scaf_rep.ok, "scaffolded NNI plugin passes audit")
+
+dup_err: bool = False
+try:
+    scaffold_plugin_package("sample-ext", PLUGIN_EXEC_IN_PROCESS, tmp_root)
+except VelaError as ve3:
+    dup_err = ve3.code == ERR_INVALID_STATE
+nox.test.assert_true(dup_err, "duplicate plugin scaffold refused")
+
+_cleanup_tree(tmp_root)
+print("plugin_sdk_test: PASS")

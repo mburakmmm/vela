@@ -1,0 +1,79 @@
+# Vela WebView cookie domain & isolated download policies (default-deny).
+
+import nox.path
+import nox.strings
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_PATH_INVALID, ERR_PAYLOAD_TOO_LARGE, ERR_PERMISSION_DENIED, VelaError
+
+class CookiePolicy:
+    ephemeral: bool
+    allowed_domains: list[str]
+
+    def __init__(self, ephemeral: bool, allowed_domains: list[str]) -> None:
+        self.ephemeral = ephemeral
+        cleaned: list[str] = []
+        i: int = 0
+        while i < len(allowed_domains):
+            d: str = nox.strings.lower(nox.strings.trim(allowed_domains[i]))
+            i = i + 1
+            if len(d) == 0 or nox.strings.contains(d, "*") or nox.strings.contains(d, " "):
+                raise VelaError(ERR_INVALID_CONFIG, "invalid cookie domain rule: " + d)
+            cleaned.append(d)
+        self.allowed_domains = cleaned
+
+    def allows_domain(self, domain: str) -> bool:
+        target: str = nox.strings.lower(nox.strings.trim(domain))
+        if len(target) == 0:
+            return False
+        i: int = 0
+        while i < len(self.allowed_domains):
+            rule: str = self.allowed_domains[i]
+            i = i + 1
+            if target == rule or nox.strings.ends_with(target, "." + rule):
+                return True
+        return False
+
+class DownloadPolicy:
+    enabled: bool
+    download_dir: str
+    max_bytes: int
+    allowed_extensions: list[str]
+
+    def __init__(self, enabled: bool, download_dir: str, max_bytes: int, allowed_extensions: list[str]) -> None:
+        if max_bytes <= 0:
+            raise VelaError(ERR_INVALID_CONFIG, "download max_bytes must be positive")
+        if enabled and len(nox.strings.trim(download_dir)) == 0:
+            raise VelaError(ERR_INVALID_CONFIG, "download_dir required when downloads enabled")
+        if nox.strings.contains(download_dir, ".."):
+            raise VelaError(ERR_PATH_INVALID, "download_dir traversal rejected")
+        exts: list[str] = []
+        i: int = 0
+        while i < len(allowed_extensions):
+            e: str = nox.strings.lower(nox.strings.trim(allowed_extensions[i]))
+            i = i + 1
+            if len(e) == 0 or not nox.strings.starts_with(e, ".") or nox.strings.contains(e, ".."):
+                raise VelaError(ERR_INVALID_CONFIG, "allowed download extension must start with '.': " + e)
+            exts.append(e)
+        self.enabled = enabled
+        self.download_dir = download_dir
+        self.max_bytes = max_bytes
+        self.allowed_extensions = exts
+
+    def validate_download_target(self, filename: str, size_bytes: int) -> str:
+        if not self.enabled:
+            raise VelaError(ERR_PERMISSION_DENIED, "webview downloads disabled by policy")
+        if size_bytes < 0 or size_bytes > self.max_bytes:
+            raise VelaError(ERR_PAYLOAD_TOO_LARGE, "download size exceeds policy limit: " + str(size_bytes))
+        raw: str = nox.strings.trim(filename)
+        if len(raw) == 0 or nox.strings.contains(raw, "..") or nox.strings.contains(raw, "/") or nox.strings.contains(raw, "\\") or nox.strings.contains(raw, "\u0000"):
+            raise VelaError(ERR_PATH_INVALID, "invalid or unsafe download filename")
+        if len(self.allowed_extensions) > 0:
+            low: str = nox.strings.lower(raw)
+            ok: bool = False
+            i: int = 0
+            while i < len(self.allowed_extensions):
+                if nox.strings.ends_with(low, self.allowed_extensions[i]):
+                    ok = True
+                i = i + 1
+            if not ok:
+                raise VelaError(ERR_PERMISSION_DENIED, "download file extension denied by policy: " + raw)
+        return nox.path.join(self.download_dir, raw)

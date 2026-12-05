@@ -62,6 +62,7 @@ typedef struct {
     uint32_t q_head, q_tail, q_count;
     VelaQueuedEvent current_event;
     char *service_str;
+    void *status_item;
 } VelaHostState;
 
 static VelaHostState *g_host = NULL;
@@ -315,7 +316,17 @@ int32_t vela_platform_destroy(uint64_t h) {
     if (host->has_current) { free_ev(&host->current_event); host->has_current = 0; }
     free(host->service_str);
     host->service_str = NULL;
+    void *si = host->status_item;
+    host->status_item = NULL;
     pthread_mutex_unlock(&host->lock);
+    if (si) {
+        @autoreleasepool {
+            if ([NSThread isMainThread]) {
+                [[NSStatusBar systemStatusBar] removeStatusItem:(__bridge NSStatusItem *)si];
+            }
+            CFBridgingRelease(si);
+        }
+    }
     return fail_err(VELA_OK, "");
 }
 
@@ -801,4 +812,242 @@ int32_t vela_platform_system_theme(uint64_t h) {
         fail_err(VELA_OK, "");
         return [match isEqualToString:NSAppearanceNameDarkAqua] ? 1 : 0;
     }
+}
+
+int32_t vela_webview_set_zoom(uint64_t h, uint64_t wid, int32_t zoom_pct) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (![NSThread isMainThread]) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    if (zoom_pct < 25 || zoom_pct > 500) {
+        return fail_err(VELA_ERR_INVALID_ARG, "zoom_pct must be between 25 and 500");
+    }
+    @autoreleasepool {
+        pthread_mutex_lock(&host->lock);
+        VelaWinSlot *s = find_win_locked(host, wid);
+        WKWebView *wv = (s && s->wk_webview) ? (__bridge WKWebView *)s->wk_webview : nil;
+        pthread_mutex_unlock(&host->lock);
+        if (!wv) return fail_err(VELA_ERR_INVALID_HANDLE, "unknown window");
+        wv.pageZoom = (CGFloat)zoom_pct / 100.0;
+    }
+    return fail_err(VELA_OK, "");
+}
+
+int32_t vela_webview_nav_action(uint64_t h, uint64_t wid, int32_t action) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (![NSThread isMainThread]) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    if (action < VELA_WEBVIEW_NAV_RELOAD || action > VELA_WEBVIEW_NAV_STOP) {
+        return fail_err(VELA_ERR_INVALID_ARG, "invalid webview nav action");
+    }
+    @autoreleasepool {
+        pthread_mutex_lock(&host->lock);
+        VelaWinSlot *s = find_win_locked(host, wid);
+        WKWebView *wv = (s && s->wk_webview) ? (__bridge WKWebView *)s->wk_webview : nil;
+        pthread_mutex_unlock(&host->lock);
+        if (!wv) return fail_err(VELA_ERR_INVALID_HANDLE, "unknown window");
+        switch (action) {
+            case VELA_WEBVIEW_NAV_RELOAD: [wv reload]; break;
+            case VELA_WEBVIEW_NAV_BACK: if ([wv canGoBack]) [wv goBack]; break;
+            case VELA_WEBVIEW_NAV_FORWARD: if ([wv canGoForward]) [wv goForward]; break;
+            case VELA_WEBVIEW_NAV_STOP: [wv stopLoading]; break;
+            default: return fail_err(VELA_ERR_INVALID_ARG, "invalid webview nav action");
+        }
+    }
+    return fail_err(VELA_OK, "");
+}
+
+static void append_json_escaped(NSMutableString *dst, NSString *src) {
+    if (!src) return;
+    NSUInteger n = src.length;
+    for (NSUInteger i = 0; i < n; i++) {
+        unichar c = [src characterAtIndex:i];
+        if (c == '"') [dst appendString:@"\\\""];
+        else if (c == '\\') [dst appendString:@"\\\\"];
+        else if (c >= 0x20) [dst appendFormat:@"%C", c];
+    }
+}
+
+int32_t vela_webview_clear_data(uint64_t h, uint64_t wid) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (![NSThread isMainThread]) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    @autoreleasepool {
+        pthread_mutex_lock(&host->lock);
+        VelaWinSlot *s = find_win_locked(host, wid);
+        WKWebView *wv = (s && s->wk_webview) ? (__bridge WKWebView *)s->wk_webview : nil;
+        pthread_mutex_unlock(&host->lock);
+        if (!wv) return fail_err(VELA_ERR_INVALID_HANDLE, "unknown window");
+        __block BOOL done = NO;
+        [wv.configuration.websiteDataStore removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes]
+                                              modifiedSince:[NSDate distantPast]
+                                          completionHandler:^{ done = YES; }];
+        for (int i = 0; i < 200 && !done; i++) {
+            [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+        }
+        if (!done) return fail_err(VELA_ERR_PLATFORM, "clear_data timed out");
+    }
+    return fail_err(VELA_OK, "");
+}
+
+int32_t vela_webview_print_pdf(uint64_t h, uint64_t wid, const char *pdf_path) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (![NSThread isMainThread]) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    if (!pdf_path || !pdf_path[0]) return fail_err(VELA_ERR_INVALID_ARG, "pdf_path required");
+    @autoreleasepool {
+        pthread_mutex_lock(&host->lock);
+        VelaWinSlot *s = find_win_locked(host, wid);
+        WKWebView *wv = (s && s->wk_webview) ? (__bridge WKWebView *)s->wk_webview : nil;
+        pthread_mutex_unlock(&host->lock);
+        if (!wv) return fail_err(VELA_ERR_INVALID_HANDLE, "unknown window");
+        NSString *outPath = [NSString stringWithUTF8String:pdf_path];
+        if (!outPath) return fail_err(VELA_ERR_INVALID_ARG, "invalid UTF-8 pdf_path");
+        __block BOOL done = NO;
+        __block NSData *pdfData = nil;
+        __block NSError *pdfErr = nil;
+        WKPDFConfiguration *cfg = [[WKPDFConfiguration alloc] init];
+        [wv createPDFWithConfiguration:cfg completionHandler:^(NSData *data, NSError *err) {
+            pdfData = data;
+            pdfErr = err;
+            done = YES;
+        }];
+        for (int i = 0; i < 600 && !done; i++) {
+            [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+        }
+        if (!done) return fail_err(VELA_ERR_PLATFORM, "print_pdf timed out");
+        if (pdfErr || !pdfData) {
+            const char *msg = (pdfErr && pdfErr.localizedDescription) ? pdfErr.localizedDescription.UTF8String : "createPDF failed";
+            return fail_err(VELA_ERR_PLATFORM, msg);
+        }
+        if (![pdfData writeToFile:outPath atomically:YES]) {
+            return fail_err(VELA_ERR_PLATFORM, "failed writing PDF file");
+        }
+    }
+    return fail_err(VELA_OK, "");
+}
+
+int32_t vela_window_set_drag_drop(uint64_t h, uint64_t wid, int32_t enabled) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (![NSThread isMainThread]) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    @autoreleasepool {
+        pthread_mutex_lock(&host->lock);
+        VelaWinSlot *s = find_win_locked(host, wid);
+        NSWindow *w = (s && s->ns_window) ? (__bridge NSWindow *)s->ns_window : nil;
+        pthread_mutex_unlock(&host->lock);
+        if (!w || !w.contentView) return fail_err(VELA_ERR_INVALID_HANDLE, "unknown window");
+        if (enabled != 0) [w.contentView registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+        else [w.contentView unregisterDraggedTypes];
+    }
+    return fail_err(VELA_OK, "");
+}
+
+const char *vela_screen_get_monitors_json(uint64_t h) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return "[]"; }
+    if (![NSThread isMainThread]) { fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required"); return "[]"; }
+    @autoreleasepool {
+        NSArray<NSScreen *> *screens = [NSScreen screens];
+        NSScreen *mainScr = [NSScreen mainScreen];
+        NSMutableString *json = [NSMutableString stringWithString:@"["];
+        for (NSUInteger i = 0; i < screens.count; i++) {
+            NSScreen *scr = screens[i];
+            NSRect f = scr.frame;
+            int scalePct = (int)(scr.backingScaleFactor * 100.0 + 0.5);
+            if (scalePct <= 0) scalePct = 100;
+            BOOL prim = (scr == mainScr) || (!mainScr && i == 0);
+            if (i > 0) [json appendString:@","];
+            [json appendFormat:@"{\"id\":%lu,\"name\":\"", (unsigned long)i];
+            append_json_escaped(json, scr.localizedName ? scr.localizedName : @"Display");
+            [json appendFormat:@"\",\"x\":%d,\"y\":%d,\"width\":%d,\"height\":%d,\"scale_pct\":%d,\"primary\":%s}",
+             (int)f.origin.x, (int)f.origin.y, (int)f.size.width, (int)f.size.height, scalePct, prim ? "true" : "false"];
+        }
+        [json appendString:@"]"];
+        fail_err(VELA_OK, "");
+        return set_service_str(host, json.UTF8String);
+    }
+}
+
+const char *vela_screen_cursor_pos_json(uint64_t h) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return "{\"x\":0,\"y\":0}"; }
+    if (![NSThread isMainThread]) { fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required"); return "{\"x\":0,\"y\":0}"; }
+    @autoreleasepool {
+        NSPoint pt = [NSEvent mouseLocation];
+        char buf[64];
+        snprintf(buf, sizeof(buf), "{\"x\":%d,\"y\":%d}", (int)pt.x, (int)pt.y);
+        fail_err(VELA_OK, "");
+        return set_service_str(host, buf);
+    }
+}
+
+int32_t vela_menu_set_app_menu(uint64_t h, const char *items_spec) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (![NSThread isMainThread]) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    if (!items_spec) return fail_err(VELA_ERR_INVALID_ARG, "items_spec NULL");
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        NSString *spec = [NSString stringWithUTF8String:items_spec];
+        if (!spec) return fail_err(VELA_ERR_INVALID_ARG, "invalid UTF-8 items_spec");
+        NSMenu *bar = [[NSMenu alloc] initWithTitle:@"MainMenu"];
+        NSMenuItem *appRoot = [[NSMenuItem alloc] initWithTitle:@"Vela" action:nil keyEquivalent:@""];
+        NSMenu *sub = [[NSMenu alloc] initWithTitle:@"Vela"];
+        sub.autoenablesItems = NO;
+        NSArray<NSString *> *lines = [spec componentsSeparatedByString:@"\n"];
+        for (NSString *raw in lines) {
+            if (raw.length == 0) continue;
+            NSArray<NSString *> *cols = [raw componentsSeparatedByString:@"\t"];
+            NSString *itemId = cols.count > 0 ? cols[0] : @"";
+            NSString *label = cols.count > 1 ? cols[1] : @"";
+            NSString *accel = cols.count > 2 ? cols[2] : @"";
+            BOOL enabled = (cols.count > 3) ? ([cols[3] isEqualToString:@"1"]) : YES;
+            if ([itemId isEqualToString:@"---"] || label.length == 0) {
+                [sub addItem:[NSMenuItem separatorItem]];
+                continue;
+            }
+            NSString *keyEq = @"";
+            if (accel.length > 0 && accel.length <= 2) keyEq = [accel lowercaseString];
+            NSMenuItem *mi = [[NSMenuItem alloc] initWithTitle:label action:nil keyEquivalent:keyEq];
+            [mi setEnabled:enabled];
+            [sub addItem:mi];
+        }
+        [appRoot setSubmenu:sub];
+        [bar addItem:appRoot];
+        [NSApp setMainMenu:bar];
+    }
+    return fail_err(VELA_OK, "");
+}
+
+int32_t vela_tray_set(uint64_t h, int32_t visible, const char *tooltip) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (![NSThread isMainThread]) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        pthread_mutex_lock(&host->lock);
+        void *si = host->status_item;
+        if (visible == 0) host->status_item = NULL;
+        pthread_mutex_unlock(&host->lock);
+        if (visible == 0) {
+            if (si) {
+                [[NSStatusBar systemStatusBar] removeStatusItem:(__bridge NSStatusItem *)si];
+                CFBridgingRelease(si);
+            }
+            return fail_err(VELA_OK, "");
+        }
+        NSStatusItem *item = si ? (__bridge NSStatusItem *)si : nil;
+        if (!item) {
+            item = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
+            if (!item) return fail_err(VELA_ERR_PLATFORM, "NSStatusBar statusItem creation failed");
+            pthread_mutex_lock(&host->lock);
+            host->status_item = (void *)CFBridgingRetain(item);
+            pthread_mutex_unlock(&host->lock);
+        }
+        if (item.button) {
+            item.button.title = @"Vela";
+            item.button.toolTip = [NSString stringWithUTF8String:(tooltip ? tooltip : "")];
+        }
+    }
+    return fail_err(VELA_OK, "");
 }

@@ -1,0 +1,325 @@
+# Vela 2.0 Modular Plugin SDK contract, strict manifest parser, security auditor, and scaffold generator.
+# Supports "in-process" (pure Nox), "nni" (native NNI v1), and "wasm" plugin execution models
+# while preserving default-deny capabilities and avoiding core bloat.
+
+import nox.fs
+import nox.json
+import nox.path
+import nox.strings
+from nox.json import JsonError, JsonValue
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_INVALID_STATE, VelaError
+
+PLUGIN_SDK_API_VERSION: int = 1
+PLUGIN_EXEC_IN_PROCESS: str = "in-process"
+PLUGIN_EXEC_NNI: str = "nni"
+PLUGIN_EXEC_WASM: str = "wasm"
+
+def is_supported_execution_model(model: str) -> bool:
+    return model == PLUGIN_EXEC_IN_PROCESS or model == PLUGIN_EXEC_NNI or model == PLUGIN_EXEC_WASM
+
+def _validate_plugin_id(plugin_id: str) -> None:
+    trimmed: str = nox.strings.trim(plugin_id)
+    n: int = nox.strings.byte_len(trimmed)
+    if n == 0 or n > 64 or trimmed != plugin_id:
+        raise VelaError(ERR_INVALID_CONFIG, "plugin_id must be 1..64 trimmed chars")
+    if nox.strings.contains(plugin_id, "..") or nox.strings.contains(plugin_id, "/") or nox.strings.contains(plugin_id, "\\"):
+        raise VelaError(ERR_INVALID_CONFIG, "plugin_id must not contain path separators or '..'")
+    i: int = 0
+    while i < n:
+        b: int = nox.strings.byte_at(plugin_id, i)
+        ok: bool = b >= 97 and b <= 122 or b >= 48 and b <= 57 or b == 45 or b == 95 or b == 46
+        if i == 0 and (b == 45 or b == 46):
+            raise VelaError(ERR_INVALID_CONFIG, "plugin_id must start with alphanumeric or '_'")
+        if not ok:
+            raise VelaError(ERR_INVALID_CONFIG, "plugin_id allows only [a-z0-9._-]: " + plugin_id)
+        i = i + 1
+
+def _validate_entry_path(entry: str) -> None:
+    if len(nox.strings.trim(entry)) == 0:
+        raise VelaError(ERR_INVALID_CONFIG, "plugin entry must not be empty")
+    if nox.strings.contains(entry, "..") or nox.strings.contains(entry, "\\"):
+        raise VelaError(ERR_INVALID_CONFIG, "plugin entry must be a safe relative POSIX path")
+    if nox.strings.starts_with(entry, "/"):
+        raise VelaError(ERR_INVALID_CONFIG, "plugin entry must be relative, not absolute: " + entry)
+
+def _is_valid_token(tok: str, allow_colon: bool) -> bool:
+    n: int = nox.strings.byte_len(tok)
+    if n == 0 or n > 96:
+        return False
+    if nox.strings.contains(tok, "..") or nox.strings.contains(tok, "/") or nox.strings.contains(tok, "\\"):
+        return False
+    i: int = 0
+    while i < n:
+        b: int = nox.strings.byte_at(tok, i)
+        ok: bool = b >= 97 and b <= 122 or b >= 65 and b <= 90 or b >= 48 and b <= 57 or b == 45 or b == 95 or b == 46
+        if allow_colon and b == 58:
+            ok = True
+        if not ok:
+            return False
+        i = i + 1
+    return True
+
+def _is_known_plugin_key(k: str) -> bool:
+    return k == "schema_version" or k == "plugin_id" or k == "version" or k == "api_version" or k == "execution_model" or k == "entry" or k == "permissions" or k == "commands" or k == "platforms" or k == "description" or k == "license"
+
+def _read_str_array(parent: JsonValue, key: str) -> list[str]:
+    out: list[str] = []
+    v: JsonValue = nox.json.get_or_null(parent, key)
+    if nox.json.is_null(v):
+        return out
+    if not nox.json.is_array(v):
+        raise VelaError(ERR_INVALID_CONFIG, "plugin manifest '" + key + "' must be an array of strings")
+    n: int = nox.json.array_len(v)
+    i: int = 0
+    while i < n:
+        item: str = nox.json.read_str(nox.json.array_get(v, i))
+        out.append(item)
+        i = i + 1
+    return out
+
+def _json_str_array(items: list[str]) -> str:
+    parts: list[str] = []
+    i: int = 0
+    while i < len(items):
+        parts.append(nox.json.dump_string(items[i]))
+        i = i + 1
+    return "[" + nox.strings.join(parts, ",") + "]"
+
+class VelaPluginSpec:
+    schema_version: int
+    plugin_id: str
+    version: str
+    api_version: int
+    execution_model: str
+    entry: str
+    permissions: list[str]
+    commands: list[str]
+    platforms: list[str]
+    description: str
+    license_id: str
+
+    def __init__(self, plugin_id: str, version: str, execution_model: str, entry: str, permissions: list[str], commands: list[str], platforms: list[str], schema_version: int = 1, api_version: int = 1, description: str = "", license_id: str = "Apache-2.0") -> None:
+        _validate_plugin_id(plugin_id)
+        if len(nox.strings.trim(version)) == 0:
+            raise VelaError(ERR_INVALID_CONFIG, "plugin version required")
+        if schema_version != 1:
+            raise VelaError(ERR_INVALID_CONFIG, "unsupported plugin manifest schema_version: " + str(schema_version))
+        if api_version != PLUGIN_SDK_API_VERSION:
+            raise VelaError(ERR_INVALID_CONFIG, "unsupported plugin api_version: " + str(api_version))
+        if not is_supported_execution_model(execution_model):
+            raise VelaError(ERR_INVALID_CONFIG, "unsupported plugin execution_model: " + execution_model)
+        _validate_entry_path(entry)
+
+        pi: int = 0
+        while pi < len(permissions):
+            p: str = permissions[pi]
+            if not _is_valid_token(p, True):
+                raise VelaError(ERR_INVALID_CONFIG, "invalid plugin permission identifier: " + p)
+            pi = pi + 1
+
+        ci: int = 0
+        while ci < len(commands):
+            c: str = commands[ci]
+            if not _is_valid_token(c, False):
+                raise VelaError(ERR_INVALID_CONFIG, "invalid plugin command identifier: " + c)
+            ci = ci + 1
+
+        self.schema_version = schema_version
+        self.plugin_id = plugin_id
+        self.version = version
+        self.api_version = api_version
+        self.execution_model = execution_model
+        self.entry = entry
+        self.permissions = permissions
+        self.commands = commands
+        self.platforms = platforms
+        self.description = description
+        self.license_id = license_id
+
+    def has_permission(self, perm: str) -> bool:
+        i: int = 0
+        while i < len(self.permissions):
+            if self.permissions[i] == perm:
+                return True
+            i = i + 1
+        return False
+
+    def to_summary_json(self) -> str:
+        return "{" + "\"plugin_id\":" + nox.json.dump_string(self.plugin_id) + ",\"version\":" + nox.json.dump_string(self.version) + ",\"api_version\":" + str(self.api_version) + ",\"execution_model\":" + nox.json.dump_string(self.execution_model) + ",\"entry\":" + nox.json.dump_string(self.entry) + ",\"permissions\":" + _json_str_array(self.permissions) + ",\"commands\":" + _json_str_array(self.commands) + ",\"platforms\":" + _json_str_array(self.platforms) + ",\"license\":" + nox.json.dump_string(self.license_id) + "}"
+
+def parse_plugin_manifest_json(raw: str) -> VelaPluginSpec:
+    if len(nox.strings.trim(raw)) == 0:
+        raise VelaError(ERR_INVALID_CONFIG, "empty plugin manifest JSON")
+    root: JsonValue = nox.json.parse("null")
+    try:
+        root = nox.json.parse(raw)
+    except JsonError as e:
+        raise VelaError(ERR_INVALID_CONFIG, "invalid plugin manifest JSON: " + str(e))
+
+    if not nox.json.is_object(root):
+        raise VelaError(ERR_INVALID_CONFIG, "plugin manifest root must be a JSON object")
+
+    n: int = nox.json.object_len(root)
+    i: int = 0
+    while i < n:
+        k: str = nox.json.object_key(root, i)
+        if not _is_known_plugin_key(k):
+            raise VelaError(ERR_INVALID_CONFIG, "unknown plugin manifest key: " + k)
+        i = i + 1
+
+    plugin_id: str = ""
+    version: str = ""
+    execution_model: str = ""
+    entry: str = ""
+    schema_version: int = 1
+    api_version: int = PLUGIN_SDK_API_VERSION
+    description: str = ""
+    license_id: str = "Apache-2.0"
+    perms: list[str] = []
+    cmds: list[str] = []
+    plats: list[str] = []
+
+    try:
+        plugin_id = nox.json.read_str(nox.json.get(root, "plugin_id"))
+        version = nox.json.read_str(nox.json.get(root, "version"))
+        execution_model = nox.json.read_str(nox.json.get(root, "execution_model"))
+        entry = nox.json.read_str(nox.json.get(root, "entry"))
+
+        v_sv: JsonValue = nox.json.get_or_null(root, "schema_version")
+        if not nox.json.is_null(v_sv):
+            schema_version = nox.json.read_int(v_sv)
+        v_av: JsonValue = nox.json.get_or_null(root, "api_version")
+        if not nox.json.is_null(v_av):
+            api_version = nox.json.read_int(v_av)
+        v_desc: JsonValue = nox.json.get_or_null(root, "description")
+        if not nox.json.is_null(v_desc):
+            description = nox.json.read_str(v_desc)
+        v_lic: JsonValue = nox.json.get_or_null(root, "license")
+        if not nox.json.is_null(v_lic):
+            license_id = nox.json.read_str(v_lic)
+
+        perms = _read_str_array(root, "permissions")
+        cmds = _read_str_array(root, "commands")
+        plats = _read_str_array(root, "platforms")
+    except JsonError as e:
+        raise VelaError(ERR_INVALID_CONFIG, "plugin manifest field type error: " + str(e))
+
+    return VelaPluginSpec(plugin_id, version, execution_model, entry, perms, cmds, plats, schema_version, api_version, description, license_id)
+
+class PluginAuditReport:
+    plugin_id: str
+    execution_model: str
+    ok: bool
+    warnings: list[str]
+    errors: list[str]
+
+    def __init__(self, plugin_id: str, execution_model: str, warnings: list[str], errors: list[str]) -> None:
+        self.plugin_id = plugin_id
+        self.execution_model = execution_model
+        self.warnings = warnings
+        self.errors = errors
+        self.ok = len(errors) == 0
+
+    def summary_text(self) -> str:
+        status: str = "PASS" if self.ok else "FAIL"
+        return "vela plugin audit: " + status + " (" + self.plugin_id + ", model=" + self.execution_model + ", errors=" + str(len(self.errors)) + ", warnings=" + str(len(self.warnings)) + ")"
+
+    def to_json(self) -> str:
+        ok_str: str = "true" if self.ok else "false"
+        return "{" + "\"ok\":" + ok_str + ",\"plugin_id\":" + nox.json.dump_string(self.plugin_id) + ",\"execution_model\":" + nox.json.dump_string(self.execution_model) + ",\"warnings\":" + _json_str_array(self.warnings) + ",\"errors\":" + _json_str_array(self.errors) + "}"
+
+def audit_plugin_manifest(spec: VelaPluginSpec) -> PluginAuditReport:
+    errs: list[str] = []
+    warns: list[str] = []
+
+    seen_perms: dict[str, bool] = {}
+    pi: int = 0
+    while pi < len(spec.permissions):
+        p: str = spec.permissions[pi]
+        pi = pi + 1
+        if p in seen_perms:
+            errs.append("duplicate permission declared: " + p)
+        seen_perms[p] = True
+        if p == "shell:unrestricted" or p == "fs:all" or p == "net:all":
+            errs.append("overly broad capability prohibited by Vela policy: " + p)
+        if spec.execution_model == PLUGIN_EXEC_IN_PROCESS and (nox.strings.starts_with(p, "process:") or nox.strings.starts_with(p, "native:")):
+            warns.append("privileged capability '" + p + "' on in-process plugin; consider nni or wasm isolation")
+
+    seen_cmds: dict[str, bool] = {}
+    ci: int = 0
+    ns_prefix: str = nox.strings.replace(spec.plugin_id, "-", "_") + "."
+    alt_prefix: str = spec.plugin_id + "."
+    while ci < len(spec.commands):
+        c: str = spec.commands[ci]
+        ci = ci + 1
+        if c in seen_cmds:
+            errs.append("duplicate IPC command declared: " + c)
+        seen_cmds[c] = True
+        if not nox.strings.starts_with(c, ns_prefix) and not nox.strings.starts_with(c, alt_prefix):
+            warns.append("IPC command '" + c + "' does not start with plugin namespace '" + alt_prefix + "'")
+
+    if spec.execution_model == PLUGIN_EXEC_NNI and len(spec.platforms) == 0:
+        warns.append("NNI plugin should declare supported targets under 'platforms'")
+
+    if len(spec.commands) == 0 and len(spec.permissions) == 0:
+        warns.append("plugin declares no IPC commands or capabilities")
+
+    return PluginAuditReport(spec.plugin_id, spec.execution_model, warns, errs)
+
+def _ensure_dir_step(p: str) -> None:
+    if len(p) == 0 or p == ".":
+        return
+    if nox.fs.is_dir(p):
+        return
+    parts: list[str] = nox.strings.split(p, "/")
+    cur: str = ""
+    i: int = 0
+    while i < len(parts):
+        seg: str = parts[i]
+        i = i + 1
+        if len(seg) == 0:
+            if len(cur) == 0:
+                cur = "/"
+            continue
+        if len(cur) == 0:
+            cur = seg
+        elif cur == "/":
+            cur = "/" + seg
+        else:
+            cur = cur + "/" + seg
+        if cur != "." and not nox.fs.is_dir(cur):
+            nox.fs.create_dir(cur)
+
+def scaffold_plugin_package(plugin_id: str, execution_model: str = "in-process", out_dir: str = ".") -> str:
+    _validate_plugin_id(plugin_id)
+    if not is_supported_execution_model(execution_model):
+        raise VelaError(ERR_INVALID_CONFIG, "unsupported plugin execution_model: " + execution_model)
+
+    pkg_name: str = "vela-plugin-" + plugin_id
+    pkg_dir: str = nox.path.join(out_dir, pkg_name)
+    if nox.fs.exists(pkg_dir):
+        raise VelaError(ERR_INVALID_STATE, "target plugin directory already exists: " + pkg_dir)
+
+    _ensure_dir_step(out_dir)
+    _ensure_dir_step(pkg_dir)
+    _ensure_dir_step(nox.path.join(pkg_dir, "src"))
+
+    ns: str = nox.strings.replace(plugin_id, "-", "_")
+    manifest_json: str = "{\n" + "  \"schema_version\": 1,\n" + "  \"plugin_id\": \"" + plugin_id + "\",\n" + "  \"version\": \"0.1.0\",\n" + "  \"api_version\": 1,\n" + "  \"execution_model\": \"" + execution_model + "\",\n" + "  \"entry\": \"src/plugin.nox\",\n" + "  \"permissions\": [\"" + plugin_id + ".read\"],\n" + "  \"commands\": [\"" + ns + ".ping\"],\n" + "  \"platforms\": [\"macos-arm64\", \"windows-x64\", \"linux-x64\"],\n" + "  \"license\": \"Apache-2.0\"\n" + "}\n"
+
+    nox_json: str = "{\n" + "  \"name\": \"" + pkg_name + "\",\n" + "  \"version\": \"0.1.0-dev\",\n" + "  \"entry\": \"src/plugin.nox\",\n" + "  \"requires\": []\n" + "}\n"
+
+    plugin_nox: str = "# Vela plugin entry (" + plugin_id + ", model=" + execution_model + ")\n" + "from vela.ipc.dispatcher import CMD_READ, CommandContext, CommandSpec\n\n" + "class PluginPingHandler:\n" + "    def handle(self, ctx: CommandContext) -> str:\n" + "        return \"{\\\"plugin\\\":\\\"" + plugin_id + "\\\",\\\"status\\\":\\\"ok\\\"}\"\n\n" + "def plugin_command_spec() -> CommandSpec:\n" + "    return CommandSpec(\"" + ns + ".ping\", CMD_READ)\n"
+
+    readme_md: str = "# " + pkg_name + "\n\n" + "Vela modular plugin (`" + execution_model + "` execution model).\n\n" + "## Audit\n\n" + "```sh\n" + "vela plugin inspect plugin.json\n" + "vela plugin audit plugin.json\n" + "```\n"
+
+    nox.fs.write_string_atomic(nox.path.join(pkg_dir, "plugin.json"), manifest_json)
+    nox.fs.write_string_atomic(nox.path.join(pkg_dir, "nox.json"), nox_json)
+    nox.fs.write_string_atomic(nox.path.join(pkg_dir, "src/plugin.nox"), plugin_nox)
+    nox.fs.write_string_atomic(nox.path.join(pkg_dir, "README.md"), readme_md)
+
+    if execution_model == PLUGIN_EXEC_NNI:
+        _ensure_dir_step(nox.path.join(pkg_dir, "native"))
+        nox.fs.write_string_atomic(nox.path.join(pkg_dir, "native/README.md"), "# Native NNI v1 leaf shim directory\nPlace platform-specific NNI libraries and Ed25519 signature metadata here.\n")
+
+    return pkg_dir

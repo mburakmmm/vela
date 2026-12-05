@@ -19,6 +19,7 @@ from vela.core.errors import VelaError
 from vela.packager.linux import DEFAULT_LINUX_ICON_PATH, render_deb_control, render_desktop_entry
 from vela.packager.macos import MacOSBundleSpec, package_macos_app
 from vela.packager.windows import DEFAULT_WINDOWS_ICON_PATH, render_nsis_script, render_windows_manifest
+from vela.plugin.sdk import PluginAuditReport, VelaPluginSpec, audit_plugin_manifest, parse_plugin_manifest_json, scaffold_plugin_package
 
 VELA_CLI_VERSION: str = "0.9.2"
 
@@ -75,6 +76,8 @@ def _print_help() -> None:
     print("  vela build [--release] [--entry <file.nox>] [-o <output>]")
     print("  vela dev [--entry <file.nox>] [--watch] [--max-cycles <n>]")
     print("  vela package --format macos-app|windows-nsis|linux-deb --name <name> [--out-dir <dir>] [--bin <path>] [--icon <path>]")
+    print("  vela plugin new <plugin_id> [--model in-process|nni|wasm] [--dir <path>]")
+    print("  vela plugin inspect|audit [plugin.json] [--json]")
     print("  vela inspect [binary_path]")
     print("  vela bench [--iterations N] [--json]")
     print("  vela release-gate [--quick] [--skip-screenshots] [--out <json_path>]")
@@ -450,6 +453,86 @@ def _cmd_inspect(argc: int) -> int:
     measure_repo_sources(nox.os.current_dir(), False)
     return 0
 
+def _cmd_plugin(argc: int) -> int:
+    if argc < 3:
+        print("Usage:")
+        print("  vela plugin new <plugin_id> [--model in-process|nni|wasm] [--dir <path>]")
+        print("  vela plugin inspect [plugin.json] [--json]")
+        print("  vela plugin audit [plugin.json] [--json]")
+        return 1
+    action: str = nox.os.arg(2)
+    try:
+        if action == "new":
+            if argc < 4:
+                print("vela plugin new: missing <plugin_id>")
+                return 1
+            pid: str = nox.os.arg(3)
+            model: str = "in-process"
+            out_dir: str = "."
+            pi: int = 4
+            while pi < argc:
+                pa: str = nox.os.arg(pi)
+                if pa == "--model" and pi + 1 < argc:
+                    model = nox.os.arg(pi + 1)
+                    pi = pi + 2
+                elif pa == "--dir" and pi + 1 < argc:
+                    out_dir = nox.os.arg(pi + 1)
+                    pi = pi + 2
+                else:
+                    print("vela plugin new: unknown argument: " + pa)
+                    return 1
+            created: str = scaffold_plugin_package(pid, model, out_dir)
+            print("vela plugin new: created " + created + " (model=" + model + ")")
+            return 0
+
+        if action == "inspect" or action == "audit":
+            manifest_path: str = "plugin.json"
+            as_json: bool = False
+            ai: int = 3
+            while ai < argc:
+                aa: str = nox.os.arg(ai)
+                if aa == "--json":
+                    as_json = True
+                    ai = ai + 1
+                else:
+                    manifest_path = aa
+                    ai = ai + 1
+            if not nox.fs.is_file(manifest_path):
+                print("vela plugin " + action + ": manifest not found: " + manifest_path)
+                return 1
+            spec: VelaPluginSpec = parse_plugin_manifest_json(nox.fs.read_to_string(manifest_path))
+            if action == "inspect":
+                if as_json:
+                    print(spec.to_summary_json())
+                else:
+                    print("Vela Plugin: " + spec.plugin_id + " v" + spec.version)
+                    print("  API version:     " + str(spec.api_version))
+                    print("  Execution model: " + spec.execution_model)
+                    print("  Entry:           " + spec.entry)
+                    print("  Permissions:     " + nox.strings.join(spec.permissions, ", "))
+                    print("  Commands:        " + nox.strings.join(spec.commands, ", "))
+                return 0
+            rep: PluginAuditReport = audit_plugin_manifest(spec)
+            if as_json:
+                print(rep.to_json())
+            else:
+                print(rep.summary_text())
+                wi: int = 0
+                while wi < len(rep.warnings):
+                    print("  WARN: " + rep.warnings[wi])
+                    wi = wi + 1
+                ei: int = 0
+                while ei < len(rep.errors):
+                    print("  ERR:  " + rep.errors[ei])
+                    ei = ei + 1
+            return 0 if rep.ok else 1
+
+        print("vela plugin: unknown subcommand: " + action)
+        return 1
+    except VelaError as ve:
+        print("vela plugin: FAIL [" + ve.code + "] " + ve.detail)
+        return 1
+
 def _cmd_clean() -> int:
     removed: int = 0
     if nox.fs.is_dir("dist"):
@@ -524,6 +607,9 @@ def _main_cli() -> int:
 
     if sub == "package":
         return _cmd_package(argc)
+
+    if sub == "plugin":
+        return _cmd_plugin(argc)
 
     if sub == "inspect":
         return _cmd_inspect(argc)
