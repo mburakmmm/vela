@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.15.0 (2026-12-05 — Faz 4 DX/Packaging 2.0 & P6 Certification Readiness)
+
+- **Faz 4 DX CLI & Cross-OS Packaging 2.0 (`0.15.x`)**:
+  - Extended `vela/packager/macos.nox` (`sign_macos_bundle`, `verify_macos_signature`, `create_macos_dmg` UDZO, `verify_macos_dmg` — live macOS `.app` + ad-hoc `codesign` + `.dmg` verified at `1.49 MB` in `tests/contract/macos_dmg_and_sign_test.nox`), `vela/packager/windows.nox` (`render_wix_msi_manifest` WiX v4 `.wxs`), and `vela/packager/linux.nox` (`render_appimage_apprun`, `render_rpm_spec`).
+  - Added `vela/cli/permissions.nox` (`audit_project_permissions`) and wired `vela create`, `vela bundle`, `vela permissions`, `vela icon`, `vela sign`, `vela verify`, and `macos-dmg|windows-msi|linux-rpm|linux-appimage` package formats (`tests/unit/faz4_packaging_and_dx_test.nox`).
+- **P6 Supply Chain, Stability Contracts & 1000-Cycle Endurance**:
+  - Created `NOTICE`, `vela/packager/sbom.nox` (`vela sbom` CLI outputting CycloneDX 1.5 JSON with SHA-256 checksums for artifacts + all 16 official plugins), `docs/api-stability.md`, `docs/migration.md`, and updated `README.md` / `README.tr.md`.
+  - Added `tests/unit/sbom_and_checksum_test.nox` and `tests/contract/lifecycle_1000_cycles_test.nox` (`1000/1000 cycles, 0 leaks`; `36/36` tests passing).
+
 ## 0.12.0 (2026-12-05 — Faz 2 & Faz 3 Official Modular Plugins, Runtime Loader & WASM Boundary)
 
 - **Official Modular Plugin Packages (`packages/vela-plugin-*`)**:
