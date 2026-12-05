@@ -390,9 +390,10 @@ Executed identical-contract release builds (`benchmarks/competitors/`) on `Mac16
   - Updated `clear_view_limits` in [`vela/ipc/dispatcher.nox`](../vela/ipc/dispatcher.nox) to delete closed WebView buckets (`del self.buckets[webview_id]`) and added `active_bucket_count()`.
   - [`tests/contract/lifecycle_1000_cycles_test.nox`](../tests/contract/lifecycle_1000_cycles_test.nox) now asserts `active_bucket_count() == 0` (`PASS (1000/1000 cycles, 0 leaks)`).
   - Added [`tests/contract/macos_native_lifecycle_stress_test.nox`](../tests/contract/macos_native_lifecycle_stress_test.nox): `macos_native_lifecycle_stress_test: PASS (15/15 live WKWebView cycles, 0 leaks)` exercising 15 real hidden `NSWindow` + `WKWebView` create/JS-Wire-1/teardown cycles.
-- **4. Windows WebView2 Live Probe & Origin Normalization (`PENDING CI RUN`)**:
+- **4. Windows WebView2 Live Probe & Origin Normalization (VERIFIED IN CI `47551984029`)**:
   - Fixed `vela://app/` -> `https://vela.app/` URL mapping and `https://vela.app` -> `vela://app` origin normalization in [`native/windows/vela_windows.cpp`](../native/windows/vela_windows.cpp).
-  - Created [`tests/windows/webview2_live_probe.nox`](../tests/windows/webview2_live_probe.nox) (`noxc check`: `no type errors`) and wired `WebView2Loader.dll` + `webview2_probe.exe` into [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) (`PENDING CI RUN` — awaiting phase-end push).
+  - Created [`tests/windows/webview2_live_probe.nox`](../tests/windows/webview2_live_probe.nox) and wired `WebView2Loader.dll` + `webview2_probe.exe` into [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
+  - Added a strictly-scoped first-chance Vectored Exception Handler (`vela_win_dbg_print_veh`) for `0x40010006` / `0x4001000A` (`DBG_PRINTEXCEPTION_C` / `DBG_PRINTEXCEPTION_WIDE_C` raised by `OutputDebugStringA/W` inside Edge WebView2), working around Nox's Windows VEH exiting on informational debug-print codes (`upstream Nox issue note`: real fault codes continue returning `EXCEPTION_CONTINUE_SEARCH`).
 - **5. Full Local Verification (`noxc test tests/` & `measure-source`)**:
   - `noxc test tests/`: **`38 passed, 0 failed (38 total)`**.
   - `./build/vela measure-source --json`: `{"prod_nox_loc":8281,"prod_native_loc":3189,"prod_js_loc":209,"prod_total_loc":11679,"prod_nox_pct":"70.90%","all_nox_loc":12073,"all_exec_loc":15703,"all_nox_pct":"76.88%"}`.
@@ -400,18 +401,17 @@ Executed identical-contract release builds (`benchmarks/competitors/`) on `Mac16
 
 ## v0.16.0 P1 Platform Parity, Project-Scoped SBOM & Real `.deb` Packager (2026-12-05)
 
-- **1. Windows Native Clipboard, Dialog, App Menu & Tray ([`native/windows/vela_windows.cpp`](../native/windows/vela_windows.cpp)) (`PENDING CI RUN`)**:
-  - Implemented `vela_clipboard_get_text` / `vela_clipboard_set_text` (`OpenClipboard`/`CF_UNICODETEXT`), `vela_dialog_open_file` / `vela_dialog_save_file` (`GetOpenFileNameW`/`GetSaveFileNameW`), `vela_dialog_message_box` (`MessageBoxW`), `vela_menu_set_app_menu` (`CreateMenu` + `WM_COMMAND` -> `VELA_EVENT_MENU_CLICK`), and `vela_tray_set` (`Shell_NotifyIconW` with teardown in `vela_platform_destroy`).
-- **2. Linux Native Clipboard & Dialog ([`native/linux/vela_linux.c`](../native/linux/vela_linux.c)) (`PENDING CI RUN`)**:
+- **1. Windows Native Clipboard, Dialog, App Menu & Tray ([`native/windows/vela_windows.cpp`](../native/windows/vela_windows.cpp)) (COMPILED & ABI-VERIFIED IN CI `47551984029`)**:
+  - Implemented `vela_clipboard_get_text` / `vela_clipboard_set_text` (`OpenClipboard`/`CF_UNICODETEXT`), `vela_dialog_open_file` / `vela_dialog_save_file` (`GetOpenFileNameW`/`GetSaveFileNameW`), `vela_dialog_message_box` (`MessageBoxW`), `vela_menu_set_app_menu` (`CreateMenu` + `WM_COMMAND` -> `VELA_EVENT_MENU_CLICK`), and `vela_tray_set` (`Shell_NotifyIconW` with teardown in `vela_platform_destroy`). Interactive modal file/message dialog UI remains `NOT VERIFIED` in headless CI.
+- **2. Linux Native Clipboard & Dialog ([`native/linux/vela_linux.c`](../native/linux/vela_linux.c)) (COMPILED `-Werror` & ASan/UBSan ABI-VERIFIED IN CI `47551984029`)**:
   - Implemented GTK3 `vela_clipboard_get_text` / `vela_clipboard_set_text` (`gtk_clipboard_get` / `gtk_clipboard_wait_for_text`), `vela_dialog_open_file` / `vela_dialog_save_file` (`GtkFileChooserNative`), and `vela_dialog_message_box` (`GtkMessageDialog`), all routed synchronously onto the dedicated GTK pthread via `gtk_run_sync`.
 - **3. Project-Scoped CycloneDX 1.5 SBOM ([`vela/packager/sbom.nox`](../vela/packager/sbom.nox), [`vela/cli/main.nox`](../vela/cli/main.nox))**:
   - Added `--dir <project_dir>` support: when `vela.plugins.json` exists, emits only the project's installed plugins with `vela:enabled`, `vela:manifest_sha256`, and `vela:entry_sha256` (`src/plugin.nox`) hashes; framework fallback still hashes both `plugin.json` and `src/plugin.nox`.
   - Updated [`tests/unit/sbom_and_checksum_test.nox`](../tests/unit/sbom_and_checksum_test.nox): verified `2` components for a 1-plugin project, omission of uninstalled plugins, and `vela:entry_sha256` presence.
 - **4. Real Linux `.deb` Package Builder & Ubuntu CI Gate ([`vela/packager/linux.nox`](../vela/packager/linux.nox), [`.github/workflows/ci.yml`](../.github/workflows/ci.yml))**:
   - Added `package_linux_deb` creating `DEBIAN/control`, `.desktop`, `usr/bin/<name>`, optional `hicolor` icon, and invoking `/usr/bin/dpkg-deb --build` (raising `ERR_UNSUPPORTED` on non-Debian hosts).
-  - Updated [`tests/unit/packager_test.nox`](../tests/unit/packager_test.nox) (`packager_test: PASS`) and wired `vela package --format linux-deb` + `dpkg-deb --info` / `--contents` into Ubuntu CI (`PENDING CI RUN`).
-- **5. Local Verification (`macos-arm64`)**:
-  - `noxc check` passed on `vela/packager/sbom.nox`, `vela/packager/linux.nox`, `vela/cli/main.nox`, `tests/unit/sbom_and_checksum_test.nox`, and `tests/unit/packager_test.nox`.
-  - `noxc test tests/`: **`38 passed, 0 failed (38 total)`**.
+  - Updated [`tests/unit/packager_test.nox`](../tests/unit/packager_test.nox) (`packager_test: PASS`) and wired `vela package --format linux-deb` + `dpkg-deb --info` / `--contents` into Ubuntu CI (**VERIFIED GREEN** in CI `47551984029`: `velademo_0.16.0_amd64.deb` containing `./usr/bin/velademo`, `./usr/share/applications/velademo.desktop`, and `./usr/share/icons/hicolor/512x512/apps/dev.vela.demo.png`).
+- **5. Local & Cross-OS CI Verification (`47551984029` + `Security Gates` `47551984117`)**:
+  - **6/6 CI jobs passed (`✓`)**: Windows (`vela_abi_test: PASS (ABI v1, caps=0xd3)` + `webview2_live_probe: PASS (origin=vela://app, nav_gen=1)`, `elapsed_ms=2581`), Linux (`xvfb_webview_probe: PASS` + `.deb` verified), macOS (ASan/UBSan + `38/38` tests), and `Core Nox & Unit Tests` (`ubuntu-latest`, `macos-latest`, `windows-latest`).
   - `./build/vela sbom --out build/vela.cdx.json`: `vela sbom: wrote CycloneDX 1.5 SBOM to build/vela.cdx.json`.
-  - `./build/vela measure-source --json`: `{"prod_nox_loc":8396,"prod_native_loc":3534,"prod_js_loc":209,"prod_total_loc":12139,"prod_nox_pct":"69.16%","all_nox_loc":12224,"all_exec_loc":16199,"all_nox_pct":"75.46%"}`.
+  - `./build/vela measure-source --json`: `{"prod_nox_loc":8396,"prod_native_loc":3561,"prod_js_loc":209,"prod_total_loc":12166,"prod_nox_pct":"69.01%","all_nox_loc":12228,"all_exec_loc":16230,"all_nox_pct":"75.34%"}`.
