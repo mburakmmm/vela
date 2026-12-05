@@ -137,6 +137,7 @@ async def _run_async_ipc_tests() -> bool:
     nox.test.assert_true(not (1 in fake.replies), "slow async still running in background")
     nox.test.assert_true(t_dispatch_ms < 50, "dispatcher turn was non-blocking (<50ms): " + str(t_dispatch_ms))
     nox.test.assert_eq_int(len(app.in_flight_async), 1, "1 async task active")
+    nox.test.assert_eq_int(app.dispatcher.in_flight_count(rec.webview_id), 1, "dispatcher in_flight == 1 while active")
 
     # Wait cooperatively until slow.op finishes
     steps: int = 0
@@ -149,6 +150,7 @@ async def _run_async_ipc_tests() -> bool:
     nox.test.assert_true(1 in fake.replies, "slow async completed")
     nox.test.assert_true(nox.strings.contains(fake.replies[1], "\"slow\":\"a1\""), "slow async reply data")
     nox.test.assert_eq_int(len(app.in_flight_async), 0, "in-flight async cleared")
+    nox.test.assert_eq_int(app.dispatcher.in_flight_count(rec.webview_id), 0, "dispatcher in_flight == 0 after completion")
     nox.test.assert_eq_int(len(app.tasks.tasks), 0, "finished tasks pruned cleanly")
 
     # 3. Verify CommandSpec timeout_ms cancellation
@@ -156,21 +158,40 @@ async def _run_async_ipc_tests() -> bool:
     p2: Task[int] = spawn app.process_pending_events_async(16, 2000)
     await p2
     nox.test.assert_eq_int(len(app.in_flight_async), 1, "timeout candidate running")
+    nox.test.assert_eq_int(app.dispatcher.in_flight_count(rec.webview_id), 1, "dispatcher in_flight == 1 before timeout")
     p3: Task[int] = spawn app.poll_async_completions(2035)
     await p3
     nox.test.assert_true(3 in fake.replies, "timed-out async replied")
     nox.test.assert_true(nox.strings.contains(fake.replies[3], "ERR_TIMEOUT"), "timeout error code returned: " + fake.replies[3])
     nox.test.assert_eq_int(len(app.in_flight_async), 0, "timed-out task removed")
+    nox.test.assert_eq_int(app.dispatcher.in_flight_count(rec.webview_id), 0, "dispatcher in_flight == 0 after timeout")
 
-    # 4. Verify navigation generation change cancels in-flight task cleanly
+    # 4. Verify navigation generation change cancels in-flight task without double-decrement
     fake.push_event(PlatformEvent(EVENT_IPC_MESSAGE, rec.native_handle, 4, 1, True, "vela://app", "{\"v\":1,\"kind\":\"req\",\"id\":\"n1\",\"cmd\":\"slow.op\",\"args\":{}}"))
+    fake.push_event(PlatformEvent(EVENT_IPC_MESSAGE, rec.native_handle, 5, 1, True, "vela://app", "{\"v\":1,\"kind\":\"req\",\"id\":\"n2\",\"cmd\":\"slow.op\",\"args\":{}}"))
     p4: Task[int] = spawn app.process_pending_events_async(16, 3000)
     await p4
-    nox.test.assert_eq_int(len(app.in_flight_async), 1, "nav test task running")
+    nox.test.assert_eq_int(len(app.in_flight_async), 2, "2 nav test tasks running")
+    nox.test.assert_eq_int(app.dispatcher.in_flight_count(rec.webview_id), 2, "dispatcher in_flight == 2 before nav cancel")
     new_ng: int = app.handle_navigation("main")
     nox.test.assert_eq_int(new_ng, 2, "nav generation bumped to 2")
-    nox.test.assert_eq_int(len(app.in_flight_async), 0, "nav generation cancelled in-flight async task")
-    nox.test.assert_eq_int(fake.reply_nav_gens[4], 1, "cancelled reply tagged with stale nav_gen=1")
+    nox.test.assert_eq_int(len(app.in_flight_async), 0, "nav generation cancelled in-flight async tasks")
+    nox.test.assert_eq_int(app.dispatcher.in_flight_count(rec.webview_id), 0, "dispatcher in_flight == 0 without double-decrement")
+    nox.test.assert_eq_int(fake.reply_nav_gens[4], 1, "cancelled reply 4 tagged with stale nav_gen=1")
+    nox.test.assert_eq_int(fake.reply_nav_gens[5], 1, "cancelled reply 5 tagged with stale nav_gen=1")
+
+    # 5. Verify standard synchronous process_pending_events drives async commands transparently
+    fake.push_event(PlatformEvent(EVENT_IPC_MESSAGE, rec.native_handle, 6, 2, True, "vela://app", "{\"v\":1,\"kind\":\"req\",\"id\":\"s1\",\"cmd\":\"slow.op\",\"args\":{}}"))
+    fake.push_event(PlatformEvent(EVENT_IPC_MESSAGE, rec.native_handle, 7, 2, True, "vela://app", "{\"v\":1,\"kind\":\"req\",\"id\":\"f2\",\"cmd\":\"fast.ping\",\"args\":{}}"))
+    app.process_pending_events(16)
+    nox.test.assert_true(7 in fake.replies, "standard process_pending_events handled sync fast command immediately")
+    steps_std: int = 0
+    while steps_std < 40 and not (6 in fake.replies):
+        nox.time.sleep_ms(10)
+        app.process_pending_events(16)
+        steps_std = steps_std + 1
+    nox.test.assert_true(6 in fake.replies, "standard process_pending_events completed async command end-to-end")
+    nox.test.assert_eq_int(app.dispatcher.in_flight_count(rec.webview_id), 0, "dispatcher in_flight == 0 after standard drive")
 
     app.shutdown()
     print("async_ipc_nonblocking_test: PASS")

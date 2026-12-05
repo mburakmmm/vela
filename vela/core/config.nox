@@ -58,8 +58,9 @@ class AppConfig:
     rate_limit_per_sec: int
     rate_limit_burst: int
     default_window: WindowSpec
+    icon: str
 
-    def __init__(self, app_id: str, version: str, default_window: WindowSpec, dev_mode: bool = False, asset_scheme: str = "vela", asset_host: str = "app", csp_allow_wasm: bool = False, max_request_bytes: int = 1048576, max_response_bytes: int = 1048576, max_in_flight: int = 128, rate_limit_per_sec: int = 200, rate_limit_burst: int = 50) -> None:
+    def __init__(self, app_id: str, version: str, default_window: WindowSpec, dev_mode: bool = False, asset_scheme: str = "vela", asset_host: str = "app", csp_allow_wasm: bool = False, max_request_bytes: int = 1048576, max_response_bytes: int = 1048576, max_in_flight: int = 128, rate_limit_per_sec: int = 200, rate_limit_burst: int = 50, icon: str = "") -> None:
         if len(nox.strings.trim(app_id)) == 0:
             raise VelaError(ERR_INVALID_CONFIG, "app_id must not be empty")
         if len(nox.strings.trim(version)) == 0:
@@ -89,12 +90,15 @@ class AppConfig:
         self.rate_limit_per_sec = rate_limit_per_sec
         self.rate_limit_burst = rate_limit_burst
         self.default_window = default_window
+        if nox.strings.contains(icon, ".."):
+            raise VelaError(ERR_INVALID_CONFIG, "icon path must not contain '..'")
+        self.icon = nox.strings.trim(icon)
 
     def trusted_origin(self) -> str:
         return self.asset_scheme + "://" + self.asset_host
 
 def _is_known_app_key(k: str) -> bool:
-    return k == "app_id" or k == "version" or k == "dev_mode" or k == "asset_scheme" or k == "asset_host" or k == "csp_allow_wasm" or k == "max_request_bytes" or k == "max_response_bytes" or k == "max_in_flight" or k == "rate_limit_per_sec" or k == "rate_limit_burst" or k == "window"
+    return k == "app_id" or k == "version" or k == "dev_mode" or k == "asset_scheme" or k == "asset_host" or k == "csp_allow_wasm" or k == "max_request_bytes" or k == "max_response_bytes" or k == "max_in_flight" or k == "rate_limit_per_sec" or k == "rate_limit_burst" or k == "window" or k == "icon"
 
 def _is_known_window_key(k: str) -> bool:
     return k == "id" or k == "title" or k == "width" or k == "height" or k == "min_width" or k == "min_height" or k == "resizable" or k == "native_chrome" or k == "initial_path" or k == "profile_id" or k == "trust_domain"
@@ -193,6 +197,7 @@ def parse_app_config_json(raw: str) -> AppConfig:
     rate_sec: int = 200
     rate_burst: int = 50
     win: WindowSpec = WindowSpec("main", "Vela App")
+    icon_val: str = ""
 
     try:
         app_id = nox.json.read_str(nox.json.get(root, "app_id"))
@@ -228,7 +233,10 @@ def parse_app_config_json(raw: str) -> AppConfig:
         v_win: JsonValue = nox.json.get_or_null(root, "window")
         if not nox.json.is_null(v_win):
             win = _parse_window_spec(v_win)
+        v_icon: JsonValue = nox.json.get_or_null(root, "icon")
+        if not nox.json.is_null(v_icon):
+            icon_val = nox.json.read_str(v_icon)
     except JsonError as e:
         raise VelaError(ERR_INVALID_CONFIG, "config field error: " + str(e))
 
-    return AppConfig(app_id, version, win, dev_mode, asset_scheme, asset_host, csp_allow_wasm, max_req, max_resp, max_inflight, rate_sec, rate_burst)
+    return AppConfig(app_id, version, win, dev_mode, asset_scheme, asset_host, csp_allow_wasm, max_req, max_resp, max_inflight, rate_sec, rate_burst, icon_val)

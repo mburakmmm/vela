@@ -16,11 +16,11 @@ from vela.codegen.embed import write_or_check_embedded_assets
 from vela.codegen.generator import write_or_check_bindings
 from vela.core.config import AppConfig, parse_app_config_json
 from vela.core.errors import VelaError
-from vela.packager.linux import render_deb_control, render_desktop_entry
+from vela.packager.linux import DEFAULT_LINUX_ICON_PATH, render_deb_control, render_desktop_entry
 from vela.packager.macos import MacOSBundleSpec, package_macos_app
-from vela.packager.windows import render_nsis_script, render_windows_manifest
+from vela.packager.windows import DEFAULT_WINDOWS_ICON_PATH, render_nsis_script, render_windows_manifest
 
-VELA_CLI_VERSION: str = "0.9.0"
+VELA_CLI_VERSION: str = "0.9.1"
 
 def _resolve_exe(prog: str) -> str:
     if nox.strings.contains(prog, "/") or nox.strings.contains(prog, "\\"):
@@ -74,7 +74,7 @@ def _print_help() -> None:
     print("  vela check [vela.json] [--bindings <schema.json> <out_dir>]")
     print("  vela build [--release] [--entry <file.nox>] [-o <output>]")
     print("  vela dev [--entry <file.nox>] [--watch] [--max-cycles <n>]")
-    print("  vela package --format macos-app|windows-nsis|linux-deb --name <name> [--out-dir <dir>] [--bin <path>]")
+    print("  vela package --format macos-app|windows-nsis|linux-deb --name <name> [--out-dir <dir>] [--bin <path>] [--icon <path>]")
     print("  vela inspect [binary_path]")
     print("  vela bench [--iterations N] [--json]")
     print("  vela release-gate [--quick] [--skip-screenshots] [--out <json_path>]")
@@ -357,6 +357,7 @@ def _cmd_package(argc: int) -> int:
     bundle_id: str = "dev.vela.app"
     bin_path: str = "build/vela-hello"
     out_dir: str = "dist"
+    icon_path: str = ""
     i: int = 2
     while i < argc:
         a: str = nox.os.arg(i)
@@ -378,25 +379,51 @@ def _cmd_package(argc: int) -> int:
         elif a == "--out-dir" and i + 1 < argc:
             out_dir = nox.os.arg(i + 1)
             i = i + 2
+        elif a == "--icon" and i + 1 < argc:
+            icon_path = nox.os.arg(i + 1)
+            i = i + 2
         else:
             print("vela package: unknown argument: " + a)
             return 1
 
+    if len(nox.strings.trim(icon_path)) == 0 and nox.fs.is_file("vela.json"):
+        try:
+            cfg_pkg: AppConfig = parse_app_config_json(nox.fs.read_to_string("vela.json"))
+            icon_path = cfg_pkg.icon
+        except VelaError:
+            icon_path = ""
+
     try:
         if fmt == "macos-app":
-            app_dir: str = package_macos_app(MacOSBundleSpec(name, bundle_id, version, bin_path, "build/libvela_macos.dylib", out_dir))
+            app_dir: str = package_macos_app(MacOSBundleSpec(name, bundle_id, version, bin_path, "build/libvela_macos.dylib", out_dir, icon_path))
             print("vela package: created " + app_dir)
             return 0
         if fmt == "windows-nsis":
             if not nox.fs.is_dir(out_dir):
                 nox.fs.create_dir(out_dir)
+            win_icon_src: str = nox.strings.trim(icon_path)
+            if len(win_icon_src) == 0 and nox.fs.is_file(DEFAULT_WINDOWS_ICON_PATH):
+                win_icon_src = DEFAULT_WINDOWS_ICON_PATH
+            win_icon_name: str = ""
+            if len(win_icon_src) > 0:
+                if not nox.fs.is_file(win_icon_src):
+                    raise VelaError(ERR_INVALID_CONFIG, "icon_path not found: " + win_icon_src)
+                win_icon_name = name + ".ico"
+                nox.fs.copy(win_icon_src, nox.path.join(out_dir, win_icon_name))
             nox.fs.write_string_atomic(nox.path.join(out_dir, name + ".manifest"), render_windows_manifest(name, version))
-            nox.fs.write_string_atomic(nox.path.join(out_dir, name + ".nsi"), render_nsis_script(name, version, name + ".exe"))
+            nox.fs.write_string_atomic(nox.path.join(out_dir, name + ".nsi"), render_nsis_script(name, version, name + ".exe", win_icon_name))
             print("vela package: generated Windows manifest + NSIS script in " + out_dir + " (Windows installer execution NOT VERIFIED)")
             return 0
         if fmt == "linux-deb":
             if not nox.fs.is_dir(out_dir):
                 nox.fs.create_dir(out_dir)
+            lin_icon_src: str = nox.strings.trim(icon_path)
+            if len(lin_icon_src) == 0 and nox.fs.is_file(DEFAULT_LINUX_ICON_PATH):
+                lin_icon_src = DEFAULT_LINUX_ICON_PATH
+            if len(lin_icon_src) > 0:
+                if not nox.fs.is_file(lin_icon_src):
+                    raise VelaError(ERR_INVALID_CONFIG, "icon_path not found: " + lin_icon_src)
+                nox.fs.copy(lin_icon_src, nox.path.join(out_dir, bundle_id + ".png"))
             nox.fs.write_string_atomic(nox.path.join(out_dir, name + ".desktop"), render_desktop_entry(name, bundle_id, nox.strings.lower(name)))
             nox.fs.write_string_atomic(nox.path.join(out_dir, "control"), render_deb_control(name, version, "amd64"))
             print("vela package: generated Linux .desktop + control in " + out_dir + " (Linux package install NOT VERIFIED)")

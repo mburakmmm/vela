@@ -1,6 +1,6 @@
 {
   "name": "vela",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "source": "mixed",
   "entry": "vela/cli/main.nox",
   "bin": {

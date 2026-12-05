@@ -1,22 +1,25 @@
 import nox.fs
 import nox.strings
 import nox.test
+from vela.core.errors import ERR_INVALID_CONFIG, VelaError
 from vela.packager.linux import render_deb_control, render_desktop_entry
-from vela.packager.macos import MacOSBundleSpec, package_macos_app, render_entitlements_plist, render_info_plist
+from vela.packager.macos import DEFAULT_MACOS_ICON_PATH, MacOSBundleSpec, package_macos_app, render_entitlements_plist, render_info_plist
 from vela.packager.windows import render_nsis_script, render_windows_manifest
 
-# 1. Windows & Linux packaging metadata outputs
+# 1. Windows & Linux packaging metadata outputs (with and without icon fallback)
 w_man: str = render_windows_manifest("VelaDemo", "0.6.0")
 nox.test.assert_true(nox.strings.contains(w_man, "PerMonitorV2"), "Windows DPI PerMonitorV2")
-w_nsis: str = render_nsis_script("VelaDemo", "0.6.0", "VelaDemo.exe")
+w_nsis: str = render_nsis_script("VelaDemo", "0.6.0", "VelaDemo.exe", "VelaDemo.ico")
 nox.test.assert_true(nox.strings.contains(w_nsis, "EdgeUpdate"), "NSIS checks WebView2 Evergreen")
+nox.test.assert_true(nox.strings.contains(w_nsis, "Icon \"VelaDemo.ico\""), "NSIS includes icon directive")
 
 l_desk: str = render_desktop_entry("VelaDemo", "dev.vela.demo", "vela-demo")
 nox.test.assert_true(nox.strings.contains(l_desk, "Type=Application"), "Linux desktop entry")
+nox.test.assert_true(nox.strings.contains(l_desk, "Icon=dev.vela.demo"), "Linux desktop icon key")
 l_deb: str = render_deb_control("VelaDemo", "0.6.0", "amd64")
 nox.test.assert_true(nox.strings.contains(l_deb, "libwebkit2gtk-4.1-0"), "Debian depends on WebKitGTK 4.1")
 
-# 2. Deterministic macOS .app bundle creation
+# 2. Deterministic macOS .app bundle creation with default brand icon fallback
 tmp_dist: str = "build/tmp_pkg_test"
 if not nox.fs.is_dir("build"):
     nox.fs.create_dir("build")
@@ -30,7 +33,8 @@ nox.fs.write_string_atomic(dummy_bin, "bin")
 nox.fs.write_string_atomic(dummy_dylib, "dylib")
 
 spec: MacOSBundleSpec = MacOSBundleSpec("TestVela", "dev.vela.test", "0.6.0", dummy_bin, dummy_dylib, tmp_dist)
-nox.test.assert_true(nox.strings.contains(render_info_plist(spec), "dev.vela.test"), "Info.plist bundle id")
+info_plist: str = render_info_plist(spec)
+nox.test.assert_true(nox.strings.contains(info_plist, "dev.vela.test"), "Info.plist bundle id")
 nox.test.assert_true(nox.strings.contains(render_entitlements_plist(False), "app-sandbox"), "entitlements sandbox")
 
 app_dir: str = package_macos_app(spec)
@@ -38,12 +42,39 @@ nox.test.assert_true(nox.fs.is_file(app_dir + "/Contents/Info.plist"), "Info.pli
 nox.test.assert_true(nox.fs.is_file(app_dir + "/Contents/entitlements.plist"), "entitlements.plist written")
 nox.test.assert_true(nox.fs.is_file(app_dir + "/Contents/MacOS/TestVela"), "executable copied")
 nox.test.assert_true(nox.fs.is_file(app_dir + "/Contents/Frameworks/libvela_macos.dylib"), "dylib copied")
+if nox.fs.is_file(DEFAULT_MACOS_ICON_PATH):
+    nox.test.assert_true(nox.strings.contains(info_plist, "<key>CFBundleIconFile</key>"), "Info.plist declares AppIcon fallback")
+    nox.test.assert_true(nox.fs.is_file(app_dir + "/Contents/Resources/AppIcon.icns"), "default Vela AppIcon.icns bundled")
+
+# 3. Custom PNG icon conversion / invalid icon rejection
+bad_icon_err: bool = False
+try:
+    package_macos_app(MacOSBundleSpec("TestBad", "dev.vela.bad", "0.6.0", dummy_bin, dummy_dylib, tmp_dist, tmp_dist + "/missing.icns"))
+except VelaError as ve:
+    bad_icon_err = ve.code == ERR_INVALID_CONFIG
+nox.test.assert_true(bad_icon_err, "missing custom icon raises ERR_INVALID_CONFIG")
+
+if nox.fs.is_file("assets/brand/vela-icon-256.png") and nox.fs.is_file("/usr/bin/sips") and nox.fs.is_file("/usr/bin/iconutil"):
+    custom_dir: str = package_macos_app(MacOSBundleSpec("TestCustom", "dev.vela.custom", "0.6.0", dummy_bin, dummy_dylib, tmp_dist, "assets/brand/vela-icon-256.png"))
+    nox.test.assert_true(nox.fs.is_file(custom_dir + "/Contents/Resources/AppIcon.icns"), "custom PNG converted to AppIcon.icns")
+    nox.fs.remove_file(custom_dir + "/Contents/Info.plist")
+    nox.fs.remove_file(custom_dir + "/Contents/entitlements.plist")
+    nox.fs.remove_file(custom_dir + "/Contents/MacOS/TestCustom")
+    nox.fs.remove_file(custom_dir + "/Contents/Frameworks/libvela_macos.dylib")
+    nox.fs.remove_file(custom_dir + "/Contents/Resources/AppIcon.icns")
+    nox.fs.remove_dir(custom_dir + "/Contents/MacOS")
+    nox.fs.remove_dir(custom_dir + "/Contents/Frameworks")
+    nox.fs.remove_dir(custom_dir + "/Contents/Resources")
+    nox.fs.remove_dir(custom_dir + "/Contents")
+    nox.fs.remove_dir(custom_dir)
 
 # Cleanup temp packaging tree
 nox.fs.remove_file(app_dir + "/Contents/Info.plist")
 nox.fs.remove_file(app_dir + "/Contents/entitlements.plist")
 nox.fs.remove_file(app_dir + "/Contents/MacOS/TestVela")
 nox.fs.remove_file(app_dir + "/Contents/Frameworks/libvela_macos.dylib")
+if nox.fs.is_file(app_dir + "/Contents/Resources/AppIcon.icns"):
+    nox.fs.remove_file(app_dir + "/Contents/Resources/AppIcon.icns")
 nox.fs.remove_dir(app_dir + "/Contents/MacOS")
 nox.fs.remove_dir(app_dir + "/Contents/Frameworks")
 nox.fs.remove_dir(app_dir + "/Contents/Resources")

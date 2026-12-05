@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.1 (2026-12-05 — Async IPC Loop, Default Brand Icons & Hot-Path Optimizations)
+
+- Integrated non-blocking `spawn` async IPC execution into standard `App.run()` / `App.process_pending_events()`, fixed navigation cancellation `in_flight` double-decrement, enforced global `max_queued` async task quota, and verified live `NSWindow` + `WKWebView` concurrent async+sync execution (`tests/contract/macos_live_async_ipc_test.nox`, `26/26` tests passing).
+- Added default Vela brand icons under `assets/brand/` (`vela-icon.icns`, `vela-icon.ico`, `vela-icon-512.png`, `vela-icon-256.png`) with optional `AppConfig.icon` and `vela package --icon` fallback across macOS, Linux, and Windows packagers (`tests/unit/packager_test.nox`).
+- Applied hot-path IPC/runloop optimizations: macOS `VELA_WAKE_SUBTYPE` wakeup coalescing, `q_count > 0` fast-path in `pump_once`, hidden-window activation policy bypass, lock-free main-thread event getters (`lookup_host_main`), `"vela://app"` origin interning, single-pass Wire 1 scanner (`vela/ipc/wire.nox`), and shared JS bridge timeout sweep timer (`bridge/vela_bridge.js`).
+- Clean-environment 10-round randomized Apple M4 benchmark (`docs/performance/competitor-comparison-macos-arm64.md`): `0.82 MiB` uncompressed (`0.30 MiB` `.tar.gz`), `326 ms` cold p50, `90 us` IPC p50, **`146 us` IPC p99** (`8,635 req/s`), `69.2 MiB` host RSS.
+
 ## 0.9.0 (2026-12-04 — P5 Hardened Platform, 3-OS Leaf ABI & Benchmarks)
 
 - Signed updater verifier (`vela/updater/verifier.nox`) backed by `nox.ed25519` and `nox.crypto.sha256` with key rotation/revocation, expiration, and rollback protection.

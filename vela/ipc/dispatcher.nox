@@ -235,6 +235,11 @@ class CommandDispatcher:
             if bucket.in_flight > 0:
                 bucket.in_flight = bucket.in_flight - 1
 
+    def in_flight_count(self, webview_id: int) -> int:
+        if webview_id in self.buckets:
+            return self.buckets[webview_id].in_flight
+        return 0
+
     def complete_async_ok(self, webview_id: int, req_id: str, result_json: str, dev_mode: bool) -> str:
         self.release_async_slot(webview_id)
         if nox.strings.byte_len(result_json) > self.max_response_bytes:

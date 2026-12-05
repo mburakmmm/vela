@@ -3,10 +3,15 @@
 import nox.strings
 from vela.core.errors import ERR_INVALID_CONFIG, VelaError
 
-def render_desktop_entry(app_name: str, app_id: str, exec_name: str) -> str:
+DEFAULT_LINUX_ICON_PATH: str = "assets/brand/vela-icon-512.png"
+
+def render_desktop_entry(app_name: str, app_id: str, exec_name: str, icon_name: str = "") -> str:
     if len(nox.strings.trim(app_name)) == 0 or len(nox.strings.trim(app_id)) == 0 or len(nox.strings.trim(exec_name)) == 0:
         raise VelaError(ERR_INVALID_CONFIG, "app_name, app_id, and exec_name required")
-    return "[Desktop Entry]\n" + "Type=Application\n" + "Name=" + app_name + "\n" + "Exec=" + exec_name + " %U\n" + "Icon=" + app_id + "\n" + "Terminal=false\n" + "Categories=Utility;\n"
+    icon_key: str = nox.strings.trim(icon_name)
+    if len(icon_key) == 0:
+        icon_key = app_id
+    return "[Desktop Entry]\n" + "Type=Application\n" + "Name=" + app_name + "\n" + "Exec=" + exec_name + " %U\n" + "Icon=" + icon_key + "\n" + "Terminal=false\n" + "Categories=Utility;\n"
 
 def render_deb_control(pkg_name: str, version: str, arch: str = "amd64") -> str:
     if len(nox.strings.trim(pkg_name)) == 0 or len(nox.strings.trim(version)) == 0:

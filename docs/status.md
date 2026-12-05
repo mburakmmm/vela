@@ -215,3 +215,28 @@ Executed identical-contract release builds (`benchmarks/competitors/`) on `Mac16
   - `noxc test tests/`: **`25 passed, 0 failed (25 total)`**.
   - `./build/vela measure-source --json`: `{"prod_nox_loc":5527,"prod_native_loc":2149,"prod_js_loc":176,"prod_total_loc":7852,"prod_nox_pct":"70.38%","all_nox_loc":8102,"all_exec_loc":10611,"all_nox_pct":"76.35%"}` (`TRACKED_ADR (ADR-0006)`).
   - `./build/vela release-gate --quick`: **`RELEASE GATE PASS`** (uncompressed `.app` `0.74 MiB`, `.tar.gz` `0.26 MiB`, 6/6 live showcase stacks).
+
+
+## Async IPC Runtime Loop Integration & Live WKWebView Verification (2026-12-05)
+
+- **Double-Decrement Fix & Quota Hardening (`vela/ipc/dispatcher.nox`, `vela/core/app.nox`)**:
+  - Fixed `_cancel_pending_async()` calling both `release_async_slot()` and `complete_async_error()` (which already calls `release_async_slot()`) on navigation generation changes; exposed `CommandDispatcher.in_flight_count(webview_id)`.
+  - Added global active async task quota check (`len(self.in_flight_async) >= self.tasks.max_queued` -> `ERR_RATE_LIMITED`) before spawning handlers in `_dispatch_ipc_event()`, plus clean slot release & task cancellation across `shutdown()`.
+- **Standard Synchronous `App.run()` / `process_pending_events()` Integration (`vela/core/app.nox`)**:
+  - Wired `App.process_pending_events()` to automatically drive async dispatch and `poll_async_completions()` whenever async commands are registered (`has_async_commands()` or active tasks remain), and tightened `App.run()` / `run_steps()` pump slice to `2 ms` while async tasks are in flight; added `App.run_async()` helper.
+- **Contract Verification (without benchmarks)**:
+  - `tests/contract/async_ipc_nonblocking_test.nox`: verified exact `in_flight_count` (`1 -> 0` on completion/timeout, `2 -> 0` on nav cancellation without double-decrement) and standard synchronous `app.process_pending_events()` async drive (`PASS`).
+  - `tests/contract/macos_live_async_ipc_test.nox`: verified real hidden `NSWindow` + `WKWebView` + `WKScriptMessageHandlerWithReply` executing `slow.op` (`80 ms` `spawn` fiber) and `fast.ping` concurrently (`PASS (order=fast:true,slow:v1-1)`, `in_flight_count == 0`, `active_count == 0`).
+  - `noxc test tests/`: **`26 passed, 0 failed (26 total)`**.
+  - `./build/vela measure-source --json`: `{"prod_nox_loc":5562,"prod_native_loc":2149,"prod_js_loc":176,"prod_total_loc":7887,"prod_nox_pct":"70.52%","all_nox_loc":8236,"all_exec_loc":10745,"all_nox_pct":"76.64%"}`.
+- **Default Vela Brand Icons (`assets/brand/`, `vela/core/config.nox`, `vela/packager/`, `vela/cli/main.nox`)**:
+  - Generated compact default brand icons under `assets/brand/` (`vela-icon.icns` `694K`, `vela-icon.ico` `71K`, `vela-icon-512.png` `261K`, `vela-icon-256.png` `71K`) from `/Users/melihburakmemis/Desktop/marka/vela/velaikon.png`.
+  - Added optional `icon` config key + `--icon` CLI flag; when omitted, `package_macos_app` bundles `Contents/Resources/AppIcon.icns` (`CFBundleIconFile=AppIcon`), and `linux-deb` / `windows-nsis` stage default icons cleanly (`tests/unit/packager_test.nox` + `./build/vela package` smoke + `noxc test tests/` **`26/26 PASS`**).
+- **Clean-Environment 10-Round Randomized Competitor Benchmark ([`docs/performance/competitor-comparison-macos-arm64.md`](performance/competitor-comparison-macos-arm64.md))**:
+  - Applied hot-path optimizations: macOS synthetic wakeup coalescing (`VELA_WAKE_SUBTYPE`), skipping `[NSApp sendEvent:]`/`updateWindows` on wake events, `q_count > 0` fast-path in `pump_once`, hidden-window activation policy bypass, lock-free main-thread event getters (`lookup_host_main`), `"vela://app"` origin interning (`native/macos/vela_macos.m`), single-pass Wire 1 scanner & fast number check (`vela/ipc/wire.nox`), and shared deadline sweep timer eliminating per-call `setTimeout`/`clearTimeout` churn (`bridge/vela_bridge.js`). Verified `vela_abi_test` (ASan+UBSan `PASS`) and `noxc test tests/` (**`26/26 PASS`**).
+  - Post-optimization benchmark (`--cold-runs 10 --bench-rounds 3`, randomized per-round order):
+    - **Vela (`0.9.2-dev`)**: `0.82 MiB` / `0.30 MiB .tar.gz` | Cold p50 **`326 ms`** (p95 `527 ms`) | IPC p50 **`90 us`**, p95 **`119 us`**, p99 **`146 us`** (**`8635 req/s`**) | Host RSS **`69.2 MiB`**
+    - **Tauri 2.4.1**: `7.84 MiB` / `2.57 MiB` | Cold p50 `350 ms` (p95 `361 ms`) | IPC p50 `81 us`, p95 `116 us`, p99 `699 us` (`7741 req/s`) | Host RSS `96.1 MiB`
+    - **Wails 2.16.0**: `7.86 MiB` / `3.21 MiB` | Cold p50 `329 ms` (p95 `352 ms`) | IPC p50 `103 us`, p95 `133 us`, p99 `660 us` (`8021 req/s`) | Host RSS `103.0 MiB`
+    - **Electron 35.2.0**: `242.89 MiB` / `99.90 MiB` | Cold p50 `276 ms` (p95 `284 ms`) | IPC p50 `47 us`, p95 `58 us`, p99 `69 us` (`20756 req/s`) | Tree RSS `341.8 MiB` (`3` children)
+  - Note: WebKit XPC helper RSS (`ps` run between exits) measured `0.0 MiB`; sampling during an active WebKit window lifetime remains open.

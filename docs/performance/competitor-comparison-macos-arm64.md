@@ -13,16 +13,16 @@
 | Metric | **Vela (`0.9.2-dev`)** | **Tauri v2** | **Wails v2.16** | **Electron 35.2** |
 |---|---:|---:|---:|---:|
 | **WebView Engine** | System `WKWebView` | System `WKWebView` | System `WKWebView` | Bundled Chromium + Node |
-| **Uncompressed Artifact** | **0.71 MiB** (`746696` B) | 7.84 MiB (`8224528` B) | 7.86 MiB (`8251746` B) | 242.89 MiB |
-| **Compressed `.tar.gz`** | **0.26 MiB** (`275552` B) | 2.57 MiB (`2699445` B) | 3.21 MiB (`3374453` B) | 99.90 MiB |
-| **Cold Launch -> Ready IPC p50** | **1135 ms** | 1225 ms | 994 ms | 3591 ms |
-| **Cold Launch -> Ready IPC p95** | **4613 ms** | 1485 ms | 1433 ms | 18884 ms |
-| **1 KiB IPC Roundtrip p50** | **257 us** | 180 us | 256 us | 102 us |
-| **1 KiB IPC Roundtrip p95** | **643 us** | 504 us | 671 us | 217 us |
-| **1 KiB IPC Roundtrip p99** | **8479 us** | 8975 us | 6328 us | 289 us |
-| **Sustained 1 KiB IPC Throughput** | **2199 req/s** | 2602 req/s | 2361 req/s | 7985 req/s |
-| **Host Process RSS (idle 1.5s)** | **62.4 MiB** (`63904` KiB) | 95.8 MiB (`98160` KiB) | 102.1 MiB (`104576` KiB) | 127.0 MiB (`130128` KiB) |
-| **Attributable Process Tree RSS** | **62.4 MiB** (`0` child) | 95.8 MiB (`0` child) | 102.1 MiB (`0` child) | 293.2 MiB (`3` children) |
+| **Uncompressed Artifact** | **0.82 MiB** (`869736` B) | 7.84 MiB (`8224528` B) | 7.86 MiB (`8251746` B) | 242.89 MiB |
+| **Compressed `.tar.gz`** | **0.30 MiB** (`315977` B) | 2.57 MiB (`2699445` B) | 3.21 MiB (`3374453` B) | 99.90 MiB |
+| **Cold Launch -> Ready IPC p50** | **326 ms** | 350 ms | 329 ms | 276 ms |
+| **Cold Launch -> Ready IPC p95** | **527 ms** | 361 ms | 352 ms | 284 ms |
+| **1 KiB IPC Roundtrip p50** | **90 us** | 81 us | 103 us | 47 us |
+| **1 KiB IPC Roundtrip p95** | **119 us** | 116 us | 133 us | 58 us |
+| **1 KiB IPC Roundtrip p99** | **146 us** | 699 us | 660 us | 69 us |
+| **Sustained 1 KiB IPC Throughput** | **8635 req/s** | 7741 req/s | 8021 req/s | 20756 req/s |
+| **Host Process RSS (idle 1.5s)** | **69.2 MiB** (`70960` KiB) | 96.1 MiB (`98416` KiB) | 103.0 MiB (`105472` KiB) | 142.7 MiB (`146176` KiB) |
+| **Attributable Process Tree RSS** | **69.2 MiB** (`0` child) | 96.1 MiB (`0` child) | 103.0 MiB (`0` child) | 341.8 MiB (`3` children) |
 
 ## 2. Methodology & Fairness Disclosure (`AGENTS.md §15`)
 

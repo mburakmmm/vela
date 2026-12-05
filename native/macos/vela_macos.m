@@ -19,6 +19,9 @@
 #define VELA_MAX_WINDOWS 128u
 #define VELA_MAX_PENDING_REQS 512u
 #define VELA_HOST_MAGIC 0x56454C41484F5354ULL
+#define VELA_WAKE_SUBTYPE 0x5645
+
+static const char kVelaOriginApp[] = "vela://app";
 
 static int32_t g_last_err_code = VELA_OK;
 static char g_last_err_msg[256] = "";
@@ -51,7 +54,7 @@ typedef struct {
 
 typedef struct {
     uint64_t magic, handle_id, next_window_id, next_request_id;
-    int32_t closed, has_current;
+    int32_t closed, has_current, wake_posted;
     pthread_mutex_t lock;
     VelaWinSlot windows[VELA_MAX_WINDOWS];
     VelaPendingReq pending[VELA_MAX_PENDING_REQS];
@@ -71,29 +74,42 @@ static VelaHostState *lookup_host(uint64_t h) {
     return res;
 }
 
+static inline VelaHostState *lookup_host_main(uint64_t h) {
+    if (!h) return NULL;
+    VelaHostState *res = g_host;
+    return (res && res->magic == VELA_HOST_MAGIC && res->handle_id == h && !res->closed) ? res : NULL;
+}
+
 static void free_ev(VelaQueuedEvent *ev) {
-    free(ev->origin);
+    if (ev->origin != (char *)kVelaOriginApp) free(ev->origin);
     free(ev->payload);
     memset(ev, 0, sizeof(*ev));
 }
 
 static int32_t push_ev(VelaHostState *host, int32_t kind, uint64_t wid, uint64_t rid, uint64_t ng, int32_t main_f, const char *orig, const char *pay) {
+    int32_t need_wake = 0;
     pthread_mutex_lock(&host->lock);
     if (host->q_count >= VELA_EVENT_QUEUE_CAP) { pthread_mutex_unlock(&host->lock); return VELA_ERR_QUEUE_FULL; }
     VelaQueuedEvent *s = &host->queue[host->q_tail];
     s->kind = kind; s->window_id = wid; s->request_id = rid; s->nav_gen = ng; s->is_main_frame = main_f;
-    s->origin = strdup(orig ? orig : "");
+    s->origin = (orig && strcmp(orig, kVelaOriginApp) == 0) ? (char *)kVelaOriginApp : strdup(orig ? orig : "");
     s->payload = strdup(pay ? pay : "");
     host->q_tail = (host->q_tail + 1u) % VELA_EVENT_QUEUE_CAP;
     host->q_count++;
+    if (!host->wake_posted) {
+        host->wake_posted = 1;
+        need_wake = 1;
+    }
     pthread_mutex_unlock(&host->lock);
-    if ([NSThread isMainThread]) {
-        NSEvent *wake = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
-                                           location:NSZeroPoint modifierFlags:0 timestamp:0
-                                       windowNumber:0 context:nil subtype:0 data1:0 data2:0];
-        if (wake) [NSApp postEvent:wake atStart:NO];
-    } else {
-        CFRunLoopWakeUp(CFRunLoopGetMain());
+    if (need_wake) {
+        if ([NSThread isMainThread]) {
+            NSEvent *wake = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                                               location:NSZeroPoint modifierFlags:0 timestamp:0
+                                           windowNumber:0 context:nil subtype:VELA_WAKE_SUBTYPE data1:0 data2:0];
+            if (wake) [NSApp postEvent:wake atStart:NO];
+        } else {
+            CFRunLoopWakeUp(CFRunLoopGetMain());
+        }
     }
     return VELA_OK;
 }
@@ -310,7 +326,9 @@ uint64_t vela_window_create(uint64_t h, const char *title, int32_t w, int32_t ht
     if (w <= 0 || ht <= 0) { fail_err(VELA_ERR_INVALID_ARG, "dimensions <= 0"); return 0; }
     @autoreleasepool {
         [NSApplication sharedApplication];
-        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        if (!(flags & VELA_WIN_HIDDEN)) {
+            [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        }
         pthread_mutex_lock(&host->lock);
         VelaWinSlot *slot = NULL;
         for (uint32_t i = 0; i < VELA_MAX_WINDOWS; i++) if (!host->windows[i].active) { slot = &host->windows[i]; break; }
@@ -517,19 +535,29 @@ int32_t vela_webview_snapshot_png(uint64_t h, uint64_t wid, const char *png_path
 }
 
 int32_t vela_platform_pump_once(uint64_t h, int32_t timeout_ms) {
-    VelaHostState *host = lookup_host(h);
+    VelaHostState *host = lookup_host_main(h);
     if (!host) return VELA_ERR_INVALID_HANDLE;
     if (![NSThread isMainThread]) return VELA_ERR_NOT_MAIN_THREAD;
+    pthread_mutex_lock(&host->lock);
+    uint32_t queued = host->q_count;
+    host->wake_posted = 0;
+    pthread_mutex_unlock(&host->lock);
+    if (queued > 0) return VELA_OK;
     @autoreleasepool {
         NSDate *until = (timeout_ms > 0) ? [NSDate dateWithTimeIntervalSinceNow:((double)timeout_ms / 1000.0)] : [NSDate distantPast];
         NSEvent *ev = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until inMode:NSDefaultRunLoopMode dequeue:YES];
-        if (ev) { [NSApp sendEvent:ev]; [NSApp updateWindows]; }
+        if (ev) {
+            if (!(ev.type == NSEventTypeApplicationDefined && ev.subtype == VELA_WAKE_SUBTYPE)) {
+                [NSApp sendEvent:ev];
+                [NSApp updateWindows];
+            }
+        }
     }
     return VELA_OK;
 }
 
 int32_t vela_platform_poll_event(uint64_t h) {
-    VelaHostState *host = lookup_host(h);
+    VelaHostState *host = lookup_host_main(h);
     if (!host) return 0;
     pthread_mutex_lock(&host->lock);
     if (host->has_current) { free_ev(&host->current_event); host->has_current = 0; }
@@ -542,15 +570,15 @@ int32_t vela_platform_poll_event(uint64_t h) {
     return 1;
 }
 
-int32_t vela_event_kind(uint64_t h) { VelaHostState *s = lookup_host(h); return (s && s->has_current) ? s->current_event.kind : VELA_EVENT_NONE; }
-uint64_t vela_event_window_id(uint64_t h) { VelaHostState *s = lookup_host(h); return (s && s->has_current) ? s->current_event.window_id : 0; }
-uint64_t vela_event_request_id(uint64_t h) { VelaHostState *s = lookup_host(h); return (s && s->has_current) ? s->current_event.request_id : 0; }
-uint64_t vela_event_nav_gen(uint64_t h) { VelaHostState *s = lookup_host(h); return (s && s->has_current) ? s->current_event.nav_gen : 0; }
-int32_t vela_event_is_main_frame(uint64_t h) { VelaHostState *s = lookup_host(h); return (s && s->has_current) ? s->current_event.is_main_frame : 0; }
-const char *vela_event_origin(uint64_t h) { VelaHostState *s = lookup_host(h); return (s && s->has_current && s->current_event.origin) ? s->current_event.origin : ""; }
-const char *vela_event_payload(uint64_t h) { VelaHostState *s = lookup_host(h); return (s && s->has_current && s->current_event.payload) ? s->current_event.payload : ""; }
+int32_t vela_event_kind(uint64_t h) { VelaHostState *s = lookup_host_main(h); return (s && s->has_current) ? s->current_event.kind : VELA_EVENT_NONE; }
+uint64_t vela_event_window_id(uint64_t h) { VelaHostState *s = lookup_host_main(h); return (s && s->has_current) ? s->current_event.window_id : 0; }
+uint64_t vela_event_request_id(uint64_t h) { VelaHostState *s = lookup_host_main(h); return (s && s->has_current) ? s->current_event.request_id : 0; }
+uint64_t vela_event_nav_gen(uint64_t h) { VelaHostState *s = lookup_host_main(h); return (s && s->has_current) ? s->current_event.nav_gen : 0; }
+int32_t vela_event_is_main_frame(uint64_t h) { VelaHostState *s = lookup_host_main(h); return (s && s->has_current) ? s->current_event.is_main_frame : 0; }
+const char *vela_event_origin(uint64_t h) { VelaHostState *s = lookup_host_main(h); return (s && s->has_current && s->current_event.origin) ? s->current_event.origin : ""; }
+const char *vela_event_payload(uint64_t h) { VelaHostState *s = lookup_host_main(h); return (s && s->has_current && s->current_event.payload) ? s->current_event.payload : ""; }
 int32_t vela_event_ack(uint64_t h) {
-    VelaHostState *s = lookup_host(h);
+    VelaHostState *s = lookup_host_main(h);
     if (!s) return VELA_ERR_INVALID_HANDLE;
     pthread_mutex_lock(&s->lock);
     if (s->has_current) { free_ev(&s->current_event); s->has_current = 0; }

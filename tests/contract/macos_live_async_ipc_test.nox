@@ -1,0 +1,105 @@
+# Live macOS arm64 WKWebView non-blocking async IPC contract test:
+# Verifies real NSWindow + WKWebView + WKScriptMessageHandlerWithReply drives both slow spawn async
+# commands and fast sync commands concurrently via standard App.process_pending_events(), finishing
+# fast.ping before slow.op resolves without blocking the AppKit UI loop.
+
+import nox.fs
+import nox.json
+import nox.strings
+import nox.tasks
+import nox.test
+import nox.time
+from nox.json import JsonValue
+from vela.core.app import App
+from vela.core.config import AppConfig, WindowSpec
+from vela.ipc.dispatcher import CMD_READ, CommandContext, CommandSpec
+from vela.platform.adapter import WIN_FLAG_HIDDEN
+from vela.platform.macos.adapter import MacOSPlatformAdapter
+from vela.window.registry import WindowRecord
+
+async def _slow_wk_work(delay_ms: int, req_id: str) -> str:
+    elapsed: int = 0
+    while elapsed < delay_ms:
+        nox.tasks.checkpoint()
+        nox.time.sleep_ms(10)
+        elapsed = elapsed + 10
+    return "{\"slow\":" + nox.json.dump_string(req_id) + "}"
+
+class SlowWkHandler:
+    delay_ms: int
+
+    def __init__(self, delay_ms: int) -> None:
+        self.delay_ms = delay_ms
+
+    def start(self, ctx: CommandContext) -> Task[str]:
+        return spawn _slow_wk_work(self.delay_ms, ctx.request_id)
+
+class FastPingHandler:
+    calls: int
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def handle(self, ctx: CommandContext) -> str:
+        self.calls = self.calls + 1
+        return "{\"fast\":true}"
+
+class DoneHandler:
+    done: bool
+    order: str
+
+    def __init__(self) -> None:
+        self.done = False
+        self.order = ""
+
+    def handle(self, ctx: CommandContext) -> str:
+        v: JsonValue = nox.json.parse(ctx.args_json)
+        if nox.json.is_object(v):
+            vo: JsonValue = nox.json.get_or_null(v, "order")
+            if nox.json.is_string(vo):
+                self.order = nox.json.read_str(vo)
+        self.done = True
+        return "{\"ack\":true}"
+
+html: str = "<!DOCTYPE html><html><head><meta charset='utf-8'></head><body>" + "<script src='/vela_bridge.js'></script>" + "<script src='/app.js'></script>" + "</body></html>"
+app_js: str = "var doneOrder = [];" + "function maybeFinish() {" + "  if (doneOrder.length === 2) {" + "    window.vela.invoke('test.done', { order: doneOrder.join(','), count: doneOrder.length });" + "  }" + "}" + "window.vela.invoke('slow.op', { tag: 'live' }).then(function(r) {" + "  doneOrder.push('slow:' + r.slow); maybeFinish();" + "});" + "window.vela.invoke('fast.ping', {}).then(function(r) {" + "  doneOrder.push('fast:' + String(r.fast)); maybeFinish();" + "});"
+
+win: WindowSpec = WindowSpec("main", "Live Async Probe", 400, 300)
+cfg: AppConfig = AppConfig("dev.vela.liveasync", "0.9.2", win)
+mac: MacOSPlatformAdapter = MacOSPlatformAdapter()
+app: App = App(cfg, mac)
+
+slow_h: SlowWkHandler = SlowWkHandler(80)
+fast_h: FastPingHandler = FastPingHandler()
+done_h: DoneHandler = DoneHandler()
+
+app.register_async_command(CommandSpec("slow.op", CMD_READ, 65536, 5000), slow_h)
+app.register_command(CommandSpec("fast.ping", CMD_READ), fast_h)
+app.register_command(CommandSpec("test.done", CMD_READ), done_h)
+
+app.grant_command("slow.op", "main")
+app.grant_command("fast.ping", "main")
+app.grant_command("test.done", "main")
+
+app.register_asset("/index.html", html)
+app.register_asset("/vela_bridge.js", nox.fs.read_to_string("bridge/vela_bridge.js"))
+app.register_asset("/app.js", app_js)
+
+app.start()
+rec: WindowRecord = app.create_window(win, WIN_FLAG_HIDDEN)
+nox.test.assert_true(rec.native_handle > 0, "real NSWindow/WKWebView created")
+
+step: int = 0
+while step < 500 and not done_h.done:
+    app.platform.pump_once(2)
+    app.process_pending_events(32)
+    step = step + 1
+
+nox.test.assert_true(done_h.done, "WKWebView live async + sync JS roundtrips finished")
+nox.test.assert_eq_int(fast_h.calls, 1, "fast.ping invoked once")
+nox.test.assert_true(nox.strings.starts_with(done_h.order, "fast:true,slow:"), "fast.ping resolved before slow.op: " + done_h.order)
+nox.test.assert_eq_int(app.dispatcher.in_flight_count(rec.webview_id), 0, "dispatcher in_flight == 0 after live async test")
+nox.test.assert_eq_int(app.tasks.active_count(), 0, "executor active_count == 0 after live async test")
+
+app.shutdown()
+print("macos_live_async_ipc_test: PASS (order=" + done_h.order + ")")

@@ -39,17 +39,7 @@ class WireResponse:
         self.error_code = error_code
         self.error_message = error_message
 
-def _has_nul_byte(s: str) -> bool:
-    n: int = nox.strings.byte_len(s)
-    i: int = 0
-    while i < n:
-        if nox.strings.byte_at(s, i) == 0:
-            return True
-        i = i + 1
-    return False
-
-def _nesting_exceeds(s: str, max_depth: int) -> bool:
-    n: int = nox.strings.byte_len(s)
+def _scan_wire_raw(s: str, n: int, max_depth: int) -> int:
     depth: int = 0
     in_string: bool = False
     escaped: bool = False
@@ -57,6 +47,8 @@ def _nesting_exceeds(s: str, max_depth: int) -> bool:
     while i < n:
         c: int = nox.strings.byte_at(s, i)
         i = i + 1
+        if c == 0:
+            return 1
         if in_string:
             if escaped:
                 escaped = False
@@ -69,11 +61,11 @@ def _nesting_exceeds(s: str, max_depth: int) -> bool:
         elif c == 91 or c == 123:
             depth = depth + 1
             if depth > max_depth:
-                return True
+                return 2
         elif c == 93 or c == 125:
             if depth > 0:
                 depth = depth - 1
-    return False
+    return 0
 
 def _is_forbidden_key(k: str) -> bool:
     return k == "__proto__" or k == "constructor" or k == "prototype"
@@ -82,9 +74,20 @@ def _validate_json_tree(v: JsonValue, depth: int) -> None:
     if depth > MAX_NESTING_DEPTH:
         raise VelaError(ERR_WIRE_INVALID, "JSON nesting exceeds limit 32")
     if nox.json.is_number(v):
-        num_txt: str = nox.strings.lower(nox.json.number_text(v))
-        if nox.strings.contains(num_txt, "nan") or nox.strings.contains(num_txt, "inf"):
-            raise VelaError(ERR_WIRE_INVALID, "non-finite JSON number rejected")
+        num_txt: str = nox.json.number_text(v)
+        nlen: int = nox.strings.byte_len(num_txt)
+        if nlen > 0:
+            first_b: int = nox.strings.byte_at(num_txt, 0)
+            if (first_b < 48 or first_b > 57) and first_b != 45:
+                low_num: str = nox.strings.lower(num_txt)
+                if nox.strings.contains(low_num, "nan") or nox.strings.contains(low_num, "inf"):
+                    raise VelaError(ERR_WIRE_INVALID, "non-finite JSON number rejected")
+            elif first_b == 45 and nlen > 1:
+                second_b: int = nox.strings.byte_at(num_txt, 1)
+                if second_b < 48 or second_b > 57:
+                    low_num2: str = nox.strings.lower(num_txt)
+                    if nox.strings.contains(low_num2, "nan") or nox.strings.contains(low_num2, "inf"):
+                        raise VelaError(ERR_WIRE_INVALID, "non-finite JSON number rejected")
         return
     if nox.json.is_array(v):
         n: int = nox.json.array_len(v)
@@ -107,16 +110,18 @@ def _is_known_wire_key(k: str) -> bool:
     return k == "v" or k == "kind" or k == "id" or k == "cmd" or k == "args"
 
 def parse_wire_request(raw: str, max_bytes: int = 1048576) -> WireRequest:
-    if nox.strings.byte_len(raw) == 0:
+    raw_len: int = nox.strings.byte_len(raw)
+    if raw_len == 0:
         raise VelaError(ERR_WIRE_INVALID, "empty wire message")
-    if nox.strings.byte_len(raw) > max_bytes:
+    if raw_len > max_bytes:
         raise VelaError(ERR_PAYLOAD_TOO_LARGE, "wire request exceeds max_request_bytes")
-    if _has_nul_byte(raw):
+    scan_rc: int = _scan_wire_raw(raw, raw_len, MAX_NESTING_DEPTH)
+    if scan_rc == 1:
         raise VelaError(ERR_WIRE_INVALID, "NUL byte rejected in wire payload")
-    if _nesting_exceeds(raw, MAX_NESTING_DEPTH):
+    if scan_rc == 2:
         raise VelaError(ERR_WIRE_INVALID, "wire JSON nesting exceeds 32")
 
-    root: JsonValue = nox.json.parse("null")
+    root: JsonValue = nox.json.parse("{}")
     try:
         root = nox.json.parse(raw)
     except JsonError as e:

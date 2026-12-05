@@ -3,7 +3,7 @@
 import nox.time
 from vela.assets.provider import AssetProvider, AssetResponse
 from vela.core.config import AppConfig, WindowSpec
-from vela.core.errors import ERR_CANCELLED, ERR_INTERNAL, ERR_INVALID_STATE, ERR_TIMEOUT, VelaError
+from vela.core.errors import ERR_CANCELLED, ERR_INTERNAL, ERR_INVALID_STATE, ERR_RATE_LIMITED, ERR_TIMEOUT, VelaError
 from vela.core.lifecycle import APP_CREATED, APP_RUNNING, AppLifecycle
 from vela.events.bus import EventBus, EventDelivery
 from vela.ipc.dispatcher import AsyncBeginResult, AsyncCommandHandler, CommandDispatcher, CommandHandler, CommandSpec
@@ -48,6 +48,7 @@ class App:
     streams: StreamManager
     tasks: BoundedTaskExecutor
     in_flight_async: list[PendingAsyncReply]
+    last_processed_events: int
     csp_header: str
 
     def __init__(self, config: AppConfig, platform: PlatformAdapter, spa_fallback_path: str = "") -> None:
@@ -63,6 +64,7 @@ class App:
         self.streams = StreamManager()
         self.tasks = BoundedTaskExecutor()
         self.in_flight_async = []
+        self.last_processed_events = 0
         self.csp_header = build_default_csp(config.asset_scheme, config.asset_host, config.csp_allow_wasm, config.dev_mode)
 
     def register_command(self, spec: CommandSpec, handler: CommandHandler) -> None:
@@ -146,10 +148,11 @@ class App:
             if drop:
                 item.task.cancel()
                 self.tasks.cancel_task(item.task_id, reason)
-                self.dispatcher.release_async_slot(item.webview_id)
                 if keep_nav_gen >= 0 and self.windows.has_window(item.window_id):
                     err_w: str = self.dispatcher.complete_async_error(item.webview_id, item.req_id, ERR_CANCELLED, reason, self.config.dev_mode)
                     self.platform.reply_message(item.native_request_id, item.nav_gen, err_w)
+                else:
+                    self.dispatcher.release_async_slot(item.webview_id)
             else:
                 remaining.append(item)
         self.in_flight_async = remaining
@@ -180,7 +183,15 @@ class App:
                     sent = sent + 1
         return sent
 
+    def _drive_async_step(self, max_events: int = 32) -> int:
+        t_step: Task[int] = spawn self.process_pending_events_async(max_events, 0)
+        while not t_step.is_done():
+            nox.time.sleep_ms(0)
+        return self.last_processed_events
+
     def process_pending_events(self, max_events: int = 32) -> int:
+        if self.dispatcher.has_async_commands() or len(self.in_flight_async) > 0:
+            return self._drive_async_step(max_events)
         processed: int = 0
         while processed < max_events:
             ev: PlatformEvent | None = self.platform.poll_event()
@@ -218,6 +229,10 @@ class App:
                 h_opt: AsyncCommandHandler | None = beg.handler
                 if h_opt is not None:
                     ah: AsyncCommandHandler = h_opt
+                    if len(self.in_flight_async) >= self.tasks.max_queued:
+                        err_q: str = self.dispatcher.complete_async_error(rec.webview_id, beg.req_id, ERR_RATE_LIMITED, "global active async task quota exceeded", self.config.dev_mode)
+                        self.platform.reply_message(ev.request_id, rec.nav_generation, err_q)
+                        return
                     try:
                         trec: TaskRecord = self.tasks.submit(wid, rec.nav_generation, beg.spec.name, now_ms, beg.spec.timeout_ms)
                         self.tasks.mark_running(trec.task_id)
@@ -317,12 +332,25 @@ class App:
                 rec_c.lifecycle.mark_crashed()
         t_done: Task[int] = spawn self.poll_async_completions(ts)
         await t_done
+        self.last_processed_events = processed
         return processed
+
+    async def run_async(self, pump_timeout_ms: int = 16) -> int:
+        while self.windows.count() > 0 and self.lifecycle.is_running():
+            wait_ms: int = 2 if len(self.in_flight_async) > 0 and pump_timeout_ms > 2 else pump_timeout_ms
+            self.platform.pump_once(wait_ms)
+            t_proc: Task[int] = spawn self.process_pending_events_async(32, 0)
+            await t_proc
+            if len(self.in_flight_async) > 0:
+                nox.time.sleep_ms(0)
+        self.shutdown()
+        return 0
 
     async def run_steps_async(self, max_steps: int, pump_timeout_ms: int = 16) -> None:
         step: int = 0
         while step < max_steps and self.windows.count() > 0 and self.lifecycle.is_running():
-            self.platform.pump_once(pump_timeout_ms)
+            wait_ms: int = 2 if len(self.in_flight_async) > 0 and pump_timeout_ms > 2 else pump_timeout_ms
+            self.platform.pump_once(wait_ms)
             t_proc: Task[int] = spawn self.process_pending_events_async(32, 0)
             await t_proc
             nox.time.sleep_ms(0)
@@ -331,13 +359,15 @@ class App:
     def run_steps(self, max_steps: int, pump_timeout_ms: int = 16) -> None:
         step: int = 0
         while step < max_steps and self.windows.count() > 0 and self.lifecycle.is_running():
-            self.platform.pump_once(pump_timeout_ms)
+            wait_ms: int = 2 if len(self.in_flight_async) > 0 and pump_timeout_ms > 2 else pump_timeout_ms
+            self.platform.pump_once(wait_ms)
             self.process_pending_events(32)
             step = step + 1
 
     def run(self) -> int:
         while self.windows.count() > 0 and self.lifecycle.is_running():
-            self.platform.pump_once(16)
+            wait_ms: int = 2 if len(self.in_flight_async) > 0 else 16
+            self.platform.pump_once(wait_ms)
             self.process_pending_events(32)
         self.shutdown()
         return 0
@@ -346,7 +376,10 @@ class App:
         self.lifecycle.begin_close()
         i_a: int = 0
         while i_a < len(self.in_flight_async):
-            self.in_flight_async[i_a].task.cancel()
+            item_s: PendingAsyncReply = self.in_flight_async[i_a]
+            item_s.task.cancel()
+            self.tasks.cancel_task(item_s.task_id, "app shutdown")
+            self.dispatcher.release_async_slot(item_s.webview_id)
             i_a = i_a + 1
         self.in_flight_async = []
         self.tasks.begin_shutdown()

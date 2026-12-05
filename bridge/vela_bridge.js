@@ -10,6 +10,30 @@
   let nextSeq = 1;
   const listeners = new Map();
   const pendingReplies = new Map();
+  const activeDeadlines = new Map();
+  let sweepTimer = null;
+
+  function ensureSweepTimer() {
+    if (sweepTimer !== null) return;
+    sweepTimer = setInterval(() => {
+      if (activeDeadlines.size === 0) {
+        clearInterval(sweepTimer);
+        sweepTimer = null;
+        return;
+      }
+      const now = Date.now();
+      for (const [id, entry] of activeDeadlines) {
+        if (now >= entry.deadline) {
+          activeDeadlines.delete(id);
+          entry.onTimeout();
+        }
+      }
+      if (activeDeadlines.size === 0) {
+        clearInterval(sweepTimer);
+        sweepTimer = null;
+      }
+    }, 250);
+  }
 
   function dispatchEventMsg(msg) {
     if (!msg || msg.v !== WIRE_VERSION || msg.kind !== "event") return;
@@ -96,17 +120,26 @@
 
     return new Promise((resolve, reject) => {
       let settled = false;
-      const timer = setTimeout(() => {
+      let timer = null;
+      const onTimeout = () => {
         if (!settled) {
           settled = true;
           reject(new Error("ERR_TIMEOUT: command timed out"));
         }
-      }, timeoutMs);
+      };
+
+      if (timeoutMs < 1000) {
+        timer = setTimeout(onTimeout, timeoutMs);
+      } else {
+        activeDeadlines.set(reqId, { deadline: Date.now() + timeoutMs, onTimeout });
+        ensureSweepTimer();
+      }
 
       function finishOk(res) {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
+        if (timer !== null) clearTimeout(timer);
+        else activeDeadlines.delete(reqId);
         if (signal && onAbort) signal.removeEventListener("abort", onAbort);
         resolve(res);
       }
@@ -114,7 +147,8 @@
       function finishErr(err) {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
+        if (timer !== null) clearTimeout(timer);
+        else activeDeadlines.delete(reqId);
         if (signal && onAbort) signal.removeEventListener("abort", onAbort);
         reject(err instanceof Error ? err : new Error(String(err)));
       }
