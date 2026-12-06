@@ -2000,7 +2000,7 @@ VELA_API int32_t vela_notification_send(uint64_t h, const char *title, const cha
     nid.hWnd = target_hwnd;
     nid.uID = 1;
     nid.uFlags = ephemeral_tray ? (NIF_ICON | NIF_INFO) : NIF_INFO;
-    if (ephemeral_tray) nid.hIcon = LoadIconW(NULL, IDI_APPLICATION);
+    if (ephemeral_tray) nid.hIcon = LoadIconW(NULL, MAKEINTRESOURCEW(32512));
     nid.dwInfoFlags = silent ? (NIIF_INFO | NIIF_NOSOUND) : NIIF_INFO;
     std::wstring wt = utf8_to_wide(title);
     std::wstring wb = utf8_to_wide(body ? body : "");
