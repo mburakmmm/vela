@@ -80,7 +80,7 @@ jobs:
         run: |
           mkdir -p build dist
           clang -shared -fobjc-arc -Wall -Wextra -Werror \
-            -framework Cocoa -framework WebKit \
+            -framework Cocoa -framework WebKit -framework Security \
             -I native/include native/macos/vela_macos.m \
             -o build/libvela_macos.dylib
           clang -Wall -Wextra -Werror -fsanitize=address,undefined \

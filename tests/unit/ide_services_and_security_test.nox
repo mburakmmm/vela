@@ -280,5 +280,7 @@ except VelaError as ve2:
     shim_err = (ve2.code == ERR_INVALID_CONFIG) or (ve2.code == ERR_UNSUPPORTED)
 nox.test.assert_true(shim_err, "package_linux_deb rejects missing shim or dpkg-deb cleanly")
 
+svc_a.sql_store.close()
+svc_s.sql_store.close()
 _rm_tree(tmp_root)
 print("ide_services_and_security_test: PASS")

@@ -106,6 +106,7 @@ prov0: Provenance = Provenance("main", rec0.webview_id, rec0.nav_generation, "ve
 res_disabled: str = app0.dispatcher.dispatch("{\"v\":1,\"kind\":\"req\",\"id\":\"d1\",\"cmd\":\"store.get\",\"args\":{\"key\":\"k\"}}", prov0, "vela://app", rec0.nav_generation, app0.policy, 100, False)
 nox.test.assert_true(nox.strings.contains(res_disabled, ERR_UNKNOWN_COMMAND), "disabled plugin command cannot execute")
 app0.shutdown()
+svc0.sql_store.close()
 
 # 2. Enable and authorize all 16 official plugins in main project
 proj_dir: str = nox.path.join(tmp_root, "full_proj")
@@ -254,5 +255,6 @@ r_up: str = app.dispatcher.dispatch("{\"v\":1,\"kind\":\"req\",\"id\":\"u1\",\"c
 nox.test.assert_true(nox.strings.contains(r_up, "\"verified\":true"), "updater.verify verified signed Ed25519 manifest")
 
 app.shutdown()
+svc.sql_store.close()
 _cleanup_dir(tmp_root)
 print("official_plugins_e2e_test: PASS (16/16 plugins executed via App + PolicyEngine + CommandDispatcher)")
