@@ -58,7 +58,7 @@ jobs:
           noxc test tests/unit/
 
   release-package-macos:
-    name: Package & Publish (macOS)
+    name: Package (macOS)
     needs: release-gate-core
     runs-on: macos-latest
 
@@ -95,7 +95,7 @@ jobs:
           ./build/vela doctor --json
           ./build/vela measure-source --json > dist/source-ratio.json
 
-      - name: Assemble release archive & SHA256SUMS
+      - name: Assemble macOS release archive
         env:
           INPUT_TAG: ${{ inputs.tag_name }}
         run: |
@@ -112,7 +112,155 @@ jobs:
           cp README.md README.tr.md LICENSE SECURITY.md CHANGELOG.md "$PKG_DIR/"
           tar -czf "dist/vela-${TAG}-macos-${ARCH}.tar.gz" -C dist "vela-${TAG}-macos-${ARCH}"
           rm -rf "$PKG_DIR"
-          (cd dist && shasum -a 256 "vela-${TAG}-macos-${ARCH}.tar.gz" source-ratio.json > SHA256SUMS.txt)
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: dist/*
+
+  release-package-linux:
+    name: Package (Linux)
+    needs: release-gate-core
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux GTK3 / WebKitGTK 4.1 & Xvfb
+        run: sudo apt-get update && sudo apt-get install -y build-essential curl pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev xvfb
+
+      - name: Install Nox
+        run: |
+          curl -fsSL https://noxlang.com/install.sh | NOX_VERSION="${{ env.NOX_VERSION }}" bash
+          echo "$HOME/.nox-lang/bin" >> "$GITHUB_PATH"
+
+      - name: Build & verify Linux artifacts + .deb
+        env:
+          INPUT_TAG: ${{ inputs.tag_name }}
+          WEBKIT_DISABLE_COMPOSITING_MODE: "1"
+          WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+        run: |
+          mkdir -p build dist
+          gcc -shared -fPIC -g -Wall -Wextra -Werror \
+            -I native/include $(pkg-config --cflags webkit2gtk-4.1 gtk+-3.0) \
+            native/linux/vela_linux.c \
+            $(pkg-config --libs webkit2gtk-4.1 gtk+-3.0) -lpthread -lutil \
+            -o build/libvela_linux.so
+          gcc -Wall -Wextra -Werror -fsanitize=address,undefined \
+            -I native/include tests/abi/vela_abi_test.c build/libvela_linux.so \
+            -Wl,-rpath,'$ORIGIN' -o build/vela_abi_test
+          ASAN_OPTIONS=detect_leaks=0 xvfb-run -a ./build/vela_abi_test
+          noxc build -o build/xvfb_probe tests/linux/xvfb_webview_probe.nox
+          xvfb-run -a -s "-screen 0 1280x800x24" stdbuf -oL -eL ./build/xvfb_probe
+          noxc build -o build/vela vela/cli/main.nox
+          TAG="${GITHUB_REF_NAME}"
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          fi
+          VER="${TAG#v}"
+          ARCH="$(uname -m)"
+          ./build/vela package --format linux-deb --name VelaDemo --version "$VER" --id dev.vela.demo --bin build/vela --shim build/libvela_linux.so --out-dir build/deb_out
+          cp build/deb_out/*.deb dist/
+          PKG_DIR="dist/vela-${TAG}-linux-${ARCH}"
+          mkdir -p "$PKG_DIR/build" "$PKG_DIR/assets"
+          cp build/vela build/libvela_linux.so "$PKG_DIR/build/"
+          cp -R assets/brand "$PKG_DIR/assets/"
+          cp README.md README.tr.md LICENSE SECURITY.md CHANGELOG.md "$PKG_DIR/"
+          tar -czf "dist/vela-${TAG}-linux-${ARCH}.tar.gz" -C dist "vela-${TAG}-linux-${ARCH}"
+          rm -rf "$PKG_DIR"
+
+      - name: Upload Linux release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist/*
+
+  release-package-windows:
+    name: Package (Windows)
+    needs: release-gate-core
+    runs-on: windows-latest
+
+    steps:
+      - name: Configure Git line endings
+        run: git config --global core.autocrlf false
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC x64 Developer Environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install Nox (Windows)
+        shell: powershell
+        run: |
+          $env:NOX_VERSION = "${{ env.NOX_VERSION }}"
+          irm https://noxlang.com/install.ps1 | iex
+          echo "$env:USERPROFILE\.nox-lang\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Download pinned WebView2 SDK headers (1.0.2903.40)
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force -Path build/wv2 | Out-Null
+          Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.2903.40" -OutFile "build/wv2.zip"
+          Expand-Archive -Path "build/wv2.zip" -DestinationPath "build/wv2" -Force
+
+      - name: Compile Windows shim & verify live WebView2 probe
+        shell: cmd
+        run: |
+          copy build\wv2\build\native\x64\WebView2Loader.dll build\WebView2Loader.dll
+          cl.exe /nologo /LD /EHsc /W3 /DVELA_BUILDING_DLL /DVELA_HAS_WEBVIEW2 /I native\include /I build\wv2\build\native\include native\windows\vela_windows.cpp /link /OUT:build\vela_windows.dll /IMPLIB:build\vela_windows.lib
+          cl.exe /nologo /W3 /I native\include tests\abi\vela_abi_test.c build\vela_windows.lib /Fe:build\vela_abi_test.exe
+          build\vela_abi_test.exe
+
+      - name: Build Windows CLI, MSI installer & archive
+        env:
+          INPUT_TAG: ${{ inputs.tag_name }}
+        shell: powershell
+        run: |
+          $env:PATH = "$PWD\build;$env:PATH"
+          noxc build -o build\webview2_probe.exe tests/windows/webview2_live_probe.nox
+          .\build\webview2_probe.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          noxc build -o build\vela.exe vela/cli/main.nox
+          $TAG = "${{ github.ref_name }}"
+          if (-not [string]::IsNullOrEmpty($env:INPUT_TAG)) { $TAG = $env:INPUT_TAG }
+          $VER = $TAG -replace '^v', ''
+          .\build\vela.exe package --format windows-msi --name VelaDemo --version $VER --bin build\vela.exe --shim build\vela_windows.dll --out-dir build\msi_out
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item build\msi_out\*.msi dist\
+          $PKG_DIR = "dist\vela-$TAG-windows-x64"
+          New-Item -ItemType Directory -Force -Path "$PKG_DIR\build", "$PKG_DIR\assets" | Out-Null
+          Copy-Item build\vela.exe, build\vela_windows.dll, build\WebView2Loader.dll "$PKG_DIR\build\"
+          Copy-Item -Recurse assets\brand "$PKG_DIR\assets\"
+          Copy-Item README.md, README.tr.md, LICENSE, SECURITY.md, CHANGELOG.md "$PKG_DIR\"
+          Compress-Archive -Path $PKG_DIR -DestinationPath "dist\vela-$TAG-windows-x64.zip" -Force
+          Remove-Item -Recurse -Force $PKG_DIR
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/*
+
+  release-publish:
+    name: Publish Multi-OS GitHub Release
+    needs: [release-package-macos, release-package-linux, release-package-windows]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download all OS release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Compute unified SHA256SUMS
+        run: |
+          (cd dist && sha256sum * > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
 
       - name: Determine prerelease flag
@@ -139,6 +287,4 @@ jobs:
           prerelease: ${{ steps.relmeta.outputs.prerelease }}
           generate_release_notes: true
           files: |
-            dist/*.tar.gz
-            dist/SHA256SUMS.txt
-            dist/source-ratio.json
+            dist/*

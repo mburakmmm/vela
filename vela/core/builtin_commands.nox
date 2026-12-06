@@ -1,0 +1,300 @@
+# Vela built-in host command handlers for window controls and embedded PTY sessions.
+# Matches bridge/vela_sdk.js (windowApi & ptyApi) and default-deny PolicyEngine rules.
+
+import nox.json
+import nox.strings
+from nox.json import JsonError, JsonValue, JsonWriter
+from vela.core.app import App
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_PERMISSION_DENIED, ERR_UNSUPPORTED, VelaError
+from vela.ipc.dispatcher import CMD_MUTATE, CMD_READ, CommandContext, CommandSpec
+from vela.platform.adapter import WindowControlAdapter
+from vela.security.policy import Provenance
+from vela.services.pty import PtySessionManager
+from vela.window.registry import WindowRecord
+
+class NoopWindowControlAdapter:
+    def start_drag(self, native_handle: int) -> None:
+        raise VelaError(ERR_UNSUPPORTED, "start_drag requires WindowControlAdapter")
+
+    def open_devtools(self, native_handle: int) -> None:
+        raise VelaError(ERR_UNSUPPORTED, "open_devtools requires WindowControlAdapter")
+
+def _parse_obj(ctx: CommandContext) -> JsonValue:
+    raw: str = nox.strings.trim(ctx.args_json)
+    if len(raw) == 0:
+        raw = "{}"
+    v: JsonValue = nox.json.parse("{}")
+    try:
+        v = nox.json.parse(raw)
+    except JsonError as e:
+        raise VelaError(ERR_INVALID_CONFIG, "invalid args_json: " + str(e))
+    if not nox.json.is_object(v):
+        raise VelaError(ERR_INVALID_CONFIG, "command args must be a JSON object")
+    return v
+
+def _req_str(obj: JsonValue, key: str) -> str:
+    val: JsonValue = nox.json.get_or_null(obj, key)
+    if nox.json.is_null(val):
+        raise VelaError(ERR_INVALID_CONFIG, "missing required string arg: " + key)
+    try:
+        return nox.json.read_str(val)
+    except JsonError as e:
+        raise VelaError(ERR_INVALID_CONFIG, "invalid string arg '" + key + "': " + str(e))
+
+def _req_int(obj: JsonValue, key: str) -> int:
+    val: JsonValue = nox.json.get_or_null(obj, key)
+    if nox.json.is_null(val):
+        raise VelaError(ERR_INVALID_CONFIG, "missing required int arg: " + key)
+    try:
+        return nox.json.read_int(val)
+    except JsonError as e:
+        raise VelaError(ERR_INVALID_CONFIG, "invalid int arg '" + key + "': " + str(e))
+
+def _opt_str(obj: JsonValue, key: str, fallback: str = "") -> str:
+    val: JsonValue = nox.json.get_or_null(obj, key)
+    if nox.json.is_null(val):
+        return fallback
+    try:
+        return nox.json.read_str(val)
+    except JsonError:
+        return fallback
+
+def _opt_int(obj: JsonValue, key: str, fallback: int = 0) -> int:
+    val: JsonValue = nox.json.get_or_null(obj, key)
+    if nox.json.is_null(val):
+        return fallback
+    try:
+        return nox.json.read_int(val)
+    except JsonError:
+        return fallback
+
+def _prov_from_ctx(ctx: CommandContext) -> Provenance:
+    return Provenance(ctx.window_id, ctx.webview_id, ctx.nav_generation, ctx.origin, True)
+
+def _ok_json() -> str:
+    w: JsonWriter = JsonWriter()
+    w.begin_object()
+    w.write_key("ok")
+    w.write_bool(True)
+    w.end_object()
+    return w.build()
+
+class _WindowStartDragHandler:
+    app: App
+    ctrl: WindowControlAdapter
+
+    def __init__(self, app: App, ctrl: WindowControlAdapter) -> None:
+        self.app = app
+        self.ctrl = ctrl
+
+    def handle(self, ctx: CommandContext) -> str:
+        rec: WindowRecord = self.app.windows.get(ctx.window_id)
+        self.ctrl.start_drag(rec.native_handle)
+        return _ok_json()
+
+class _WindowSetTitleHandler:
+    app: App
+
+    def __init__(self, app: App) -> None:
+        self.app = app
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_obj(ctx)
+        title: str = _req_str(obj, "title")
+        rec: WindowRecord = self.app.windows.get(ctx.window_id)
+        self.app.platform.set_title(rec.native_handle, title)
+        rec.title = title
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("ok")
+        w.write_bool(True)
+        w.write_key("title")
+        w.write_string(title)
+        w.end_object()
+        return w.build()
+
+class _WindowSetBoundsHandler:
+    app: App
+
+    def __init__(self, app: App) -> None:
+        self.app = app
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_obj(ctx)
+        x: int = _req_int(obj, "x")
+        y: int = _req_int(obj, "y")
+        width: int = _req_int(obj, "width")
+        height: int = _req_int(obj, "height")
+        self.app.set_window_bounds(ctx.window_id, x, y, width, height)
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("ok")
+        w.write_bool(True)
+        w.write_key("x")
+        w.write_int(x)
+        w.write_key("y")
+        w.write_int(y)
+        w.write_key("width")
+        w.write_int(width)
+        w.write_key("height")
+        w.write_int(height)
+        w.end_object()
+        return w.build()
+
+class _WindowCloseHandler:
+    app: App
+
+    def __init__(self, app: App) -> None:
+        self.app = app
+
+    def handle(self, ctx: CommandContext) -> str:
+        self.app.close_window(ctx.window_id)
+        return _ok_json()
+
+class _WindowOpenDevtoolsHandler:
+    app: App
+    ctrl: WindowControlAdapter
+
+    def __init__(self, app: App, ctrl: WindowControlAdapter) -> None:
+        self.app = app
+        self.ctrl = ctrl
+
+    def handle(self, ctx: CommandContext) -> str:
+        if not self.app.config.dev_mode:
+            raise VelaError(ERR_PERMISSION_DENIED, "open_devtools requires dev_mode=true")
+        rec: WindowRecord = self.app.windows.get(ctx.window_id)
+        self.ctrl.open_devtools(rec.native_handle)
+        return _ok_json()
+
+def register_builtin_window_commands(app: App, ctrl: WindowControlAdapter) -> list[str]:
+    cmds: list[str] = [
+        "vela.window.start_drag",
+        "vela.window.set_title",
+        "vela.window.set_bounds",
+        "vela.window.close",
+        "vela.window.open_devtools"
+    ]
+    app.register_command(CommandSpec("vela.window.start_drag", CMD_MUTATE), _WindowStartDragHandler(app, ctrl))
+    app.register_command(CommandSpec("vela.window.set_title", CMD_MUTATE), _WindowSetTitleHandler(app))
+    app.register_command(CommandSpec("vela.window.set_bounds", CMD_MUTATE), _WindowSetBoundsHandler(app))
+    app.register_command(CommandSpec("vela.window.close", CMD_MUTATE), _WindowCloseHandler(app))
+    app.register_command(CommandSpec("vela.window.open_devtools", CMD_MUTATE), _WindowOpenDevtoolsHandler(app, ctrl))
+    return cmds
+
+def grant_builtin_window_commands(app: App, window_id: str = "*") -> None:
+    app.grant_command("vela.window.start_drag", window_id)
+    app.grant_command("vela.window.set_title", window_id)
+    app.grant_command("vela.window.set_bounds", window_id)
+    app.grant_command("vela.window.close", window_id)
+    app.grant_command("vela.window.open_devtools", window_id)
+
+class _PtySpawnHandler:
+    app: App
+    mgr: PtySessionManager
+
+    def __init__(self, app: App, mgr: PtySessionManager) -> None:
+        self.app = app
+        self.mgr = mgr
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_obj(ctx)
+        shell_path: str = _req_str(obj, "shell_path")
+        cwd: str = _opt_str(obj, "cwd", ".")
+        cols: int = _opt_int(obj, "cols", 80)
+        rows: int = _opt_int(obj, "rows", 24)
+        pid: int = self.mgr.spawn_session(shell_path, cwd, cols, rows, _prov_from_ctx(ctx), self.app.policy, self.app.config.trusted_origin(), ctx.nav_generation)
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("pty_id")
+        w.write_int(pid)
+        w.end_object()
+        return w.build()
+
+class _PtyWriteHandler:
+    app: App
+    mgr: PtySessionManager
+
+    def __init__(self, app: App, mgr: PtySessionManager) -> None:
+        self.app = app
+        self.mgr = mgr
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_obj(ctx)
+        pty_id: int = _req_int(obj, "pty_id")
+        data: str = _req_str(obj, "data")
+        self.mgr.write(pty_id, data, _prov_from_ctx(ctx), self.app.policy, self.app.config.trusted_origin(), ctx.nav_generation)
+        return _ok_json()
+
+class _PtyReadHandler:
+    app: App
+    mgr: PtySessionManager
+
+    def __init__(self, app: App, mgr: PtySessionManager) -> None:
+        self.app = app
+        self.mgr = mgr
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_obj(ctx)
+        pty_id: int = _req_int(obj, "pty_id")
+        max_bytes: int = _opt_int(obj, "max_bytes", 4096)
+        out: str = self.mgr.read(pty_id, max_bytes, _prov_from_ctx(ctx), self.app.policy, self.app.config.trusted_origin(), ctx.nav_generation)
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("pty_id")
+        w.write_int(pty_id)
+        w.write_key("data")
+        w.write_string(out)
+        w.end_object()
+        return w.build()
+
+class _PtyResizeHandler:
+    app: App
+    mgr: PtySessionManager
+
+    def __init__(self, app: App, mgr: PtySessionManager) -> None:
+        self.app = app
+        self.mgr = mgr
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_obj(ctx)
+        pty_id: int = _req_int(obj, "pty_id")
+        cols: int = _req_int(obj, "cols")
+        rows: int = _req_int(obj, "rows")
+        self.mgr.resize(pty_id, cols, rows, _prov_from_ctx(ctx), self.app.policy, self.app.config.trusted_origin(), ctx.nav_generation)
+        return _ok_json()
+
+class _PtyCloseHandler:
+    app: App
+    mgr: PtySessionManager
+
+    def __init__(self, app: App, mgr: PtySessionManager) -> None:
+        self.app = app
+        self.mgr = mgr
+
+    def handle(self, ctx: CommandContext) -> str:
+        obj: JsonValue = _parse_obj(ctx)
+        pty_id: int = _req_int(obj, "pty_id")
+        self.mgr.close(pty_id, _prov_from_ctx(ctx), self.app.policy, self.app.config.trusted_origin(), ctx.nav_generation)
+        return _ok_json()
+
+def register_builtin_pty_commands(app: App, mgr: PtySessionManager) -> list[str]:
+    cmds: list[str] = [
+        "pty.spawn",
+        "pty.write",
+        "pty.read",
+        "pty.resize",
+        "pty.close"
+    ]
+    app.register_command(CommandSpec("pty.spawn", CMD_MUTATE), _PtySpawnHandler(app, mgr))
+    app.register_command(CommandSpec("pty.write", CMD_MUTATE), _PtyWriteHandler(app, mgr))
+    app.register_command(CommandSpec("pty.read", CMD_READ), _PtyReadHandler(app, mgr))
+    app.register_command(CommandSpec("pty.resize", CMD_MUTATE), _PtyResizeHandler(app, mgr))
+    app.register_command(CommandSpec("pty.close", CMD_MUTATE), _PtyCloseHandler(app, mgr))
+    return cmds
+
+def grant_builtin_pty_commands(app: App, window_id: str = "*") -> None:
+    app.grant_command("pty.spawn", window_id)
+    app.grant_command("pty.write", window_id)
+    app.grant_command("pty.read", window_id)
+    app.grant_command("pty.resize", window_id)
+    app.grant_command("pty.close", window_id)

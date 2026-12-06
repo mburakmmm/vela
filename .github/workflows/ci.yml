@@ -74,6 +74,7 @@ jobs:
             vela/window/registry.nox \
             vela/window/profile.nox \
             vela/platform/adapter.nox \
+            vela/core/builtin_commands.nox \
             vela/platform/linux/adapter.nox \
             vela/platform/windows/adapter.nox \
             vela/services/fs.nox \

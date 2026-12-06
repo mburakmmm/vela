@@ -3,7 +3,8 @@
 import nox.ffi
 import nox.strings
 from vela.core.errors import ERR_PLATFORM, ERR_UNSUPPORTED, VelaError
-from vela.platform.windows.adapter import vela_last_error_code, vela_last_error_message
+from vela.platform.windows.adapter import WindowsPlatformAdapter, vela_last_error_code, vela_last_error_message
+from vela.plugin.official_handlers import OfficialPluginServices
 from vela.services.notifications import NotificationSpec, PERM_GRANTED
 
 extern def vela_clipboard_get_text(host_handle: int) -> ptr from "build/vela_windows.dll"
@@ -202,3 +203,6 @@ class WindowsShortcutBackend:
         rc: int = int(vela_shortcut_unregister(self.host_handle, i32(shortcut_id)))
         if rc != 0:
             _raise_win_svc_err("vela_shortcut_unregister", rc)
+
+def bind_windows_plugin_services(adapter: WindowsPlatformAdapter, svc: OfficialPluginServices, autostart_exe_path: str = "", enable_real_network: bool = True, enable_live_shell_open: bool = True) -> None:
+    svc.use_production_backends(WindowsClipboardBackend(adapter.host_handle), WindowsDialogBackend(adapter.host_handle), WindowsNotificationBackend(adapter.host_handle), adapter, autostart_exe_path, enable_real_network, enable_live_shell_open)

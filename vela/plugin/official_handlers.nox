@@ -14,13 +14,14 @@ from nox.json import JsonError, JsonValue, JsonWriter
 from nox.process import Command, Output, ProcessError
 from vela.core.errors import ERR_INVALID_CONFIG, ERR_NOT_FOUND, ERR_PAYLOAD_TOO_LARGE, ERR_PERMISSION_DENIED, ERR_UNKNOWN_COMMAND, VelaError
 from vela.ipc.dispatcher import CMD_MUTATE, CMD_READ, CommandContext, CommandDispatcher, CommandSpec
+from vela.platform.adapter import MonitorSource
 from vela.security.policy import PolicyEngine, Provenance
-from vela.services.autostart_power import AutostartService
+from vela.services.autostart_power import AutostartService, OsAutostartBackend
 from vela.services.clipboard import ClipboardBackend, ClipboardService
 from vela.services.deeplink import DeepLinkEvent, SingleInstanceGuard, validate_deep_link
 from vela.services.dialog import DialogBackend, DialogGrant, DialogService
 from vela.services.fs import FsScope, ScopedFsService
-from vela.services.http_sidecar import OutboundHttpPolicy, _is_private_or_loopback_host, validate_outbound_url
+from vela.services.http_sidecar import NoxHttpExecutor, OutboundHttpPolicy, _is_private_or_loopback_host, validate_outbound_url
 from vela.services.notifications import NotificationBackend, NotificationService, NotificationSpec, PERM_GRANTED
 from vela.services.shell import AllowlistedProcessSpec, ShellService, validate_external_url
 from vela.services.shortcuts import ShortcutRecord, ShortcutService
@@ -244,6 +245,8 @@ class OfficialPluginServices:
     updater_store: UpdateTrustStore
     theme_name: str
     monitors_json: str
+    monitor_source: MonitorSource | None
+    use_live_shell_open: bool
     sql_store: ScopedSqliteStore
     ws_transport: WebSocketTransport
     ws_allowed_hosts: list[str]
@@ -279,6 +282,8 @@ class OfficialPluginServices:
         self.updater_store = UpdateTrustStore()
         self.theme_name = "system"
         self.monitors_json = "[{\"id\":1,\"name\":\"Primary\",\"x\":0,\"y\":0,\"width\":1440,\"height\":900,\"scale_pct\":200,\"primary\":true}]"
+        self.monitor_source = None
+        self.use_live_shell_open = False
         self.sql_store = ScopedSqliteStore(data_root, "plugin_sql.db")
         self.ws_max_frame_bytes = 65536
         self.ws_transport = InMemoryWebSocketTransport(self.ws_max_frame_bytes)
@@ -300,6 +305,21 @@ class OfficialPluginServices:
         q.append(ev)
         self.deeplink_queue = q
         return ev
+
+    def use_real_network_backends(self, timeout_ms: int = 10000, max_response_bytes: int = 2097152, enforce_dns_pinning: bool = True) -> None:
+        self.http_executor = NoxHttpExecutor(self.http_policy, timeout_ms, max_response_bytes, enforce_dns_pinning)
+        self.ws_transport = NoxWebSocketTransport(self.ws_max_frame_bytes)
+
+    def use_production_backends(self, clipboard: ClipboardBackend, dialog: DialogBackend, notification: NotificationBackend, monitor_src: MonitorSource | None = None, autostart_exe_path: str = "", enable_real_network: bool = True, enable_live_shell_open: bool = True) -> None:
+        self.clipboard_svc = ClipboardService(clipboard)
+        self.dialog_svc = DialogService(dialog)
+        self.notification_svc = NotificationService(notification)
+        self.monitor_source = monitor_src
+        self.use_live_shell_open = enable_live_shell_open
+        if len(nox.strings.trim(autostart_exe_path)) > 0:
+            self.autostart_svc.set_backend(OsAutostartBackend(self.updater_app_id, autostart_exe_path))
+        if enable_real_network:
+            self.use_real_network_backends()
 
 # ---------------------------------------------------------------------------
 # 1. fs handlers
@@ -638,7 +658,10 @@ class _OsMonitorsHandler:
         self.svc = svc
 
     def handle(self, ctx: CommandContext) -> str:
-        return "{\"monitors\":" + self.svc.monitors_json + "}"
+        raw: str = self.svc.monitors_json
+        if self.svc.monitor_source is not None:
+            raw = self.svc.monitor_source.get_monitors_json()
+        return "{\"monitors\":" + raw + "}"
 
 # ---------------------------------------------------------------------------
 # 6. http handler
@@ -671,7 +694,11 @@ class _ShellOpenUrlHandler:
     def handle(self, ctx: CommandContext) -> str:
         obj: JsonValue = _parse_args_obj(ctx)
         url: str = _req_str(obj, "url")
-        validated: str = self.svc.shell_svc.open_external_url(url, _prov_from_ctx(ctx), self.svc.policy, self.svc.expected_origin, ctx.nav_generation)
+        validated: str = ""
+        if self.svc.use_live_shell_open:
+            validated = self.svc.shell_svc.open_external_url_live(url, _prov_from_ctx(ctx), self.svc.policy, self.svc.expected_origin, ctx.nav_generation)
+        else:
+            validated = self.svc.shell_svc.open_external_url(url, _prov_from_ctx(ctx), self.svc.policy, self.svc.expected_origin, ctx.nav_generation)
         w: JsonWriter = JsonWriter()
         w.begin_object()
         w.write_key("validated_url")

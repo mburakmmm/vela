@@ -129,6 +129,9 @@ class AutostartService:
         self.user_consented = False
         self.backend = InMemoryAutostartBackend()
 
+    def set_backend(self, backend: AutostartBackend) -> None:
+        self.backend = backend
+
     def set_enabled(self, enable: bool, user_consented: bool, prov: Provenance, policy: PolicyEngine, expected_origin: str, expected_nav_gen: int) -> bool:
         policy.authorize("autostart.manage", prov, expected_origin, expected_nav_gen)
         if enable and not user_consented:

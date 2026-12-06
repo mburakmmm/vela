@@ -115,3 +115,14 @@ protocol PlatformAdapter:
 
     def poll_event(self) -> PlatformEvent | None:
         pass
+
+protocol WindowControlAdapter:
+    def start_drag(self, native_handle: int) -> None:
+        pass
+
+    def open_devtools(self, native_handle: int) -> None:
+        pass
+
+protocol MonitorSource:
+    def get_monitors_json(self) -> str:
+        pass

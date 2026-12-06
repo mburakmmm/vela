@@ -1,0 +1,254 @@
+# Unit tests for Phase 1 ("v0.20" / Tauri-parity) built-in window & PTY handlers
+# and OfficialPluginServices production backend wiring.
+
+import nox.fs
+import nox.path
+import nox.strings
+import nox.test
+from vela.core.app import App
+from vela.core.builtin_commands import grant_builtin_pty_commands, grant_builtin_window_commands, register_builtin_pty_commands, register_builtin_window_commands
+from vela.core.config import AppConfig, WindowSpec
+from vela.core.errors import ERR_PERMISSION_DENIED, ERR_UNKNOWN_COMMAND
+from vela.platform.adapter import MonitorSource, PlatformEvent, WindowControlAdapter
+from vela.plugin.official_handlers import OfficialPluginServices, register_official_plugin_handlers
+from vela.services.clipboard import ClipboardBackend
+from vela.services.dialog import DialogBackend
+from vela.services.notifications import NotificationBackend, NotificationSpec, PERM_GRANTED
+from vela.services.pty import InMemoryPtyBackend, PtySessionManager
+from vela.window.registry import WindowRecord
+
+class Phase1FakeAdapter:
+    next_h: int
+    last_title: str
+    last_x: int
+    last_y: int
+    last_w: int
+    last_h: int
+    drag_calls: int
+    devtools_calls: int
+    closed_handles: list[int]
+
+    def __init__(self) -> None:
+        self.next_h = 10
+        self.last_title = ""
+        self.last_x = 0
+        self.last_y = 0
+        self.last_w = 0
+        self.last_h = 0
+        self.drag_calls = 0
+        self.devtools_calls = 0
+        self.closed_handles = []
+
+    def abi_version(self) -> int:
+        return 1
+
+    def probe_capabilities(self) -> int:
+        return 255
+
+    def start(self) -> None:
+        return
+
+    def shutdown(self) -> None:
+        return
+
+    def create_window(self, title: str, width: int, height: int, flags: int) -> int:
+        h: int = self.next_h
+        self.next_h = self.next_h + 1
+        self.last_title = title
+        self.last_w = width
+        self.last_h = height
+        return h
+
+    def destroy_window(self, native_handle: int) -> None:
+        xs: list[int] = self.closed_handles
+        xs.append(native_handle)
+        self.closed_handles = xs
+
+    def set_title(self, native_handle: int, title: str) -> None:
+        self.last_title = title
+
+    def set_bounds(self, native_handle: int, x: int, y: int, width: int, height: int) -> None:
+        self.last_x = x
+        self.last_y = y
+        self.last_w = width
+        self.last_h = height
+
+    def load_url(self, native_handle: int, url: str) -> None:
+        return
+
+    def reply_message(self, request_id: int, expected_nav_gen: int, json_reply: str) -> None:
+        return
+
+    def reply_resource(self, request_id: int, status_code: int, mime_type: str, csp: str, body: str) -> None:
+        return
+
+    def emit_event(self, native_handle: int, expected_nav_gen: int, json_payload: str) -> None:
+        return
+
+    def wake(self) -> None:
+        return
+
+    def pump_once(self, timeout_ms: int) -> None:
+        return
+
+    def poll_event(self) -> PlatformEvent | None:
+        return None
+
+    def start_drag(self, native_handle: int) -> None:
+        self.drag_calls = self.drag_calls + 1
+
+    def open_devtools(self, native_handle: int) -> None:
+        self.devtools_calls = self.devtools_calls + 1
+
+    def get_monitors_json(self) -> str:
+        return "[{\"id\":99,\"name\":\"Retina-Live\",\"x\":0,\"y\":0,\"width\":2560,\"height\":1440,\"scale_pct\":200,\"primary\":true}]"
+
+class StubClipboard:
+    val: str
+
+    def __init__(self) -> None:
+        self.val = "prod-clip"
+
+    def is_supported(self) -> bool:
+        return True
+
+    def read_text_raw(self) -> str:
+        return self.val
+
+    def write_text_raw(self, text: str) -> None:
+        self.val = text
+
+class StubDialog:
+    def is_supported(self) -> bool:
+        return True
+
+    def open_file_dialog(self, title: str, multiple: bool) -> list[str]:
+        return []
+
+    def open_folder_dialog(self, title: str) -> str:
+        return ""
+
+    def save_file_dialog(self, title: str, default_name: str) -> str:
+        return ""
+
+    def show_message(self, title: str, body: str, kind: str) -> bool:
+        return True
+
+class StubNotification:
+    sent: int
+
+    def __init__(self) -> None:
+        self.sent = 0
+
+    def is_supported(self) -> bool:
+        return True
+
+    def permission_state(self) -> int:
+        return PERM_GRANTED
+
+    def dispatch_notification(self, spec: NotificationSpec) -> None:
+        self.sent = self.sent + 1
+
+def _cleanup_tree(p: str) -> None:
+    if not nox.fs.is_dir(p):
+        return
+    entries: list[str] = nox.fs.read_dir(p)
+    i: int = 0
+    while i < len(entries):
+        sub: str = nox.path.join(p, entries[i])
+        i = i + 1
+        if nox.fs.is_dir(sub):
+            _cleanup_tree(sub)
+        elif nox.fs.is_file(sub):
+            nox.fs.remove_file(sub)
+    nox.fs.remove_dir(p)
+
+tmp_root: str = "build/test_v020_wiring_tmp"
+_cleanup_tree(tmp_root)
+nox.fs.create_dir(tmp_root)
+
+# 1. Default-deny check before grants
+win0: WindowSpec = WindowSpec("main", "Init", 600, 400)
+cfg0: AppConfig = AppConfig("dev.vela.p1deny", "0.19.0", win0)
+plat0: Phase1FakeAdapter = Phase1FakeAdapter()
+app0: App = App(cfg0, plat0)
+reg_w: list[str] = register_builtin_window_commands(app0, plat0)
+nox.test.assert_eq_int(len(reg_w), 5, "5 built-in window commands registered")
+pty_mgr0: PtySessionManager = PtySessionManager(InMemoryPtyBackend(), tmp_root, ["/bin/sh"])
+reg_p: list[str] = register_builtin_pty_commands(app0, pty_mgr0)
+nox.test.assert_eq_int(len(reg_p), 5, "5 built-in pty commands registered")
+app0.start()
+rec0: WindowRecord = app0.create_window(win0)
+
+res_denied_win: str = app0.handle_ipc_message("main", "{\"v\":1,\"kind\":\"req\",\"id\":\"w0\",\"cmd\":\"vela.window.set_title\",\"args\":{\"title\":\"X\"}}", "vela://app", True, rec0.nav_generation, 100)
+nox.test.assert_true(nox.strings.contains(res_denied_win, ERR_PERMISSION_DENIED), "window.set_title default-denied before grant")
+res_denied_pty: str = app0.handle_ipc_message("main", "{\"v\":1,\"kind\":\"req\",\"id\":\"p0\",\"cmd\":\"pty.spawn\",\"args\":{\"shell_path\":\"/bin/sh\"}}", "vela://app", True, rec0.nav_generation, 101)
+nox.test.assert_true(nox.strings.contains(res_denied_pty, ERR_PERMISSION_DENIED), "pty.spawn default-denied before grant")
+app0.shutdown()
+
+# 2. Granted built-in window + PTY + production plugin backend wiring
+win1: WindowSpec = WindowSpec("main", "Main", 600, 400)
+cfg1: AppConfig = AppConfig("dev.vela.p1ok", "0.19.0", win1, False)
+plat1: Phase1FakeAdapter = Phase1FakeAdapter()
+app1: App = App(cfg1, plat1)
+register_builtin_window_commands(app1, plat1)
+grant_builtin_window_commands(app1, "main")
+pty_mgr1: PtySessionManager = PtySessionManager(InMemoryPtyBackend(), tmp_root, ["/bin/sh"])
+register_builtin_pty_commands(app1, pty_mgr1)
+grant_builtin_pty_commands(app1, "main")
+
+svc1: OfficialPluginServices = OfficialPluginServices(app1.policy, "vela://app", tmp_root, "dev.vela.p1ok")
+notif_stub: StubNotification = StubNotification()
+svc1.use_production_backends(StubClipboard(), StubDialog(), notif_stub, plat1, "", True, False)
+register_official_plugin_handlers("os", app1.dispatcher, svc1)
+register_official_plugin_handlers("clipboard", app1.dispatcher, svc1)
+app1.grant_command("os.monitors", "main")
+app1.grant_command("clipboard.read_text", "main")
+app1.grant_command("clipboard.read", "main")
+app1.start()
+rec1: WindowRecord = app1.create_window(win1)
+
+r1: str = app1.handle_ipc_message("main", "{\"v\":1,\"kind\":\"req\",\"id\":\"w1\",\"cmd\":\"vela.window.set_title\",\"args\":{\"title\":\"Vela Studio\"}}", "vela://app", True, rec1.nav_generation, 200)
+nox.test.assert_true(nox.strings.contains(r1, "\"ok\":true"), "window.set_title succeeded")
+nox.test.assert_eq_str(plat1.last_title, "Vela Studio", "platform adapter received new title")
+
+r2: str = app1.handle_ipc_message("main", "{\"v\":1,\"kind\":\"req\",\"id\":\"w2\",\"cmd\":\"vela.window.set_bounds\",\"args\":{\"x\":12,\"y\":34,\"width\":900,\"height\":700}}", "vela://app", True, rec1.nav_generation, 201)
+nox.test.assert_true(nox.strings.contains(r2, "\"width\":900"), "window.set_bounds succeeded")
+nox.test.assert_eq_int(plat1.last_w, 900, "adapter set_bounds width updated")
+nox.test.assert_eq_int(plat1.last_h, 700, "adapter set_bounds height updated")
+
+r3: str = app1.handle_ipc_message("main", "{\"v\":1,\"kind\":\"req\",\"id\":\"w3\",\"cmd\":\"vela.window.start_drag\",\"args\":{}}", "vela://app", True, rec1.nav_generation, 202)
+nox.test.assert_true(nox.strings.contains(r3, "\"ok\":true"), "window.start_drag succeeded")
+nox.test.assert_eq_int(plat1.drag_calls, 1, "start_drag delegated to WindowControlAdapter")
+
+# Devtools rejected when dev_mode=False
+r_dev_deny: str = app1.handle_ipc_message("main", "{\"v\":1,\"kind\":\"req\",\"id\":\"w4\",\"cmd\":\"vela.window.open_devtools\",\"args\":{}}", "vela://app", True, rec1.nav_generation, 203)
+nox.test.assert_true(nox.strings.contains(r_dev_deny, ERR_PERMISSION_DENIED), "open_devtools rejected in release mode")
+
+# PTY spawn -> write -> read -> resize -> close
+rp1: str = app1.handle_ipc_message("main", "{\"v\":1,\"kind\":\"req\",\"id\":\"p1\",\"cmd\":\"pty.spawn\",\"args\":{\"shell_path\":\"/bin/sh\",\"cwd\":\".\",\"cols\":100,\"rows\":30}}", "vela://app", True, rec1.nav_generation, 204)
+nox.test.assert_true(nox.strings.contains(rp1, "\"pty_id\":1"), "pty.spawn returned pty_id 1")
+rp2: str = app1.handle_ipc_message("main", "{\"v\":1,\"kind\":\"req\",\"id\":\"p2\",\"cmd\":\"pty.write\",\"args\":{\"pty_id\":1,\"data\":\"echo hi\"}}", "vela://app", True, rec1.nav_generation, 205)
+nox.test.assert_true(nox.strings.contains(rp2, "\"ok\":true"), "pty.write succeeded")
+rp3: str = app1.handle_ipc_message("main", "{\"v\":1,\"kind\":\"req\",\"id\":\"p3\",\"cmd\":\"pty.read\",\"args\":{\"pty_id\":1,\"max_bytes\":512}}", "vela://app", True, rec1.nav_generation, 206)
+nox.test.assert_true(nox.strings.contains(rp3, "echo hi"), "pty.read observed buffered output")
+rp4: str = app1.handle_ipc_message("main", "{\"v\":1,\"kind\":\"req\",\"id\":\"p4\",\"cmd\":\"pty.resize\",\"args\":{\"pty_id\":1,\"cols\":120,\"rows\":40}}", "vela://app", True, rec1.nav_generation, 207)
+nox.test.assert_true(nox.strings.contains(rp4, "\"ok\":true"), "pty.resize succeeded")
+rp5: str = app1.handle_ipc_message("main", "{\"v\":1,\"kind\":\"req\",\"id\":\"p5\",\"cmd\":\"pty.close\",\"args\":{\"pty_id\":1}}", "vela://app", True, rec1.nav_generation, 208)
+nox.test.assert_true(nox.strings.contains(rp5, "\"ok\":true"), "pty.close succeeded")
+
+# Production MonitorSource & ClipboardBackend
+r_mon: str = app1.handle_ipc_message("main", "{\"v\":1,\"kind\":\"req\",\"id\":\"m1\",\"cmd\":\"os.monitors\",\"args\":{}}", "vela://app", True, rec1.nav_generation, 209)
+nox.test.assert_true(nox.strings.contains(r_mon, "Retina-Live") and nox.strings.contains(r_mon, "2560"), "os.monitors queried live MonitorSource")
+r_clip: str = app1.handle_ipc_message("main", "{\"v\":1,\"kind\":\"req\",\"id\":\"c1\",\"cmd\":\"clipboard.read_text\",\"args\":{}}", "vela://app", True, rec1.nav_generation, 210)
+nox.test.assert_true(nox.strings.contains(r_clip, "prod-clip"), "clipboard used injected production backend")
+
+# Built-in window close
+r_close: str = app1.handle_ipc_message("main", "{\"v\":1,\"kind\":\"req\",\"id\":\"w5\",\"cmd\":\"vela.window.close\",\"args\":{}}", "vela://app", True, rec1.nav_generation, 211)
+nox.test.assert_true(nox.strings.contains(r_close, "\"ok\":true"), "window.close succeeded")
+nox.test.assert_eq_int(len(plat1.closed_handles), 1, "window.close destroyed native window")
+
+app1.shutdown()
+svc1.sql_store.close()
+_cleanup_tree(tmp_root)
+print("v020_builtin_and_production_wiring_test: PASS")

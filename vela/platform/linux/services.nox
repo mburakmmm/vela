@@ -3,7 +3,8 @@
 import nox.ffi
 import nox.strings
 from vela.core.errors import ERR_PLATFORM, ERR_UNSUPPORTED, VelaError
-from vela.platform.linux.adapter import vela_last_error_code, vela_last_error_message
+from vela.platform.linux.adapter import LinuxPlatformAdapter, vela_last_error_code, vela_last_error_message
+from vela.plugin.official_handlers import OfficialPluginServices
 from vela.services.notifications import NotificationSpec, PERM_GRANTED
 
 extern def vela_clipboard_get_text(host_handle: int) -> ptr from "build/libvela_linux.so"
@@ -201,3 +202,6 @@ class LinuxShortcutBackend:
         rc: int = int(vela_shortcut_unregister(self.host_handle, i32(shortcut_id)))
         if rc != 0:
             _raise_linux_svc_err("vela_shortcut_unregister", rc)
+
+def bind_linux_plugin_services(adapter: LinuxPlatformAdapter, svc: OfficialPluginServices, autostart_exe_path: str = "", enable_real_network: bool = True, enable_live_shell_open: bool = True) -> None:
+    svc.use_production_backends(LinuxClipboardBackend(adapter.host_handle), LinuxDialogBackend(adapter.host_handle), LinuxNotificationBackend(adapter.host_handle), adapter, autostart_exe_path, enable_real_network, enable_live_shell_open)

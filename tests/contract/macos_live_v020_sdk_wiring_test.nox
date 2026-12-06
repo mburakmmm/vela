@@ -1,0 +1,99 @@
+# Live macOS WKWebView integration test for Phase 1 built-in SDK commands
+# and bind_macos_plugin_services: boots hidden NSWindow+WKWebView, loads vela_bridge.js
+# and vela_sdk.js, invokes window.velaSdk.windowApi.setTitle/setBounds + os.monitors from JS.
+
+import nox.fs
+import nox.path
+import nox.strings
+import nox.test
+from vela.core.app import App
+from vela.core.builtin_commands import grant_builtin_window_commands, register_builtin_window_commands
+from vela.core.config import AppConfig, WindowSpec
+from vela.ipc.dispatcher import CMD_READ, CommandContext, CommandSpec
+from vela.platform.adapter import WIN_FLAG_EPHEMERAL_PROFILE, WIN_FLAG_HIDDEN
+from vela.platform.macos.adapter import MacOSPlatformAdapter
+from vela.platform.macos.services import bind_macos_plugin_services
+from vela.plugin.official_handlers import OfficialPluginServices, register_official_plugin_handlers
+from vela.window.registry import WindowRecord
+
+class LiveSdkDoneHandler:
+    done: bool
+    ok: bool
+    payload: str
+
+    def __init__(self) -> None:
+        self.done = False
+        self.ok = False
+        self.payload = ""
+
+    def handle(self, ctx: CommandContext) -> str:
+        self.done = True
+        self.payload = ctx.args_json
+        if nox.strings.contains(ctx.args_json, "Live SDK Title") and nox.strings.contains(ctx.args_json, "\"width\":500") and nox.strings.contains(ctx.args_json, "\"monitors\""):
+            self.ok = True
+        return "{\"ack\":true}"
+
+def _rm_tree_safe(p: str) -> None:
+    if not nox.fs.is_dir(p):
+        return
+    entries: list[str] = nox.fs.read_dir(p)
+    i: int = 0
+    while i < len(entries):
+        sub: str = nox.path.join(p, entries[i])
+        i = i + 1
+        if nox.fs.is_dir(sub):
+            _rm_tree_safe(sub)
+        elif nox.fs.is_file(sub):
+            nox.fs.remove_file(sub)
+    nox.fs.remove_dir(p)
+
+tmp_root: str = "build/test_v020_live_sdk_tmp"
+_rm_tree_safe(tmp_root)
+nox.fs.create_dir(tmp_root)
+
+html: str = "<!DOCTYPE html><html><head><meta charset='utf-8'></head><body>" + "<script src='/vela_bridge.js'></script>" + "<script src='/vela_sdk.js'></script>" + "<script src='/app.js'></script>" + "</body></html>"
+app_js: str = "(async () => {" + "try {" + "  const t = await window.velaSdk.windowApi.setTitle('Live SDK Title');" + "  const b = await window.velaSdk.windowApi.setBounds(50, 60, 500, 360);" + "  const m = await window.vela.invoke('os.monitors', {});" + "  await window.vela.invoke('app.done', { ok: true, title: t.title, width: b.width, monitors: m.monitors });" + "} catch (e) {" + "  await window.vela.invoke('app.done', { ok: false, err: String(e) });" + "}" + "})();"
+
+win: WindowSpec = WindowSpec("main", "Before SDK", 400, 300)
+cfg: AppConfig = AppConfig("dev.vela.v020sdk", "0.19.0", win)
+mac: MacOSPlatformAdapter = MacOSPlatformAdapter()
+app: App = App(cfg, mac)
+
+register_builtin_window_commands(app, mac)
+grant_builtin_window_commands(app, "main")
+
+svc: OfficialPluginServices = OfficialPluginServices(app.policy, "vela://app", tmp_root, "dev.vela.v020sdk")
+register_official_plugin_handlers("os", app.dispatcher, svc)
+app.grant_command("os.monitors", "main")
+
+done_h: LiveSdkDoneHandler = LiveSdkDoneHandler()
+app.register_command(CommandSpec("app.done", CMD_READ), done_h)
+app.grant_command("app.done", "main")
+
+app.register_asset("/index.html", html)
+app.register_asset("/vela_bridge.js", nox.fs.read_to_string("bridge/vela_bridge.js"))
+app.register_asset("/vela_sdk.js", nox.fs.read_to_string("bridge/vela_sdk.js"))
+app.register_asset("/app.js", app_js)
+
+app.start()
+# Bind macOS OS backends after mac.start() initializes host_handle
+bind_macos_plugin_services(mac, svc, "", False, False)
+
+rec: WindowRecord = app.create_window(win, WIN_FLAG_HIDDEN + WIN_FLAG_EPHEMERAL_PROFILE)
+nox.test.assert_true(rec.native_handle > 0, "hidden WKWebView created")
+
+step: int = 0
+while step < 250 and not done_h.done:
+    app.platform.pump_once(15)
+    app.process_pending_events(32)
+    step = step + 1
+
+nox.test.assert_true(done_h.done, "live WKWebView window.velaSdk roundtrip completed")
+nox.test.assert_true(done_h.ok, "windowApi.setTitle/setBounds + live macOS os.monitors succeeded: " + done_h.payload)
+nox.test.assert_eq_str(rec.title, "Live SDK Title", "WindowRecord title updated by built-in handler")
+nox.test.assert_eq_int(rec.width, 500, "WindowRecord width updated by built-in handler")
+
+app.shutdown()
+svc.sql_store.close()
+_rm_tree_safe(tmp_root)
+print("macos_live_v020_sdk_wiring_test: PASS")
