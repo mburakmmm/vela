@@ -67,6 +67,8 @@ export interface EventsApi {
   onMenuClick(handler: (ev: NativeUiEventPayload) => void): () => void;
   onTrayClick(handler: (ev: NativeUiEventPayload) => void): () => void;
   onShortcut(handler: (ev: NativeUiEventPayload) => void): () => void;
+  onDeepLink(handler: (ev: { window_id: string; url: string }) => void): () => void;
+  onSecondInstance(handler: (ev: { window_id: string; args: string }) => void): () => void;
 }
 
 export interface PtyApi {
@@ -75,6 +77,21 @@ export interface PtyApi {
   read(ptyId: number, maxBytes?: number, opts?: InvokeOptions): Promise<{ data: string }>;
   resize(ptyId: number, cols: number, rows: number, opts?: InvokeOptions): Promise<unknown>;
   close(ptyId: number, opts?: InvokeOptions): Promise<unknown>;
+}
+
+export interface ChannelHandle {
+  readonly id: string;
+  close(): void;
+}
+
+export interface ChannelsApi {
+  createChannel(channelId: string, onMessage: (frame: unknown) => void): ChannelHandle;
+  invokeBinary<T = unknown>(command: string, bytes: Uint8Array | ArrayBuffer, extraArgs?: Record<string, unknown>, opts?: InvokeOptions): Promise<T>;
+}
+
+export interface UpdaterApi {
+  check(opts?: InvokeOptions): Promise<{ update_available: boolean; current_seq: number }>;
+  apply(opts?: InvokeOptions): Promise<unknown>;
 }
 
 export interface VelaSdk {
@@ -87,6 +104,8 @@ export interface VelaSdk {
   readonly storeApi: StoreApi;
   readonly eventsApi: EventsApi;
   readonly ptyApi: PtyApi;
+  readonly channelsApi: ChannelsApi;
+  readonly updaterApi: UpdaterApi;
 }
 
 export declare const windowApi: WindowApi;
@@ -98,12 +117,16 @@ export declare const notificationApi: NotificationApi;
 export declare const storeApi: StoreApi;
 export declare const eventsApi: EventsApi;
 export declare const ptyApi: PtyApi;
+export declare const channelsApi: ChannelsApi;
+export declare const updaterApi: UpdaterApi;
 
 declare global {
   interface Window {
     readonly vela?: {
       invoke<T = unknown>(command: string, args?: Record<string, unknown>, options?: InvokeOptions): Promise<T>;
+      invokeBinary<T = unknown>(command: string, bytes: Uint8Array | ArrayBuffer, extraArgs?: Record<string, unknown>, options?: InvokeOptions): Promise<T>;
       subscribe<T = unknown>(eventName: string, handler: (data: T) => void): () => void;
+      createChannel(channelId: string, onMessage: (frame: unknown) => void): ChannelHandle;
     };
     readonly velaSdk?: VelaSdk;
   }

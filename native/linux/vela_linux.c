@@ -1888,3 +1888,25 @@ int32_t vela_shortcut_unregister(uint64_t h, uint32_t shortcut_id) {
     if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
     return fail_err(VELA_OK, "");
 }
+
+int32_t vela_platform_emit_deep_link(uint64_t h, const char *utf8_url) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!utf8_url || !utf8_url[0]) return fail_err(VELA_ERR_INVALID_ARG, "url required");
+    if (push_ev(host, VELA_EVENT_DEEP_LINK, 0, 0, 0, 1, "", utf8_url) != VELA_OK) {
+        return fail_err(VELA_ERR_QUEUE_FULL, "event queue full");
+    }
+    vela_platform_wake(h);
+    return fail_err(VELA_OK, "");
+}
+
+int32_t vela_platform_emit_second_instance(uint64_t h, const char *utf8_args) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    const char *args = utf8_args ? utf8_args : "";
+    if (push_ev(host, VELA_EVENT_SECOND_INSTANCE, 0, 0, 0, 1, "", args) != VELA_OK) {
+        return fail_err(VELA_ERR_QUEUE_FULL, "event queue full");
+    }
+    vela_platform_wake(h);
+    return fail_err(VELA_OK, "");
+}

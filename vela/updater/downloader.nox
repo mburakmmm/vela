@@ -1,0 +1,90 @@
+# Vela end-to-end updater orchestrator: manifest check -> HTTPS download with DNS pinning -> SHA-256 + Ed25519 -> atomic install + backup.
+
+import nox.fs
+import nox.http
+import nox.strings
+from nox.http import HttpError, HttpResponse
+from vela.core.errors import ERR_PAYLOAD_TOO_LARGE, ERR_PLATFORM, VelaError
+from vela.services.http_sidecar import OutboundHttpPolicy, resolve_and_validate_outbound_url, validate_outbound_url
+from vela.updater.verifier import UpdateManifest, UpdateTrustStore
+
+class UpdateProgress:
+    stage: str
+    downloaded_bytes: int
+    total_bytes: int
+    percent: int
+
+    def __init__(self, stage: str, downloaded_bytes: int, total_bytes: int, percent: int) -> None:
+        self.stage = stage
+        self.downloaded_bytes = downloaded_bytes
+        self.total_bytes = total_bytes
+        self.percent = percent
+
+protocol UpdateProgressSink:
+    def on_progress(self, progress: UpdateProgress) -> None:
+        pass
+
+protocol UpdateFetcher:
+    def fetch_bytes(self, url: str) -> str:
+        pass
+
+class NoxHttpUpdateFetcher:
+    policy: OutboundHttpPolicy
+    timeout_ms: int
+    max_bytes: int
+
+    def __init__(self, policy: OutboundHttpPolicy, timeout_ms: int = 30000, max_bytes: int = 67108864) -> None:
+        self.policy = policy
+        self.timeout_ms = timeout_ms
+        self.max_bytes = max_bytes
+
+    def fetch_bytes(self, url: str) -> str:
+        validated: str = validate_outbound_url(url, "GET", self.policy)
+        connect_ip: str = resolve_and_validate_outbound_url(validated, "GET", self.policy, self.timeout_ms)
+        try:
+            resp: HttpResponse = nox.http.request("GET", validated, "", {}, self.timeout_ms, connect_ip, "")
+            if resp.status < 200 or resp.status >= 300:
+                raise VelaError(ERR_PLATFORM, "update download HTTP status " + str(resp.status))
+            if nox.strings.byte_len(resp.body) > self.max_bytes:
+                raise VelaError(ERR_PAYLOAD_TOO_LARGE, "update artifact exceeds max_bytes")
+            return resp.body
+        except HttpError as he:
+            raise VelaError(ERR_PLATFORM, "update download failed: " + str(he))
+
+class UpdateApplyResult:
+    applied: bool
+    version: str
+    target_path: str
+    backup_path: str
+    bytes_written: int
+
+    def __init__(self, applied: bool, version: str, target_path: str, backup_path: str, bytes_written: int) -> None:
+        self.applied = applied
+        self.version = version
+        self.target_path = target_path
+        self.backup_path = backup_path
+        self.bytes_written = bytes_written
+
+class UpdaterRunner:
+    trust_store: UpdateTrustStore
+    fetcher: UpdateFetcher
+
+    def __init__(self, trust_store: UpdateTrustStore, fetcher: UpdateFetcher) -> None:
+        self.trust_store = trust_store
+        self.fetcher = fetcher
+
+    def download_verify_and_apply(self, m: UpdateManifest, expected_app_id: str, expected_channel: str, expected_target: str, current_seq: int, now_ms: int, target_path: str, preserve_exec_bit: bool, sink: UpdateProgressSink) -> UpdateApplyResult:
+        sink.on_progress(UpdateProgress("verify_manifest", 0, 0, 5))
+        self.trust_store.verify_manifest(m, expected_app_id, expected_channel, expected_target, current_seq, now_ms)
+        sink.on_progress(UpdateProgress("downloading", 0, 0, 25))
+        artifact_bytes: str = self.fetcher.fetch_bytes(m.url)
+        total: int = nox.strings.byte_len(artifact_bytes)
+        sink.on_progress(UpdateProgress("verifying_sha256", total, total, 75))
+        self.trust_store.verify_artifact_bytes(m, artifact_bytes)
+        sink.on_progress(UpdateProgress("applying", total, total, 90))
+        self.trust_store.apply_verified_update_atomic(m, expected_app_id, expected_channel, expected_target, current_seq, now_ms, artifact_bytes, target_path, preserve_exec_bit)
+        bak: str = ""
+        if nox.fs.is_file(target_path + ".bak"):
+            bak = target_path + ".bak"
+        sink.on_progress(UpdateProgress("applied", total, total, 100))
+        return UpdateApplyResult(True, m.version, target_path, bak, total)

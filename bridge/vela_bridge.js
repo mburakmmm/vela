@@ -35,13 +35,41 @@
     }, 250);
   }
 
+  function decodeBase64ToBytes(b64) {
+    if (typeof atob === "function") {
+      const bin = atob(b64);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) {
+        out[i] = bin.charCodeAt(i) & 0xff;
+      }
+      return out;
+    }
+    return b64;
+  }
+
+  function encodeBytesToBase64(bytes) {
+    const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    if (typeof btoa === "function") {
+      let s = "";
+      for (let i = 0; i < view.length; i++) {
+        s += String.fromCharCode(view[i]);
+      }
+      return btoa(s);
+    }
+    return "";
+  }
+
   function dispatchEventMsg(msg) {
     if (!msg || msg.v !== WIRE_VERSION || msg.kind !== "event") return;
     const set = listeners.get(msg.event);
     if (!set) return;
+    let payload = msg.data;
+    if (payload && typeof payload === "object" && payload.data && typeof payload.data === "object" && payload.data.__vela_binary === true && typeof payload.data.data_b64 === "string") {
+      payload = Object.assign({}, payload, { bytes: decodeBase64ToBytes(payload.data.data_b64) });
+    }
     for (const fn of set) {
       try {
-        fn(msg.data);
+        fn(payload);
       } catch (_) {
         /* isolate listener errors */
       }
@@ -213,6 +241,30 @@
     };
   }
 
+  function invokeBinary(command, bytes, extraArgs, options) {
+    const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
+    const payload = Object.assign({}, extraArgs || {}, {
+      __vela_binary: true,
+      byte_len: view.byteLength,
+      data_b64: encodeBytesToBase64(view)
+    });
+    return invoke(command, payload, options);
+  }
+
+  function createChannel(channelId, onMessage) {
+    if (typeof channelId !== "string" || channelId.length === 0 || typeof onMessage !== "function") {
+      throw new Error("ERR_WIRE_INVALID: invalid createChannel arguments");
+    }
+    const evName = "vela.channel:" + channelId;
+    const unsub = subscribe(evName, (frame) => {
+      onMessage(frame);
+      if (frame && frame.is_final === true) {
+        unsub();
+      }
+    });
+    return Object.freeze({ id: channelId, close: unsub });
+  }
+
   Object.defineProperty(window, "__vela_dispatch_event", {
     value: (rawJson) => {
       if (typeof rawJson !== "string") return;
@@ -237,7 +289,7 @@
   }
 
   Object.defineProperty(window, "vela", {
-    value: Object.freeze({ invoke, subscribe }),
+    value: Object.freeze({ invoke, invokeBinary, subscribe, createChannel }),
     writable: false,
     configurable: false
   });

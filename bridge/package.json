@@ -1,0 +1,16 @@
+{
+  "name": "@vela-apps/api",
+  "version": "0.19.0",
+  "description": "Typed ESM frontend SDK for Vela desktop applications",
+  "type": "module",
+  "main": "./vela_sdk.esm.js",
+  "module": "./vela_sdk.esm.js",
+  "types": "./vela_sdk.d.ts",
+  "exports": {
+    ".": {
+      "types": "./vela_sdk.d.ts",
+      "import": "./vela_sdk.esm.js"
+    }
+  },
+  "license": "MIT"
+}

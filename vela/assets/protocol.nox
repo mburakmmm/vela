@@ -1,0 +1,139 @@
+# Vela user-defined custom URI protocol registry and HTTP byte-range streaming support.
+
+import nox.strings
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_INVALID_STATE, ERR_NOT_FOUND, ERR_PATH_INVALID, VelaError
+from vela.security.path import validate_asset_path
+
+class ProtocolRequest:
+    scheme: str
+    path: str
+    range_header: str
+
+    def __init__(self, scheme: str, path: str, range_header: str = "") -> None:
+        self.scheme = scheme
+        self.path = path
+        self.range_header = range_header
+
+class ProtocolResponse:
+    status_code: int
+    mime_type: str
+    body: str
+    content_range: str
+    total_bytes: int
+
+    def __init__(self, status_code: int, mime_type: str, body: str, content_range: str = "", total_bytes: int = 0) -> None:
+        self.status_code = status_code
+        self.mime_type = mime_type
+        self.body = body
+        self.content_range = content_range
+        self.total_bytes = total_bytes
+
+protocol CustomProtocolHandler:
+    def handle_request(self, req: ProtocolRequest) -> ProtocolResponse:
+        pass
+
+def validate_custom_scheme(scheme: str) -> str:
+    s: str = nox.strings.lower(nox.strings.trim(scheme))
+    n: int = nox.strings.byte_len(s)
+    if n == 0 or n > 32:
+        raise VelaError(ERR_INVALID_CONFIG, "custom protocol scheme length must be 1..32")
+    if s == "http" or s == "https" or s == "file" or s == "javascript" or s == "data" or s == "blob" or s == "about" or s == "vela":
+        raise VelaError(ERR_INVALID_CONFIG, "reserved protocol scheme rejected: " + s)
+    b0: int = nox.strings.byte_at(s, 0)
+    if b0 < 97 or b0 > 122:
+        raise VelaError(ERR_INVALID_CONFIG, "protocol scheme must start with ASCII lowercase letter")
+    i: int = 1
+    while i < n:
+        b: int = nox.strings.byte_at(s, i)
+        ok: bool = (b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 43 or b == 45 or b == 46
+        if not ok:
+            raise VelaError(ERR_INVALID_CONFIG, "invalid character in protocol scheme: " + s)
+        i = i + 1
+    return s
+
+def slice_range_response(full_body: str, mime_type: str, range_header: str) -> ProtocolResponse:
+    total: int = nox.strings.byte_len(full_body)
+    hdr: str = nox.strings.lower(nox.strings.trim(range_header))
+    if len(hdr) == 0:
+        return ProtocolResponse(200, mime_type, full_body, "", total)
+    if total == 0:
+        return ProtocolResponse(416, "text/plain; charset=utf-8", "Range Not Satisfiable", "bytes */0", 0)
+    if not nox.strings.starts_with(hdr, "bytes="):
+        return ProtocolResponse(416, "text/plain; charset=utf-8", "Range Not Satisfiable", "bytes */" + str(total), total)
+    spec: str = nox.strings.trim(hdr[6:len(hdr)])
+    if nox.strings.contains(spec, ","):
+        return ProtocolResponse(416, "text/plain; charset=utf-8", "Multiple ranges unsupported", "bytes */" + str(total), total)
+    dash: int = nox.strings.index_of(spec, "-")
+    if dash < 0:
+        return ProtocolResponse(416, "text/plain; charset=utf-8", "Range Not Satisfiable", "bytes */" + str(total), total)
+    left: str = nox.strings.trim(spec[0:dash])
+    right: str = nox.strings.trim(spec[dash + 1:len(spec)])
+    start: int = 0
+    end: int = total - 1
+    try:
+        if len(left) == 0:
+            if len(right) == 0:
+                return ProtocolResponse(416, "text/plain; charset=utf-8", "Range Not Satisfiable", "bytes */" + str(total), total)
+            suffix: int = int(right)
+            if suffix <= 0:
+                return ProtocolResponse(416, "text/plain; charset=utf-8", "Range Not Satisfiable", "bytes */" + str(total), total)
+            if suffix >= total:
+                start = 0
+            else:
+                start = total - suffix
+            end = total - 1
+        else:
+            start = int(left)
+            if len(right) > 0:
+                end = int(right)
+    except ValueError:
+        return ProtocolResponse(416, "text/plain; charset=utf-8", "Range Not Satisfiable", "bytes */" + str(total), total)
+
+    if start < 0 or start >= total or end < start:
+        return ProtocolResponse(416, "text/plain; charset=utf-8", "Range Not Satisfiable", "bytes */" + str(total), total)
+    if end >= total:
+        end = total - 1
+    chunk: str = full_body[start:end + 1]
+    cr: str = "bytes " + str(start) + "-" + str(end) + "/" + str(total)
+    return ProtocolResponse(206, mime_type, chunk, cr, total)
+
+class CustomProtocolRegistry:
+    handlers: dict[str, CustomProtocolHandler]
+    frozen: bool
+
+    def __init__(self) -> None:
+        self.handlers = {}
+        self.frozen = False
+
+    def register(self, scheme: str, handler: CustomProtocolHandler) -> str:
+        if self.frozen:
+            raise VelaError(ERR_INVALID_STATE, "cannot register custom protocol on frozen registry")
+        canonical: str = validate_custom_scheme(scheme)
+        if canonical in self.handlers:
+            raise VelaError(ERR_INVALID_CONFIG, "duplicate custom protocol scheme: " + canonical)
+        self.handlers[canonical] = handler
+        return canonical
+
+    def freeze(self) -> None:
+        self.frozen = True
+
+    def has_scheme(self, scheme: str) -> bool:
+        s: str = nox.strings.lower(nox.strings.trim(scheme))
+        return s in self.handlers
+
+    def dispatch(self, raw_url: str, range_header: str = "") -> ProtocolResponse:
+        idx: int = nox.strings.index_of(raw_url, "://")
+        if idx <= 0:
+            raise VelaError(ERR_PATH_INVALID, "invalid custom protocol URL")
+        scheme: str = nox.strings.lower(nox.strings.trim(raw_url[0:idx]))
+        if not scheme in self.handlers:
+            raise VelaError(ERR_NOT_FOUND, "unregistered protocol scheme: " + scheme)
+        rest: str = raw_url[idx + 3:len(raw_url)]
+        # Support scheme://host/path or scheme:///path by skipping authority segment up to first '/'
+        slash: int = nox.strings.index_of(rest, "/")
+        raw_path: str = "/"
+        if slash >= 0:
+            raw_path = rest[slash:len(rest)]
+        canonical_path: str = validate_asset_path(raw_path)
+        handler: CustomProtocolHandler = self.handlers[scheme]
+        return handler.handle_request(ProtocolRequest(scheme, canonical_path, range_header))

@@ -66,9 +66,12 @@ jobs:
             vela/security/csp.nox \
             vela/security/policy.nox \
             vela/assets/provider.nox \
+            vela/assets/protocol.nox \
             vela/ipc/wire.nox \
             vela/ipc/dispatcher.nox \
             vela/ipc/stream.nox \
+            vela/ipc/channel.nox \
+            vela/security/capabilities.nox \
             vela/events/bus.nox \
             vela/tasks/executor.nox \
             vela/window/registry.nox \
@@ -102,6 +105,7 @@ jobs:
             vela/packager/linux.nox \
             vela/packager/sbom.nox \
             vela/updater/verifier.nox \
+            vela/updater/downloader.nox \
             vela/plugin/manager.nox \
             vela/plugin/sdk.nox \
             vela/plugin/registry.nox \

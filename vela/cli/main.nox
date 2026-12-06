@@ -278,10 +278,44 @@ def _run_noxc(args: list[str]) -> int:
         print("vela: failed to run noxc: " + str(e))
         return 1
 
+def _run_cmd_tokens(raw_cmd: str) -> int:
+    raw_parts: list[str] = nox.strings.split(nox.strings.trim(raw_cmd), " ")
+    toks: list[str] = []
+    i: int = 0
+    while i < len(raw_parts):
+        p: str = nox.strings.trim(raw_parts[i])
+        if len(p) > 0:
+            toks.append(p)
+        i = i + 1
+    if len(toks) == 0:
+        return 1
+    exe: str = _resolve_exe(toks[0])
+    args: list[str] = []
+    j: int = 1
+    while j < len(toks):
+        args.append(toks[j])
+        j = j + 1
+    try:
+        cmd: Command = Command(exe)
+        if len(args) > 0:
+            cmd.arg_list(args)
+        out: Output = cmd.run()
+        if len(nox.strings.trim(out.stdout)) > 0:
+            print(nox.strings.trim(out.stdout))
+        if len(nox.strings.trim(out.stderr)) > 0:
+            print(nox.strings.trim(out.stderr))
+        return out.status
+    except ProcessError as e:
+        print("vela: failed to run command '" + raw_cmd + "': " + str(e))
+        return 1
+
 def _cmd_build(argc: int) -> int:
     entry: str = "main.nox"
     out_bin: str = "build/app"
     release_mode: bool = False
+    embed_dir: str = ""
+    bindings_schema: str = ""
+    bindings_out: str = "generated"
     i: int = 2
     while i < argc:
         a: str = nox.os.arg(i)
@@ -294,6 +328,13 @@ def _cmd_build(argc: int) -> int:
         elif a == "-o" and i + 1 < argc:
             out_bin = nox.os.arg(i + 1)
             i = i + 2
+        elif a == "--embed-dir" and i + 1 < argc:
+            embed_dir = nox.os.arg(i + 1)
+            i = i + 2
+        elif a == "--bindings" and i + 2 < argc:
+            bindings_schema = nox.os.arg(i + 1)
+            bindings_out = nox.os.arg(i + 2)
+            i = i + 3
         else:
             print("vela build: unknown argument: " + a)
             return 1
@@ -308,18 +349,37 @@ def _cmd_build(argc: int) -> int:
             print("vela build: FAIL [" + ve.code + "] " + ve.detail)
             return 1
 
+    if not nox.fs.is_dir("build"):
+        nox.fs.create_dir("build")
+
+    if len(nox.strings.trim(bindings_schema)) > 0:
+        try:
+            write_or_check_bindings(bindings_schema, bindings_out, False)
+            print("vela build: generated bindings in " + bindings_out)
+        except VelaError as ve_b:
+            print("vela build: FAIL [" + ve_b.code + "] " + ve_b.detail)
+            return 1
+
+    if len(nox.strings.trim(embed_dir)) > 0:
+        try:
+            write_or_check_embedded_assets(embed_dir, "build/vela_embedded_assets.nox", "", False, "/__vela/bridge.js")
+            print("vela build: embedded assets from " + embed_dir)
+        except VelaError as ve_e:
+            print("vela build: FAIL [" + ve_e.code + "] " + ve_e.detail)
+            return 1
+
     if not nox.fs.is_file(entry):
         print("vela build: entry file not found: " + entry)
         return 1
 
-    if not nox.fs.is_dir("build"):
-        nox.fs.create_dir("build")
     return _run_noxc(["build", "-o", out_bin, entry])
 
 def _cmd_dev(argc: int) -> int:
     entry: str = "main.nox"
     watch_dir: str = "."
     dev_url: str = ""
+    before_dev_cmd: str = ""
+    auto_embed_dir: str = ""
     watch_mode: bool = False
     max_cycles: int = 0
     i: int = 2
@@ -333,6 +393,12 @@ def _cmd_dev(argc: int) -> int:
             i = i + 2
         elif a == "--dev-url" and i + 1 < argc:
             dev_url = nox.os.arg(i + 1)
+            i = i + 2
+        elif a == "--before-dev" and i + 1 < argc:
+            before_dev_cmd = nox.os.arg(i + 1)
+            i = i + 2
+        elif a == "--auto-embed" and i + 1 < argc:
+            auto_embed_dir = nox.os.arg(i + 1)
             i = i + 2
         elif a == "--watch":
             watch_mode = True
@@ -357,6 +423,20 @@ def _cmd_dev(argc: int) -> int:
     if not nox.fs.is_dir("build"):
         nox.fs.create_dir("build")
 
+    if len(nox.strings.trim(before_dev_cmd)) > 0:
+        print("vela dev: running before-dev step: " + before_dev_cmd)
+        rc_pre: int = _run_cmd_tokens(before_dev_cmd)
+        if rc_pre != 0:
+            print("vela dev: before-dev step failed with exit code " + str(rc_pre))
+            return rc_pre
+
+    if len(nox.strings.trim(auto_embed_dir)) > 0:
+        try:
+            write_or_check_embedded_assets(auto_embed_dir, "build/vela_embedded_assets.nox", "", False, "/__vela/bridge.js")
+        except VelaError as ve_ae:
+            print("vela dev: FAIL [" + ve_ae.code + "] " + ve_ae.detail)
+            return 1
+
     if len(nox.strings.trim(dev_url)) > 0:
         print("vela dev: frontend dev URL configured: " + dev_url)
 
@@ -377,6 +457,12 @@ def _cmd_dev(argc: int) -> int:
         changes: list[FsWatchChange] = watcher.poll_changes()
         if len(changes) > 0:
             print("vela dev: detected " + str(len(changes)) + " change(s), checking " + entry + "...")
+            if len(nox.strings.trim(auto_embed_dir)) > 0:
+                try:
+                    write_or_check_embedded_assets(auto_embed_dir, "build/vela_embedded_assets.nox", "", False, "/__vela/bridge.js")
+                except VelaError:
+                    print("vela dev: auto-embed failed, retaining last good binary")
+                    continue
             if _run_noxc(["check", entry]) == 0:
                 rc_reb: int = _run_noxc(["build", "-o", "build/vela-dev", entry])
                 if rc_reb == 0:

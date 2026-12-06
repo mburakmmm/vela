@@ -1,0 +1,238 @@
+# Vela declarative capabilities/*.json parser and O(N*M) iterative glob scope matcher.
+
+import nox.json
+import nox.strings
+from nox.json import JsonError, JsonValue
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_PERMISSION_DENIED, VelaError
+from vela.security.policy import PolicyEngine
+
+def glob_match(pattern: str, text: str) -> bool:
+    p_len: int = nox.strings.byte_len(pattern)
+    t_len: int = nox.strings.byte_len(text)
+    if p_len == 0:
+        return t_len == 0
+    pi: int = 0
+    ti: int = 0
+    star_pi: int = -1
+    star_ti: int = 0
+    star_is_double: bool = False
+
+    while ti < t_len:
+        if pi + 1 < p_len and nox.strings.byte_at(pattern, pi) == 42 and nox.strings.byte_at(pattern, pi + 1) == 42:
+            while pi < p_len and nox.strings.byte_at(pattern, pi) == 42:
+                pi = pi + 1
+            star_pi = pi
+            star_ti = ti
+            star_is_double = True
+        elif pi < p_len and nox.strings.byte_at(pattern, pi) == 42:
+            pi = pi + 1
+            star_pi = pi
+            star_ti = ti
+            star_is_double = False
+        elif pi < p_len and (nox.strings.byte_at(pattern, pi) == nox.strings.byte_at(text, ti) or (nox.strings.byte_at(pattern, pi) == 63 and nox.strings.byte_at(text, ti) != 47)):
+            pi = pi + 1
+            ti = ti + 1
+        elif star_pi != -1:
+            if not star_is_double and nox.strings.byte_at(text, star_ti) == 47:
+                return False
+            star_ti = star_ti + 1
+            ti = star_ti
+            pi = star_pi
+        else:
+            return False
+
+    while pi < p_len and nox.strings.byte_at(pattern, pi) == 42:
+        pi = pi + 1
+    return pi == p_len
+
+class ScopeRule:
+    allow: bool
+    pattern: str
+
+    def __init__(self, allow: bool, pattern: str) -> None:
+        if len(nox.strings.trim(pattern)) == 0:
+            raise VelaError(ERR_INVALID_CONFIG, "capability scope pattern must not be empty")
+        self.allow = allow
+        self.pattern = pattern
+
+class ScopedPermission:
+    command: str
+    scopes: list[ScopeRule]
+
+    def __init__(self, command: str, scopes: list[ScopeRule]) -> None:
+        if len(nox.strings.trim(command)) == 0:
+            raise VelaError(ERR_INVALID_CONFIG, "capability permission command must not be empty")
+        self.command = nox.strings.trim(command)
+        self.scopes = scopes
+
+    def is_target_allowed(self, target: str) -> bool:
+        if len(self.scopes) == 0:
+            return True
+        matched_allow: bool = False
+        i: int = 0
+        while i < len(self.scopes):
+            r: ScopeRule = self.scopes[i]
+            i = i + 1
+            if glob_match(r.pattern, target):
+                if not r.allow:
+                    return False
+                matched_allow = True
+        return matched_allow
+
+class CapabilityDocument:
+    identifier: str
+    windows: list[str]
+    platforms: list[str]
+    permissions: list[ScopedPermission]
+
+    def __init__(self, identifier: str, windows: list[str], platforms: list[str], permissions: list[ScopedPermission]) -> None:
+        if len(nox.strings.trim(identifier)) == 0:
+            raise VelaError(ERR_INVALID_CONFIG, "capability identifier must not be empty")
+        if len(windows) == 0:
+            raise VelaError(ERR_INVALID_CONFIG, "capability windows must not be empty")
+        self.identifier = nox.strings.trim(identifier)
+        self.windows = windows
+        self.platforms = platforms
+        self.permissions = permissions
+
+class ScopeRegistry:
+    rules_by_command: dict[str, list[ScopeRule]]
+
+    def __init__(self) -> None:
+        self.rules_by_command = {}
+
+    def add_rules(self, command: str, rules: list[ScopeRule]) -> None:
+        if len(rules) == 0:
+            return
+        cur: list[ScopeRule] = []
+        if command in self.rules_by_command:
+            cur = self.rules_by_command[command]
+        i: int = 0
+        while i < len(rules):
+            cur.append(rules[i])
+            i = i + 1
+        self.rules_by_command[command] = cur
+
+    def is_target_allowed(self, command: str, target: str) -> bool:
+        if not command in self.rules_by_command:
+            return False
+        rules: list[ScopeRule] = self.rules_by_command[command]
+        matched_allow: bool = False
+        i: int = 0
+        while i < len(rules):
+            r: ScopeRule = rules[i]
+            i = i + 1
+            if glob_match(r.pattern, target):
+                if not r.allow:
+                    return False
+                matched_allow = True
+        return matched_allow
+
+    def enforce_target(self, command: str, target: str) -> None:
+        if not self.is_target_allowed(command, target):
+            raise VelaError(ERR_PERMISSION_DENIED, "target '" + target + "' denied by capability scope for " + command)
+
+def _read_str_list(obj: JsonValue, key: str, required: bool) -> list[str]:
+    v: JsonValue = nox.json.get_or_null(obj, key)
+    if nox.json.is_null(v):
+        if required:
+            raise VelaError(ERR_INVALID_CONFIG, "missing required capability field: " + key)
+        return []
+    if not nox.json.is_array(v):
+        raise VelaError(ERR_INVALID_CONFIG, "capability field '" + key + "' must be an array")
+    out: list[str] = []
+    n: int = nox.json.array_len(v)
+    i: int = 0
+    while i < n:
+        try:
+            out.append(nox.json.read_str(nox.json.array_get(v, i)))
+        except JsonError as e:
+            raise VelaError(ERR_INVALID_CONFIG, "invalid string in capability '" + key + "': " + str(e))
+        i = i + 1
+    return out
+
+def parse_capability_json(raw_json: str) -> CapabilityDocument:
+    root: JsonValue = nox.json.parse("{}")
+    try:
+        root = nox.json.parse(raw_json)
+    except JsonError as e:
+        raise VelaError(ERR_INVALID_CONFIG, "invalid capability JSON: " + str(e))
+    if not nox.json.is_object(root):
+        raise VelaError(ERR_INVALID_CONFIG, "capability JSON root must be an object")
+
+    v_id: JsonValue = nox.json.get_or_null(root, "identifier")
+    if nox.json.is_null(v_id):
+        raise VelaError(ERR_INVALID_CONFIG, "missing required capability field: identifier")
+    ident: str = ""
+    try:
+        ident = nox.json.read_str(v_id)
+    except JsonError as e:
+        raise VelaError(ERR_INVALID_CONFIG, "invalid capability identifier: " + str(e))
+
+    windows: list[str] = _read_str_list(root, "windows", True)
+    platforms: list[str] = _read_str_list(root, "platforms", False)
+
+    v_perms: JsonValue = nox.json.get_or_null(root, "permissions")
+    if nox.json.is_null(v_perms) or not nox.json.is_array(v_perms):
+        raise VelaError(ERR_INVALID_CONFIG, "capability permissions must be an array")
+
+    perms: list[ScopedPermission] = []
+    pn: int = nox.json.array_len(v_perms)
+    pi: int = 0
+    while pi < pn:
+        pv: JsonValue = nox.json.array_get(v_perms, pi)
+        pi = pi + 1
+        if nox.json.is_string(pv):
+            try:
+                perms.append(ScopedPermission(nox.json.read_str(pv), []))
+            except JsonError as e:
+                raise VelaError(ERR_INVALID_CONFIG, "invalid string permission: " + str(e))
+        elif nox.json.is_object(pv):
+            cv: JsonValue = nox.json.get_or_null(pv, "command")
+            if nox.json.is_null(cv):
+                raise VelaError(ERR_INVALID_CONFIG, "scoped permission object missing 'command'")
+            cmd: str = ""
+            try:
+                cmd = nox.json.read_str(cv)
+            except JsonError as e:
+                raise VelaError(ERR_INVALID_CONFIG, "invalid scoped permission command: " + str(e))
+            allows: list[str] = _read_str_list(pv, "allow", False)
+            denies: list[str] = _read_str_list(pv, "deny", False)
+            rules: list[ScopeRule] = []
+            ai: int = 0
+            while ai < len(allows):
+                rules.append(ScopeRule(True, allows[ai]))
+                ai = ai + 1
+            di: int = 0
+            while di < len(denies):
+                rules.append(ScopeRule(False, denies[di]))
+                di = di + 1
+            perms.append(ScopedPermission(cmd, rules))
+        else:
+            raise VelaError(ERR_INVALID_CONFIG, "permission entry must be string or object")
+
+    return CapabilityDocument(ident, windows, platforms, perms)
+
+def apply_capability_to_policy(doc: CapabilityDocument, policy: PolicyEngine, trusted_origin: str, current_platform: str, scopes: ScopeRegistry) -> int:
+    if len(doc.platforms) > 0:
+        matched_plat: bool = False
+        i: int = 0
+        while i < len(doc.platforms):
+            if doc.platforms[i] == current_platform or doc.platforms[i] == "*":
+                matched_plat = True
+            i = i + 1
+        if not matched_plat:
+            return 0
+
+    applied: int = 0
+    pi: int = 0
+    while pi < len(doc.permissions):
+        sp: ScopedPermission = doc.permissions[pi]
+        pi = pi + 1
+        wi: int = 0
+        while wi < len(doc.windows):
+            policy.add_allow(sp.command, doc.windows[wi], trusted_origin)
+            applied = applied + 1
+            wi = wi + 1
+        scopes.add_rules(sp.command, sp.scopes)
+    return applied

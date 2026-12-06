@@ -69,7 +69,9 @@
     onFileDrop: (handler) => bridge().subscribe("vela.file_drop", handler),
     onMenuClick: (handler) => bridge().subscribe("vela.menu_click", handler),
     onTrayClick: (handler) => bridge().subscribe("vela.tray.click", handler),
-    onShortcut: (handler) => bridge().subscribe("vela.shortcut.triggered", handler)
+    onShortcut: (handler) => bridge().subscribe("vela.shortcut.triggered", handler),
+    onDeepLink: (handler) => bridge().subscribe("vela.deeplink.open", handler),
+    onSecondInstance: (handler) => bridge().subscribe("vela.single_instance.args", handler)
   });
 
   const ptyApi = Object.freeze({
@@ -78,6 +80,16 @@
     read: (ptyId, maxBytes, opts) => inv("pty.read", { pty_id: ptyId, max_bytes: maxBytes || 4096 }, opts),
     resize: (ptyId, cols, rows, opts) => inv("pty.resize", { pty_id: ptyId, cols, rows }, opts),
     close: (ptyId, opts) => inv("pty.close", { pty_id: ptyId }, opts)
+  });
+
+  const channelsApi = Object.freeze({
+    createChannel: (channelId, onMessage) => bridge().createChannel(channelId, onMessage),
+    invokeBinary: (command, bytes, extraArgs, opts) => bridge().invokeBinary(command, bytes, extraArgs, opts)
+  });
+
+  const updaterApi = Object.freeze({
+    check: (opts) => inv("updater.check", {}, opts),
+    apply: (opts) => inv("updater.apply", {}, opts)
   });
 
   if (typeof window !== "undefined") {
@@ -91,7 +103,9 @@
         notificationApi,
         storeApi,
         eventsApi,
-        ptyApi
+        ptyApi,
+        channelsApi,
+        updaterApi
       }),
       writable: false,
       configurable: false

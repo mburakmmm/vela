@@ -4,14 +4,16 @@ import nox.json
 import nox.strings
 import nox.time
 from nox.json import JsonWriter
+from vela.assets.protocol import CustomProtocolHandler, CustomProtocolRegistry, ProtocolResponse
 from vela.assets.provider import AssetProvider, AssetResponse
 from vela.core.config import AppConfig, WindowSpec
 from vela.core.errors import ERR_CANCELLED, ERR_INTERNAL, ERR_INVALID_STATE, ERR_RATE_LIMITED, ERR_TIMEOUT, VelaError
 from vela.core.lifecycle import APP_CREATED, APP_RUNNING, AppLifecycle
 from vela.events.bus import EventBus, EventDelivery
+from vela.ipc.channel import ChannelEndpoint, ChannelRegistry
 from vela.ipc.dispatcher import AsyncBeginResult, AsyncCommandHandler, CommandDispatcher, CommandHandler, CommandSpec
 from vela.ipc.stream import StreamManager
-from vela.platform.adapter import EVENT_IPC_MESSAGE, EVENT_NAV_COMMITTED, EVENT_RENDERER_CRASHED, EVENT_RESOURCE_REQUEST, EVENT_WINDOW_CLOSE_REQUESTED, EV_FILE_DROP, EV_MENU_CLICK, EV_SHORTCUT, EV_TRAY_CLICK, EV_WINDOW_BLURRED, EV_WINDOW_FOCUSED, EV_WINDOW_MOVED, EV_WINDOW_RESIZED, PlatformAdapter, PlatformEvent, WIN_FLAG_CUSTOM_CHROME, WIN_FLAG_RESIZABLE
+from vela.platform.adapter import EVENT_IPC_MESSAGE, EVENT_NAV_COMMITTED, EVENT_RENDERER_CRASHED, EVENT_RESOURCE_REQUEST, EVENT_WINDOW_CLOSE_REQUESTED, EV_DEEP_LINK, EV_FILE_DROP, EV_MENU_CLICK, EV_SECOND_INSTANCE, EV_SHORTCUT, EV_TRAY_CLICK, EV_WINDOW_BLURRED, EV_WINDOW_FOCUSED, EV_WINDOW_MOVED, EV_WINDOW_RESIZED, PlatformAdapter, PlatformEvent, WIN_FLAG_CUSTOM_CHROME, WIN_FLAG_RESIZABLE
 from vela.security.csp import build_default_csp
 from vela.security.policy import PolicyEngine, Provenance
 from vela.tasks.executor import BoundedTaskExecutor, TaskRecord
@@ -46,9 +48,11 @@ class App:
     profiles: ProfileRegistry
     policy: PolicyEngine
     assets: AssetProvider
+    protocols: CustomProtocolRegistry
     dispatcher: CommandDispatcher
     events: EventBus
     streams: StreamManager
+    channels: ChannelRegistry
     tasks: BoundedTaskExecutor
     in_flight_async: list[PendingAsyncReply]
     last_processed_events: int
@@ -62,9 +66,11 @@ class App:
         self.profiles = ProfileRegistry()
         self.policy = PolicyEngine()
         self.assets = AssetProvider(spa_fallback_path)
+        self.protocols = CustomProtocolRegistry()
         self.dispatcher = CommandDispatcher(config.max_request_bytes, config.max_response_bytes, config.max_in_flight, config.rate_limit_per_sec, config.rate_limit_burst)
         self.events = EventBus()
         self.streams = StreamManager()
+        self.channels = ChannelRegistry()
         self.tasks = BoundedTaskExecutor()
         self.in_flight_async = []
         self.last_processed_events = 0
@@ -100,11 +106,43 @@ class App:
             raise VelaError(ERR_INVALID_STATE, "assets must be registered before start")
         self.assets.register_base64(path, b64_body, mime_override)
 
+    def register_protocol(self, scheme: str, handler: CustomProtocolHandler) -> str:
+        if self.lifecycle.state != APP_CREATED:
+            raise VelaError(ERR_INVALID_STATE, "custom protocols must be registered before start")
+        return self.protocols.register(scheme, handler)
+
+    def handle_protocol_request(self, raw_url: str, range_header: str = "") -> ProtocolResponse:
+        return self.protocols.dispatch(raw_url, range_header)
+
+    def open_channel(self, window_id: str) -> ChannelEndpoint:
+        rec: WindowRecord = self.windows.get(window_id)
+        return self.channels.open(window_id, rec.webview_id, rec.nav_generation)
+
+    def send_channel_json(self, channel_id: str, payload_json: str, is_final: bool = False) -> int:
+        ep: ChannelEndpoint = self.channels.get(channel_id)
+        frame: str = ep.encode_json_frame(payload_json, is_final)
+        sent: int = self.emit_event(ep.event_name(), frame)
+        if is_final:
+            self.channels.close(channel_id)
+        return sent
+
+    def send_channel_binary(self, channel_id: str, b64_data: str, mime_type: str = "application/octet-stream", is_final: bool = False) -> int:
+        ep: ChannelEndpoint = self.channels.get(channel_id)
+        frame: str = ep.encode_binary_frame(b64_data, mime_type, is_final)
+        sent: int = self.emit_event(ep.event_name(), frame)
+        if is_final:
+            self.channels.close(channel_id)
+        return sent
+
+    def close_channel(self, channel_id: str) -> None:
+        self.channels.close(channel_id)
+
     def start(self) -> None:
         self.lifecycle.begin_start()
         self.policy.freeze()
         self.dispatcher.freeze()
         self.assets.freeze()
+        self.protocols.freeze()
         self.platform.start()
         self.lifecycle.mark_running()
 
@@ -144,6 +182,7 @@ class App:
         nh: int = self.windows.close_and_remove(window_id)
         self.events.unsubscribe_window(window_id)
         self.streams.revoke_window(window_id)
+        self.channels.revoke_window(window_id)
         self.tasks.cancel_window_tasks(window_id, "window closed")
         self._cancel_pending_async(window_id, -1, "window closed")
         self.dispatcher.clear_view_limits(wv_id)
@@ -153,6 +192,7 @@ class App:
         ng: int = self.windows.bump_nav_generation(window_id)
         self.events.unsubscribe_stale_generations(window_id, ng)
         self.streams.revoke_stale_generations(window_id, ng)
+        self.channels.revoke_stale_generations(window_id, ng)
         self.tasks.cancel_stale_generations(window_id, ng)
         self._cancel_pending_async(window_id, ng, "stale navigation generation")
         return ng
@@ -219,7 +259,7 @@ class App:
             processed = processed + 1
             wid: str = self.windows.window_id_for_handle(ev.native_window_handle)
             if len(wid) == 0:
-                if ev.kind == EV_TRAY_CLICK or ev.kind == EV_SHORTCUT or ev.kind == EV_MENU_CLICK:
+                if ev.kind == EV_TRAY_CLICK or ev.kind == EV_SHORTCUT or ev.kind == EV_MENU_CLICK or ev.kind == EV_DEEP_LINK or ev.kind == EV_SECOND_INSTANCE:
                     self._emit_native_ui_event(ev.kind, "", ev.payload)
                 continue
             if ev.kind == EVENT_RESOURCE_REQUEST:
@@ -264,6 +304,18 @@ class App:
             w.write_string(payload)
             w.end_object()
             self.emit_event("vela.menu_click", w.build())
+            return
+        if kind == EV_DEEP_LINK:
+            w.write_key("url")
+            w.write_string(payload)
+            w.end_object()
+            self.emit_event("vela.deeplink.open", w.build())
+            return
+        if kind == EV_SECOND_INSTANCE:
+            w.write_key("args")
+            w.write_string(payload)
+            w.end_object()
+            self.emit_event("vela.single_instance.args", w.build())
             return
         w.write_key("raw")
         w.write_string(payload)
@@ -392,7 +444,7 @@ class App:
             processed = processed + 1
             wid: str = self.windows.window_id_for_handle(ev.native_window_handle)
             if len(wid) == 0:
-                if ev.kind == EV_TRAY_CLICK or ev.kind == EV_SHORTCUT or ev.kind == EV_MENU_CLICK:
+                if ev.kind == EV_TRAY_CLICK or ev.kind == EV_SHORTCUT or ev.kind == EV_MENU_CLICK or ev.kind == EV_DEEP_LINK or ev.kind == EV_SECOND_INSTANCE:
                     self._emit_native_ui_event(ev.kind, "", ev.payload)
                 continue
             if ev.kind == EVENT_RESOURCE_REQUEST:

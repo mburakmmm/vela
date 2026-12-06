@@ -1,0 +1,249 @@
+# Unit tests for Phase 2 Tauri v2 core & DX parity:
+# Custom URI protocols + HTTP Range, binary IPC & streaming channels,
+# declarative capabilities/*.json + glob scopes, deep-link/second-instance App routing,
+# UpdaterRunner end-to-end download + verify + apply with progress events,
+# and ESM @vela-apps/api + vela build/dev CLI contracts.
+
+import nox.crypto
+import nox.fs
+import nox.path
+import nox.strings
+import nox.test
+from vela.assets.protocol import CustomProtocolRegistry, ProtocolRequest, ProtocolResponse, slice_range_response, validate_custom_scheme
+from vela.core.app import App
+from vela.core.config import AppConfig, WindowSpec
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_NOT_FOUND, ERR_PAYLOAD_TOO_LARGE, ERR_PERMISSION_DENIED, VelaError
+from vela.ipc.channel import ChannelEndpoint, ChannelRegistry
+from vela.platform.adapter import EV_DEEP_LINK, EV_SECOND_INSTANCE, PlatformEvent
+from vela.security.capabilities import CapabilityDocument, ScopeRegistry, apply_capability_to_policy, glob_match, parse_capability_json
+from vela.updater.downloader import UpdateApplyResult, UpdateFetcher, UpdateProgress, UpdateProgressSink, UpdaterRunner
+from vela.updater.verifier import UpdateManifest, UpdateTrustStore
+from vela.window.registry import WindowRecord
+
+class MediaRangeHandler:
+    data: str
+
+    def __init__(self, data: str) -> None:
+        self.data = data
+
+    def handle_request(self, req: ProtocolRequest) -> ProtocolResponse:
+        if req.path == "/video.mp4":
+            return slice_range_response(self.data, "video/mp4", req.range_header)
+        return ProtocolResponse(404, "text/plain", "missing")
+
+class Phase2FakeAdapter:
+    next_h: int
+    queue: list[PlatformEvent]
+    emitted: list[str]
+
+    def __init__(self) -> None:
+        self.next_h = 1
+        self.queue = []
+        self.emitted = []
+
+    def abi_version(self) -> int:
+        return 1
+
+    def probe_capabilities(self) -> int:
+        return 255
+
+    def start(self) -> None:
+        return
+
+    def shutdown(self) -> None:
+        return
+
+    def create_window(self, title: str, width: int, height: int, flags: int) -> int:
+        h: int = self.next_h
+        self.next_h = self.next_h + 1
+        return h
+
+    def destroy_window(self, native_handle: int) -> None:
+        return
+
+    def set_title(self, native_handle: int, title: str) -> None:
+        return
+
+    def set_bounds(self, native_handle: int, x: int, y: int, width: int, height: int) -> None:
+        return
+
+    def load_url(self, native_handle: int, url: str) -> None:
+        return
+
+    def reply_message(self, request_id: int, expected_nav_gen: int, json_reply: str) -> None:
+        return
+
+    def reply_resource(self, request_id: int, status_code: int, mime_type: str, csp: str, body: str) -> None:
+        return
+
+    def emit_event(self, native_handle: int, expected_nav_gen: int, json_payload: str) -> None:
+        xs: list[str] = self.emitted
+        xs.append(json_payload)
+        self.emitted = xs
+
+    def wake(self) -> None:
+        return
+
+    def pump_once(self, timeout_ms: int) -> None:
+        return
+
+    def push_ev(self, ev: PlatformEvent) -> None:
+        q: list[PlatformEvent] = self.queue
+        q.append(ev)
+        self.queue = q
+
+    def poll_event(self) -> PlatformEvent | None:
+        if len(self.queue) == 0:
+            return None
+        ev: PlatformEvent = self.queue[0]
+        rest: list[PlatformEvent] = []
+        i: int = 1
+        while i < len(self.queue):
+            rest.append(self.queue[i])
+            i = i + 1
+        self.queue = rest
+        return ev
+
+class RecordingProgressSink:
+    stages: list[str]
+    percents: list[int]
+
+    def __init__(self) -> None:
+        self.stages = []
+        self.percents = []
+
+    def on_progress(self, progress: UpdateProgress) -> None:
+        st: list[str] = self.stages
+        st.append(progress.stage)
+        self.stages = st
+        ps: list[int] = self.percents
+        ps.append(progress.percent)
+        self.percents = ps
+
+class StubUpdateFetcher:
+    body: str
+
+    def __init__(self, body: str) -> None:
+        self.body = body
+
+    def fetch_bytes(self, url: str) -> str:
+        return self.body
+
+# 1. Custom URI Protocol + HTTP Range
+res_denied_scheme: bool = False
+try:
+    validate_custom_scheme("https")
+except VelaError as ve:
+    res_denied_scheme = (ve.code == ERR_INVALID_CONFIG)
+nox.test.assert_true(res_denied_scheme, "reserved scheme 'https' rejected")
+
+win: WindowSpec = WindowSpec("main", "Phase2", 640, 480)
+cfg: AppConfig = AppConfig("dev.vela.p2", "0.19.0", win)
+plat: Phase2FakeAdapter = Phase2FakeAdapter()
+app: App = App(cfg, plat)
+app.register_protocol("Media", MediaRangeHandler("0123456789ABCDEF"))
+
+# 2. Declarative capabilities/*.json + O(N*M) glob matcher
+nox.test.assert_true(glob_match("/workspace/**/*.nox", "/workspace/src/app.nox"), "double-star glob matches nested file")
+nox.test.assert_false(glob_match("/workspace/*.nox", "/workspace/src/app.nox"), "single-star glob does not cross slash")
+nox.test.assert_true(glob_match("/workspace/?.nox", "/workspace/a.nox"), "question mark matches single non-slash char")
+
+cap_json: str = "{\"identifier\":\"main-cap\",\"windows\":[\"main\"],\"platforms\":[\"macos\",\"linux\"],\"permissions\":[\"os.info\",{\"command\":\"fs.read_text\",\"allow\":[\"/workspace/**\"],\"deny\":[\"/workspace/.git/**\"]}]}"
+cap_doc: CapabilityDocument = parse_capability_json(cap_json)
+scopes: ScopeRegistry = ScopeRegistry()
+applied: int = apply_capability_to_policy(cap_doc, app.policy, cfg.trusted_origin(), "macos", scopes)
+nox.test.assert_eq_int(applied, 2, "2 policy grants applied for matching platform")
+nox.test.assert_true(scopes.is_target_allowed("fs.read_text", "/workspace/src/main.nox"), "allowed target passes glob scope")
+nox.test.assert_false(scopes.is_target_allowed("fs.read_text", "/workspace/.git/config"), "explicit deny overrides allow glob")
+
+# Grant channel + deep link + second instance events for main
+app.grant_command("event:vela.deeplink.open", "main")
+app.grant_command("event:vela.single_instance.args", "main")
+app.grant_command("event:vela.channel:ch-1", "main")
+app.start()
+rec: WindowRecord = app.create_window(win)
+
+# Exercise CustomProtocolRegistry full + byte ranges
+p_full: ProtocolResponse = app.handle_protocol_request("media://localhost/video.mp4", "")
+nox.test.assert_eq_int(p_full.status_code, 200, "custom protocol full response status 200")
+nox.test.assert_eq_str(p_full.body, "0123456789ABCDEF", "custom protocol body matches")
+
+p_part: ProtocolResponse = app.handle_protocol_request("media://localhost/video.mp4", "bytes=4-7")
+nox.test.assert_eq_int(p_part.status_code, 206, "range request returns HTTP 206")
+nox.test.assert_eq_str(p_part.body, "4567", "range slice returns bytes 4..7")
+nox.test.assert_eq_str(p_part.content_range, "bytes 4-7/16", "Content-Range header formatted")
+
+p_suffix: ProtocolResponse = app.handle_protocol_request("media://localhost/video.mp4", "bytes=-4")
+nox.test.assert_eq_int(p_suffix.status_code, 206, "suffix range returns 206")
+nox.test.assert_eq_str(p_suffix.body, "CDEF", "suffix range returns trailing 4 bytes")
+
+p_bad: ProtocolResponse = app.handle_protocol_request("media://localhost/video.mp4", "bytes=99-100")
+nox.test.assert_eq_int(p_bad.status_code, 416, "out-of-bounds range returns 416")
+
+# 3. Streaming binary & JSON channels
+ch: ChannelEndpoint = app.open_channel("main")
+nox.test.assert_eq_int(app.channels.active_count(), 1, "channel registered")
+app.events.subscribe("main", rec.webview_id, rec.nav_generation, ch.event_name())
+sent_json: int = app.send_channel_json(ch.id, "{\"line\":1}", False)
+nox.test.assert_eq_int(sent_json, 1, "channel delivered typed JSON frame via EventBus")
+sent_bin: int = app.send_channel_binary(ch.id, "SGVsbG8=", "application/octet-stream", True)
+nox.test.assert_eq_int(sent_bin, 1, "channel delivered final binary frame via EventBus")
+nox.test.assert_eq_int(app.channels.active_count(), 0, "final frame closed and removed channel")
+
+bad_b64: bool = False
+ch2: ChannelEndpoint = app.open_channel("main")
+try:
+    ch2.encode_binary_frame("!!!not-base64!!!", "application/octet-stream", False)
+except VelaError as ve2:
+    bad_b64 = (ve2.code == ERR_INVALID_CONFIG)
+nox.test.assert_true(bad_b64, "invalid base64 binary frame rejected")
+
+app.handle_navigation("main")
+nox.test.assert_eq_int(app.channels.active_count(), 0, "navigation revokes open channels from stale generation")
+
+# 4. Native deep-link & second-instance global event routing
+app.events.subscribe("main", rec.webview_id, rec.nav_generation, "vela.deeplink.open")
+app.events.subscribe("main", rec.webview_id, rec.nav_generation, "vela.single_instance.args")
+plat.push_ev(PlatformEvent(EV_DEEP_LINK, 0, 0, 0, True, "", "velaapp://open/project"))
+plat.push_ev(PlatformEvent(EV_SECOND_INSTANCE, 0, 0, 0, True, "", "--focus file.nox"))
+n_ev: int = app.process_pending_events(16)
+nox.test.assert_eq_int(n_ev, 2, "processed deep-link and second-instance events")
+joined: str = nox.strings.join(plat.emitted, "\n")
+nox.test.assert_true(nox.strings.contains(joined, "vela.deeplink.open") and nox.strings.contains(joined, "velaapp://open/project"), "routed deep-link event to EventBus")
+nox.test.assert_true(nox.strings.contains(joined, "vela.single_instance.args") and nox.strings.contains(joined, "--focus file.nox"), "routed second-instance event to EventBus")
+
+# 5. End-to-end UpdaterRunner with progress sink & backup
+if not nox.fs.is_dir("build"):
+    nox.fs.create_dir("build")
+upd_path: str = "build/test_p2_updater_target.bin"
+nox.fs.write_string(upd_path, "old-version-binary")
+pub_hex: str = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+upd_payload: str = "vela-update-payload-v0.9.1"
+upd_sha: str = nox.crypto.sha256(upd_payload)
+upd_sig: str = "4a032c4820407fd57bdfd00094fc00509cf7ac36d18845d03cfebda981a3be89abbdb91038e4c548d9ec9e5385bcc333b211b70185322e437416db2a570ab000"
+
+trust: UpdateTrustStore = UpdateTrustStore()
+trust.add_pinned_key("release-2026-q4", pub_hex)
+manifest: UpdateManifest = UpdateManifest("dev.vela.app", "0.9.1", 901, "stable", "macos-arm64", upd_sha, 2000000000000, "https://releases.vela.invalid/v0.9.1.tar.gz", "release-2026-q4", upd_sig)
+sink: RecordingProgressSink = RecordingProgressSink()
+runner: UpdaterRunner = UpdaterRunner(trust, StubUpdateFetcher(upd_payload))
+ares: UpdateApplyResult = runner.download_verify_and_apply(manifest, "dev.vela.app", "stable", "macos-arm64", 900, 1700000000000, upd_path, False, sink)
+nox.test.assert_true(ares.applied and ares.bytes_written == nox.strings.byte_len(upd_payload), "UpdaterRunner applied verified update")
+nox.test.assert_eq_str(nox.fs.read_to_string(upd_path), upd_payload, "target binary updated atomically")
+nox.test.assert_true(nox.fs.is_file(upd_path + ".bak"), "backup file created")
+nox.test.assert_eq_str(nox.strings.join(sink.stages, ","), "verify_manifest,downloading,verifying_sha256,applying,applied", "progress stages emitted in order")
+
+nox.fs.remove_file(upd_path)
+if nox.fs.is_file(upd_path + ".bak"):
+    nox.fs.remove_file(upd_path + ".bak")
+
+# 6. ESM SDK & package.json contract check
+esm_js: str = nox.fs.read_to_string("bridge/vela_sdk.esm.js")
+pkg_json: str = nox.fs.read_to_string("bridge/package.json")
+bridge_js: str = nox.fs.read_to_string("bridge/vela_bridge.js")
+nox.test.assert_true(nox.strings.contains(esm_js, "export const channelsApi") and nox.strings.contains(esm_js, "onDeepLink"), "ESM SDK exports channelsApi and onDeepLink")
+nox.test.assert_true(nox.strings.contains(pkg_json, "@vela-apps/api") and nox.strings.contains(pkg_json, "vela_sdk.esm.js"), "package.json declares @vela-apps/api ESM entrypoint")
+nox.test.assert_true(nox.strings.contains(bridge_js, "invokeBinary") and nox.strings.contains(bridge_js, "createChannel"), "bridge exports invokeBinary and createChannel")
+
+app.shutdown()
+print("v020_phase2_dx_and_core_test: PASS")

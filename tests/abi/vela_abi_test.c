@@ -106,6 +106,22 @@ int main(void) {
     assert(rc_tray_off == VELA_OK || rc_tray_off == VELA_ERR_UNSUPPORTED);
 #endif
 
+    /* Phase 2 deep-link and second-instance C ABI event checks */
+    assert(vela_platform_emit_deep_link(0ULL, "vela://open/x") == VELA_ERR_INVALID_HANDLE);
+    assert(vela_platform_emit_deep_link(host, "") == VELA_ERR_INVALID_ARG);
+    assert(vela_platform_emit_deep_link(host, "velaapp://doc/42") == VELA_OK);
+    assert(vela_platform_poll_event(host) == 1);
+    assert(vela_event_kind(host) == VELA_EVENT_DEEP_LINK);
+    assert(strcmp(vela_event_payload(host), "velaapp://doc/42") == 0);
+    assert(vela_event_ack(host) == VELA_OK);
+
+    assert(vela_platform_emit_second_instance(0ULL, "--focus") == VELA_ERR_INVALID_HANDLE);
+    assert(vela_platform_emit_second_instance(host, "--open=main.nox") == VELA_OK);
+    assert(vela_platform_poll_event(host) == 1);
+    assert(vela_event_kind(host) == VELA_EVENT_SECOND_INSTANCE);
+    assert(strcmp(vela_event_payload(host), "--open=main.nox") == 0);
+    assert(vela_event_ack(host) == VELA_OK);
+
     /* Destroy & double-destroy idempotency */
     assert(vela_platform_destroy(host) == VELA_OK);
     assert(vela_platform_destroy(host) == VELA_OK);

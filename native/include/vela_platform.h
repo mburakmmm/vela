@@ -79,7 +79,9 @@ enum VelaEventKind {
     VELA_EVENT_WINDOW_FOCUSED = 10,
     VELA_EVENT_WINDOW_BLURRED = 11,
     VELA_EVENT_TRAY_CLICK = 12,
-    VELA_EVENT_SHORTCUT = 13
+    VELA_EVENT_SHORTCUT = 13,
+    VELA_EVENT_DEEP_LINK = 14,
+    VELA_EVENT_SECOND_INSTANCE = 15
 };
 
 /* Window state operations for vela_window_set_state(). */
@@ -201,6 +203,10 @@ VELA_API int32_t vela_keychain_has(uint64_t host_handle, const char *service, co
 VELA_API int32_t vela_keychain_delete(uint64_t host_handle, const char *service, const char *account);
 VELA_API int32_t vela_shortcut_register(uint64_t host_handle, uint32_t shortcut_id, uint32_t modifiers, uint32_t key_code);
 VELA_API int32_t vela_shortcut_unregister(uint64_t host_handle, uint32_t shortcut_id);
+
+/* v0.20 Phase 2 deep-link & second-instance event injection hooks (caller thread: any). */
+VELA_API int32_t vela_platform_emit_deep_link(uint64_t host_handle, const char *utf8_url);
+VELA_API int32_t vela_platform_emit_second_instance(uint64_t host_handle, const char *utf8_args);
 
 #ifdef __cplusplus
 }

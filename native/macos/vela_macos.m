@@ -188,7 +188,7 @@ static NSString *fmt_origin(WKSecurityOrigin *o) {
                   : [NSString stringWithFormat:@"%@://%@", o.protocol, o.host ?: @""];
 }
 
-@interface VelaHostActionTarget : NSObject
+@interface VelaHostActionTarget : NSObject <NSApplicationDelegate>
 @property (nonatomic, assign) VelaHostState *host;
 @end
 
@@ -203,6 +203,16 @@ static NSString *fmt_origin(WKSecurityOrigin *o) {
     NSMenuItem *mi = (NSMenuItem *)sender;
     if (self.host && !self.host->closed && [mi.representedObject isKindOfClass:[NSString class]]) {
         push_ev(self.host, VELA_EVENT_MENU_CLICK, 0, 0, 0, 1, "", ((NSString *)mi.representedObject).UTF8String);
+    }
+}
+- (void)application:(NSApplication *)application openURLs:(NSArray<NSURL *> *)urls {
+    (void)application;
+    if (!self.host || self.host->closed) return;
+    for (NSURL *u in urls) {
+        NSString *abs = u.absoluteString;
+        if (abs.length > 0) {
+            push_ev(self.host, VELA_EVENT_DEEP_LINK, 0, 0, 0, 1, "", abs.UTF8String);
+        }
     }
 }
 @end
@@ -421,7 +431,14 @@ int32_t vela_platform_destroy(uint64_t h) {
             [NSEvent removeMonitor:mon];
         }
     }
-    if (at) CFBridgingRelease(at);
+    if (at) {
+        @autoreleasepool {
+            id tgt = CFBridgingRelease(at);
+            if ([NSThread isMainThread] && NSApp && [NSApp delegate] == tgt) {
+                [NSApp setDelegate:nil];
+            }
+        }
+    }
     if (si) {
         @autoreleasepool {
             if ([NSThread isMainThread]) {
@@ -440,6 +457,14 @@ uint64_t vela_window_create(uint64_t h, const char *title, int32_t w, int32_t ht
     if (w <= 0 || ht <= 0) { fail_err(VELA_ERR_INVALID_ARG, "dimensions <= 0"); return 0; }
     @autoreleasepool {
         [NSApplication sharedApplication];
+        if (![NSApp delegate]) {
+            if (!host->action_target) {
+                VelaHostActionTarget *tgt = [[VelaHostActionTarget alloc] init];
+                tgt.host = host;
+                host->action_target = (void *)CFBridgingRetain(tgt);
+            }
+            [NSApp setDelegate:(__bridge id)host->action_target];
+        }
         if (!(flags & VELA_WIN_HIDDEN)) {
             [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         }
@@ -1624,5 +1649,27 @@ int32_t vela_shortcut_unregister(uint64_t h, uint32_t shortcut_id) {
         }
     }
     pthread_mutex_unlock(&host->lock);
+    return fail_err(VELA_OK, "");
+}
+
+int32_t vela_platform_emit_deep_link(uint64_t h, const char *utf8_url) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!utf8_url || !utf8_url[0]) return fail_err(VELA_ERR_INVALID_ARG, "url required");
+    if (push_ev(host, VELA_EVENT_DEEP_LINK, 0, 0, 0, 1, "", utf8_url) != VELA_OK) {
+        return fail_err(VELA_ERR_QUEUE_FULL, "event queue full");
+    }
+    vela_platform_wake(h);
+    return fail_err(VELA_OK, "");
+}
+
+int32_t vela_platform_emit_second_instance(uint64_t h, const char *utf8_args) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    const char *args = utf8_args ? utf8_args : "";
+    if (push_ev(host, VELA_EVENT_SECOND_INSTANCE, 0, 0, 0, 1, "", args) != VELA_OK) {
+        return fail_err(VELA_ERR_QUEUE_FULL, "event queue full");
+    }
+    vela_platform_wake(h);
     return fail_err(VELA_OK, "");
 }

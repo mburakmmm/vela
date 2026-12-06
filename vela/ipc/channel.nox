@@ -1,0 +1,166 @@
+# Vela binary & typed streaming IPC channels with per-window and nav-generation isolation.
+
+import nox.base64
+import nox.json
+import nox.strings
+from nox.base64 import Base64Error
+from nox.json import JsonError, JsonWriter
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_INVALID_STATE, ERR_NOT_FOUND, ERR_PAYLOAD_TOO_LARGE, VelaError
+
+MAX_CHANNEL_CHUNK_BYTES: int = 262144
+
+class ChannelMessage:
+    channel_id: str
+    seq: int
+    is_binary: bool
+    mime_type: str
+    payload: str
+    is_final: bool
+
+    def __init__(self, channel_id: str, seq: int, is_binary: bool, mime_type: str, payload: str, is_final: bool) -> None:
+        self.channel_id = channel_id
+        self.seq = seq
+        self.is_binary = is_binary
+        self.mime_type = mime_type
+        self.payload = payload
+        self.is_final = is_final
+
+class ChannelEndpoint:
+    id: str
+    window_id: str
+    webview_id: int
+    nav_generation: int
+    seq: int
+    closed: bool
+    max_chunk_bytes: int
+
+    def __init__(self, id: str, window_id: str, webview_id: int, nav_generation: int, max_chunk_bytes: int = 262144) -> None:
+        if max_chunk_bytes <= 0 or max_chunk_bytes > 1048576:
+            raise VelaError(ERR_INVALID_CONFIG, "channel max_chunk_bytes out of bounds")
+        self.id = id
+        self.window_id = window_id
+        self.webview_id = webview_id
+        self.nav_generation = nav_generation
+        self.seq = 0
+        self.closed = False
+        self.max_chunk_bytes = max_chunk_bytes
+
+    def event_name(self) -> str:
+        return "vela.channel:" + self.id
+
+    def encode_json_frame(self, payload_json: str, is_final: bool = False) -> str:
+        if self.closed:
+            raise VelaError(ERR_INVALID_STATE, "channel closed: " + self.id)
+        if nox.strings.byte_len(payload_json) > self.max_chunk_bytes:
+            raise VelaError(ERR_PAYLOAD_TOO_LARGE, "channel JSON payload exceeds chunk cap")
+        self.seq = self.seq + 1
+        body: str = nox.strings.trim(payload_json)
+        if len(body) == 0:
+            body = "null"
+        else:
+            try:
+                nox.json.parse(body)
+            except JsonError as e:
+                raise VelaError(ERR_INVALID_CONFIG, "invalid channel JSON payload: " + str(e))
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("channel_id")
+        w.write_string(self.id)
+        w.write_key("seq")
+        w.write_int(self.seq)
+        w.write_key("is_final")
+        w.write_bool(is_final)
+        w.end_object()
+        hdr: str = w.build()
+        if is_final:
+            self.closed = True
+        return hdr[0:len(hdr) - 1] + ",\"data\":" + body + "}"
+
+    def encode_binary_frame(self, b64_data: str, mime_type: str = "application/octet-stream", is_final: bool = False) -> str:
+        if self.closed:
+            raise VelaError(ERR_INVALID_STATE, "channel closed: " + self.id)
+        raw_bytes: str = ""
+        try:
+            raw_bytes = nox.base64.decode(b64_data)
+        except Base64Error as be:
+            raise VelaError(ERR_INVALID_CONFIG, "invalid base64 binary frame: " + str(be))
+        n: int = nox.strings.byte_len(raw_bytes)
+        if n > self.max_chunk_bytes:
+            raise VelaError(ERR_PAYLOAD_TOO_LARGE, "channel binary frame exceeds chunk cap")
+        self.seq = self.seq + 1
+        w: JsonWriter = JsonWriter()
+        w.begin_object()
+        w.write_key("channel_id")
+        w.write_string(self.id)
+        w.write_key("seq")
+        w.write_int(self.seq)
+        w.write_key("is_final")
+        w.write_bool(is_final)
+        w.write_key("data")
+        w.begin_object()
+        w.write_key("__vela_binary")
+        w.write_bool(True)
+        w.write_key("mime_type")
+        w.write_string(mime_type)
+        w.write_key("byte_len")
+        w.write_int(n)
+        w.write_key("data_b64")
+        w.write_string(b64_data)
+        w.end_object()
+        w.end_object()
+        if is_final:
+            self.closed = True
+        return w.build()
+
+    def close(self) -> None:
+        self.closed = True
+
+class ChannelRegistry:
+    channels: dict[str, ChannelEndpoint]
+    next_id: int
+
+    def __init__(self) -> None:
+        self.channels = {}
+        self.next_id = 1
+
+    def open(self, window_id: str, webview_id: int, nav_generation: int) -> ChannelEndpoint:
+        cid: str = "ch-" + str(self.next_id)
+        self.next_id = self.next_id + 1
+        ep: ChannelEndpoint = ChannelEndpoint(cid, window_id, webview_id, nav_generation)
+        self.channels[cid] = ep
+        return ep
+
+    def get(self, channel_id: str) -> ChannelEndpoint:
+        if not channel_id in self.channels:
+            raise VelaError(ERR_NOT_FOUND, "unknown channel: " + channel_id)
+        return self.channels[channel_id]
+
+    def close(self, channel_id: str) -> None:
+        if channel_id in self.channels:
+            self.channels[channel_id].close()
+            del self.channels[channel_id]
+
+    def revoke_window(self, window_id: str) -> None:
+        drop_ids: list[str] = []
+        for cid in self.channels:
+            ep: ChannelEndpoint = self.channels[cid]
+            if ep.window_id == window_id:
+                drop_ids.append(cid)
+        i: int = 0
+        while i < len(drop_ids):
+            self.close(drop_ids[i])
+            i = i + 1
+
+    def revoke_stale_generations(self, window_id: str, keep_nav_gen: int) -> None:
+        drop_ids: list[str] = []
+        for cid in self.channels:
+            ep: ChannelEndpoint = self.channels[cid]
+            if ep.window_id == window_id and ep.nav_generation != keep_nav_gen:
+                drop_ids.append(cid)
+        i: int = 0
+        while i < len(drop_ids):
+            self.close(drop_ids[i])
+            i = i + 1
+
+    def active_count(self) -> int:
+        return len(self.channels)
