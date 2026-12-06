@@ -62,10 +62,18 @@ typedef struct {
     int32_t last_x, last_y, last_w, last_h;
     GtkWidget *window;
     GtkWidget *vbox;
+    GtkWidget *fixed;
     GtkWidget *menubar;
     WebKitWebView *webview;
     struct VelaHostState *host;
 } VelaWinSlot;
+
+typedef struct {
+    uint64_t child_id;
+    uint64_t parent_window_id;
+    int32_t active;
+    GtkWidget *webview;
+} VelaChildWebViewSlot;
 
 typedef struct {
     uint32_t shortcut_id;
@@ -83,7 +91,7 @@ typedef struct {
 } VelaPtySlot;
 
 typedef struct VelaHostState {
-    uint64_t magic, handle_id, next_window_id, next_request_id, next_pty_id;
+    uint64_t magic, handle_id, next_window_id, next_request_id, next_pty_id, next_child_id;
     int32_t closed, has_current, gtk_ready, gtk_thread_started;
     int32_t call_pending, call_done, stop_thread;
     pthread_t main_thread, gtk_thread;
@@ -92,6 +100,7 @@ typedef struct VelaHostState {
     void (*call_fn)(void *);
     void *call_arg;
     VelaWinSlot windows[VELA_MAX_WINDOWS];
+    VelaChildWebViewSlot children[32];
     VelaPtySlot ptys[VELA_MAX_PTYS];
     VelaPendingReq pending[VELA_MAX_PENDING_REQS];
     VelaQueuedEvent queue[VELA_EVENT_QUEUE_CAP], current_event;
@@ -253,9 +262,18 @@ static void destroy_slot_locked(VelaHostState *host, VelaWinSlot *slot) {
             memset(p, 0, sizeof(*p));
         }
     }
+    for (uint32_t ci = 0; ci < 32; ci++) {
+        if (host->children[ci].active && host->children[ci].parent_window_id == wid) {
+            GtkWidget *cw = host->children[ci].webview;
+            host->children[ci].active = 0;
+            host->children[ci].webview = NULL;
+            if (cw) gtk_widget_destroy(cw);
+        }
+    }
     GtkWidget *win = slot->window;
     slot->window = NULL;
     slot->vbox = NULL;
+    slot->fixed = NULL;
     slot->menubar = NULL;
     slot->webview = NULL;
     if (win) gtk_widget_destroy(win);
@@ -529,6 +547,7 @@ uint64_t vela_platform_create(uint32_t expected_abi) {
     g_host->next_window_id = 1;
     g_host->next_request_id = 1;
     g_host->next_pty_id = 1;
+    g_host->next_child_id = 1;
     g_host->lock_fd = -1;
     g_host->main_thread = pthread_self();
     pthread_mutex_init(&g_host->lock, NULL);
@@ -682,11 +701,18 @@ static void do_window_create(void *arg) {
 
     GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_box_pack_end(GTK_BOX(vbox), GTK_WIDGET(wv), TRUE, TRUE, 0);
-    gtk_container_add(GTK_CONTAINER(win), vbox);
+    GtkWidget *overlay = gtk_overlay_new();
+    GtkWidget *fixed = gtk_fixed_new();
+    gtk_container_add(GTK_CONTAINER(overlay), vbox);
+    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), fixed);
+    gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(overlay), fixed, TRUE);
+    gtk_container_add(GTK_CONTAINER(win), overlay);
     if (!(c->u1 & VELA_WIN_HIDDEN)) {
         gtk_widget_show_all(win);
     } else {
+        gtk_widget_show(overlay);
         gtk_widget_show(vbox);
+        gtk_widget_show(fixed);
         gtk_widget_show(GTK_WIDGET(wv));
         gtk_widget_realize(win);
     }
@@ -694,6 +720,7 @@ static void do_window_create(void *arg) {
     pthread_mutex_lock(&host->lock);
     slot->window = win;
     slot->vbox = vbox;
+    slot->fixed = fixed;
     slot->menubar = NULL;
     slot->webview = wv;
     pthread_mutex_unlock(&host->lock);
@@ -2146,4 +2173,125 @@ int32_t vela_platform_emit_second_instance(uint64_t h, const char *utf8_args) {
     }
     vela_platform_wake(h);
     return fail_err(VELA_OK, "");
+}
+
+static void do_child_webview_attach(void *arg) {
+    VelaLinuxCall *c = (VelaLinuxCall *)arg;
+    VelaHostState *host = c->host;
+    pthread_mutex_lock(&host->lock);
+    VelaWinSlot *parent = find_win_locked(host, c->wid);
+    GtkWidget *fixed = (parent && parent->active) ? parent->fixed : NULL;
+    VelaChildWebViewSlot *slot = NULL;
+    if (fixed) {
+        for (uint32_t i = 0; i < 32; i++) {
+            if (!host->children[i].active) { slot = &host->children[i]; break; }
+        }
+    }
+    if (!fixed) {
+        pthread_mutex_unlock(&host->lock);
+        fail_err(VELA_ERR_INVALID_HANDLE, "invalid parent window");
+        c->out_u64 = 0;
+        return;
+    }
+    if (!slot) {
+        pthread_mutex_unlock(&host->lock);
+        fail_err(VELA_ERR_QUEUE_FULL, "max child webviews reached");
+        c->out_u64 = 0;
+        return;
+    }
+    uint64_t cid = host->next_child_id++;
+    slot->child_id = cid;
+    slot->parent_window_id = c->wid;
+    slot->active = 1;
+    slot->webview = NULL;
+    pthread_mutex_unlock(&host->lock);
+
+    WebKitWebContext *ctx = webkit_web_context_new_ephemeral();
+    GtkWidget *cwv = GTK_WIDGET(g_object_new(WEBKIT_TYPE_WEB_VIEW, "web-context", ctx, NULL));
+    g_object_unref(ctx);
+    gtk_widget_set_size_request(cwv, c->i3, c->i4);
+    gtk_fixed_put(GTK_FIXED(fixed), cwv, c->i1, c->i2);
+    gtk_widget_show(cwv);
+    if (c->s1 && (strncmp(c->s1, "about:blank", 11) == 0 || strncmp(c->s1, "vela://", 7) == 0)) {
+        webkit_web_view_load_uri(WEBKIT_WEB_VIEW(cwv), c->s1);
+    }
+    pthread_mutex_lock(&host->lock);
+    slot->webview = cwv;
+    pthread_mutex_unlock(&host->lock);
+    fail_err(VELA_OK, "");
+    c->out_u64 = cid;
+}
+
+uint64_t vela_child_webview_attach(uint64_t h, uint64_t parent_wid, int32_t x, int32_t y, int32_t w, int32_t ht, const char *url) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return 0; }
+    if (!is_main_thread(host)) { fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required"); return 0; }
+    if (!host->gtk_ready) { fail_err(VELA_ERR_UNSUPPORTED, "GTK display unavailable"); return 0; }
+    if (w <= 0 || ht <= 0) { fail_err(VELA_ERR_INVALID_ARG, "child dimensions <= 0"); return 0; }
+    VelaLinuxCall c = {0};
+    c.host = host; c.wid = parent_wid; c.i1 = x; c.i2 = y; c.i3 = w; c.i4 = ht; c.s1 = url;
+    gtk_run_sync(host, do_child_webview_attach, &c);
+    return c.out_u64;
+}
+
+static void do_child_webview_set_bounds(void *arg) {
+    VelaLinuxCall *c = (VelaLinuxCall *)arg;
+    VelaHostState *host = c->host;
+    pthread_mutex_lock(&host->lock);
+    GtkWidget *cwv = NULL;
+    uint64_t pwid = 0;
+    for (uint32_t i = 0; i < 32; i++) {
+        if (host->children[i].active && host->children[i].child_id == c->wid) {
+            cwv = host->children[i].webview;
+            pwid = host->children[i].parent_window_id;
+            break;
+        }
+    }
+    VelaWinSlot *parent = find_win_locked(host, pwid);
+    GtkWidget *fixed = (parent && parent->active) ? parent->fixed : NULL;
+    pthread_mutex_unlock(&host->lock);
+    if (!cwv || !fixed) { c->rc = fail_err(VELA_ERR_INVALID_HANDLE, "invalid child webview"); return; }
+    gtk_fixed_move(GTK_FIXED(fixed), cwv, c->i1, c->i2);
+    gtk_widget_set_size_request(cwv, c->i3, c->i4);
+    c->rc = fail_err(VELA_OK, "");
+}
+
+int32_t vela_child_webview_set_bounds(uint64_t h, uint64_t cid, int32_t x, int32_t y, int32_t w, int32_t ht) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    if (w <= 0 || ht <= 0) return fail_err(VELA_ERR_INVALID_ARG, "child dimensions <= 0");
+    VelaLinuxCall c = {0};
+    c.host = host; c.wid = cid; c.i1 = x; c.i2 = y; c.i3 = w; c.i4 = ht;
+    gtk_run_sync(host, do_child_webview_set_bounds, &c);
+    return c.rc;
+}
+
+static void do_child_webview_detach(void *arg) {
+    VelaLinuxCall *c = (VelaLinuxCall *)arg;
+    VelaHostState *host = c->host;
+    pthread_mutex_lock(&host->lock);
+    GtkWidget *cwv = NULL;
+    for (uint32_t i = 0; i < 32; i++) {
+        if (host->children[i].active && host->children[i].child_id == c->wid) {
+            host->children[i].active = 0;
+            cwv = host->children[i].webview;
+            host->children[i].webview = NULL;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&host->lock);
+    if (!cwv) { c->rc = fail_err(VELA_ERR_INVALID_HANDLE, "invalid child webview"); return; }
+    gtk_widget_destroy(cwv);
+    c->rc = fail_err(VELA_OK, "");
+}
+
+int32_t vela_child_webview_detach(uint64_t h, uint64_t cid) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    VelaLinuxCall c = {0};
+    c.host = host; c.wid = cid;
+    gtk_run_sync(host, do_child_webview_detach, &c);
+    return c.rc;
 }

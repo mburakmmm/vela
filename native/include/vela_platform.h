@@ -208,6 +208,11 @@ VELA_API int32_t vela_shortcut_unregister(uint64_t host_handle, uint32_t shortcu
 VELA_API int32_t vela_platform_emit_deep_link(uint64_t host_handle, const char *utf8_url);
 VELA_API int32_t vela_platform_emit_second_instance(uint64_t host_handle, const char *utf8_args);
 
+/* v0.20 Multi-WebView child embedding hooks (caller thread: OS main thread). */
+VELA_API uint64_t vela_child_webview_attach(uint64_t host_handle, uint64_t parent_window_id, int32_t x, int32_t y, int32_t w, int32_t h, const char *url);
+VELA_API int32_t vela_child_webview_set_bounds(uint64_t host_handle, uint64_t child_id, int32_t x, int32_t y, int32_t w, int32_t h);
+VELA_API int32_t vela_child_webview_detach(uint64_t host_handle, uint64_t child_id);
+
 #ifdef __cplusplus
 }
 #endif

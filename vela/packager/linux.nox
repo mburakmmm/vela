@@ -132,3 +132,81 @@ def package_linux_deb(pkg_name: str, version: str, app_id: str, binary_path: str
 
     _rm_tree_lin(stage_dir)
     return out_deb
+
+def package_linux_rpm(pkg_name: str, version: str, app_id: str, binary_path: str, out_dir: str, arch: str = "x86_64", shim_path: str = "") -> str:
+    if len(nox.strings.trim(pkg_name)) == 0 or len(nox.strings.trim(version)) == 0 or len(nox.strings.trim(app_id)) == 0:
+        raise VelaError(ERR_INVALID_CONFIG, "pkg_name, version, and app_id required for .rpm package")
+    if nox.strings.contains(pkg_name, "..") or nox.strings.contains(pkg_name, "/"):
+        raise VelaError(ERR_INVALID_CONFIG, "invalid pkg_name for .rpm package")
+    if not nox.fs.is_file(binary_path):
+        raise VelaError(ERR_INVALID_CONFIG, "linux binary not found: " + binary_path)
+    if not nox.fs.is_file("/usr/bin/rpmbuild"):
+        raise VelaError(ERR_UNSUPPORTED, "/usr/bin/rpmbuild unavailable on this host")
+
+    low: str = nox.strings.lower(pkg_name)
+    rpm_ver: str = nox.strings.replace(nox.strings.trim(version), "-", ".")
+    _ensure_dir_lin(out_dir)
+    abs_out: str = nox.path.canonicalize(out_dir)
+    stage: str = nox.path.join(abs_out, low + "_" + rpm_ver + "_rpm_stage")
+    _rm_tree_lin(stage)
+    _ensure_dir_lin(nox.path.join(stage, "BUILD"))
+    _ensure_dir_lin(nox.path.join(stage, "RPMS"))
+    _ensure_dir_lin(nox.path.join(stage, "SOURCES"))
+    _ensure_dir_lin(nox.path.join(stage, "SPECS"))
+    _ensure_dir_lin(nox.path.join(stage, "SRPMS"))
+
+    src_bin: str = nox.path.join(nox.path.join(stage, "SOURCES"), low)
+    nox.fs.copy(binary_path, src_bin)
+    nox.fs.write_string_atomic(nox.path.join(nox.path.join(stage, "SOURCES"), low + ".desktop"), render_desktop_entry(pkg_name, app_id, low))
+
+    shim_install: str = ""
+    shim_file_entry: str = ""
+    if len(nox.strings.trim(shim_path)) > 0:
+        if not nox.fs.is_file(shim_path):
+            _rm_tree_lin(stage)
+            raise VelaError(ERR_INVALID_CONFIG, "linux shim not found: " + shim_path)
+        nox.fs.copy(shim_path, nox.path.join(nox.path.join(stage, "SOURCES"), "libvela_linux.so"))
+        shim_install = "mkdir -p %{buildroot}/usr/lib/" + low + "\ninstall -m 0755 %{_sourcedir}/libvela_linux.so %{buildroot}/usr/lib/" + low + "/libvela_linux.so\n"
+        shim_file_entry = "/usr/lib/" + low + "/libvela_linux.so\n"
+
+    spec_body: str = "%define _build_id_links none\n" + "%global debug_package %{nil}\n" + "AutoReqProv: no\n" + render_rpm_spec(pkg_name, rpm_ver, arch)
+    # Inject %install before %files
+    install_blk: str = "%install\nrm -rf %{buildroot}\nmkdir -p %{buildroot}/usr/bin %{buildroot}/usr/share/applications\ninstall -m 0755 %{_sourcedir}/" + low + " %{buildroot}/usr/bin/" + low + "\ninstall -m 0644 %{_sourcedir}/" + low + ".desktop %{buildroot}/usr/share/applications/" + low + ".desktop\n" + shim_install + "\n%files\n"
+    spec_body = nox.strings.replace(spec_body, "%files\n", install_blk)
+    if len(shim_file_entry) > 0:
+        spec_body = spec_body + shim_file_entry
+
+    spec_path: str = nox.path.join(nox.path.join(stage, "SPECS"), low + ".spec")
+    nox.fs.write_string_atomic(spec_path, spec_body)
+
+    try:
+        cmd: Command = Command("/usr/bin/rpmbuild")
+        cmd.arg_list(["-bb", "--nodeps", "--define", "_topdir " + stage, spec_path])
+        out: Output = cmd.run()
+        if not out.success():
+            _rm_tree_lin(stage)
+            raise VelaError(ERR_PLATFORM, "rpmbuild failed: " + out.stdout + " " + out.stderr)
+    except ProcessError as pe:
+        _rm_tree_lin(stage)
+        raise VelaError(ERR_PLATFORM, "rpmbuild invocation error: " + str(pe))
+
+    rpms_arch_dir: str = nox.path.join(nox.path.join(stage, "RPMS"), arch)
+    built_rpm: str = ""
+    if nox.fs.is_dir(rpms_arch_dir):
+        items: list[str] = nox.fs.read_dir(rpms_arch_dir)
+        k: int = 0
+        while k < len(items):
+            if nox.strings.ends_with(items[k], ".rpm"):
+                built_rpm = nox.path.join(rpms_arch_dir, items[k])
+                break
+            k = k + 1
+    if len(built_rpm) == 0 or not nox.fs.is_file(built_rpm):
+        _rm_tree_lin(stage)
+        raise VelaError(ERR_PLATFORM, "rpmbuild produced no .rpm under " + rpms_arch_dir)
+
+    out_rpm: str = nox.path.join(out_dir, low + "-" + rpm_ver + "-1." + arch + ".rpm")
+    if nox.fs.is_file(out_rpm):
+        nox.fs.remove_file(out_rpm)
+    nox.fs.copy(built_rpm, out_rpm)
+    _rm_tree_lin(stage)
+    return out_rpm

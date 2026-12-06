@@ -142,6 +142,9 @@ int main(void) {
     assert(vela_notification_send(0ULL, "t", "b", 0) == VELA_ERR_INVALID_HANDLE);
     assert(vela_keychain_has(0ULL, "s", "a") < 0);
     assert(vela_shortcut_unregister(0ULL, 1u) == VELA_ERR_INVALID_HANDLE);
+    assert(vela_child_webview_attach(0ULL, 1ULL, 0, 0, 100, 100, "about:blank") == 0ULL);
+    assert(vela_child_webview_set_bounds(0ULL, 1ULL, 0, 0, 100, 100) == VELA_ERR_INVALID_HANDLE);
+    assert(vela_child_webview_detach(0ULL, 1ULL) == VELA_ERR_INVALID_HANDLE);
 
     assert(vela_window_destroy(host, 1ULL) == VELA_ERR_INVALID_HANDLE);
 

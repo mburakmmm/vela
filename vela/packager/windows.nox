@@ -108,3 +108,78 @@ def package_windows_msi(app_name: str, version: str, upgrade_guid: str, exe_path
     if not nox.fs.is_file(msi_path):
         raise VelaError(ERR_PLATFORM, "WiX light.exe completed without producing " + msi_path)
     return msi_path
+
+def find_nsis_tool() -> str:
+    c1: str = "C:\\Program Files (x86)\\NSIS\\makensis.exe"
+    if nox.fs.is_file(c1):
+        return c1
+    c2: str = "C:\\Program Files\\NSIS\\makensis.exe"
+    if nox.fs.is_file(c2):
+        return c2
+    try:
+        path_env: str = nox.os.getenv("PATH")
+        dirs: list[str] = nox.strings.split(path_env, ";")
+        i: int = 0
+        while i < len(dirs):
+            d: str = nox.strings.trim(dirs[i])
+            i = i + 1
+            if len(d) > 0:
+                cand: str = nox.path.join(d, "makensis.exe")
+                if nox.fs.is_file(cand):
+                    return cand
+    except nox.os.OsError:
+        pass
+    return ""
+
+def package_windows_nsis(app_name: str, version: str, exe_path: str, shim_path: str, out_dir: str, icon_path: str = "") -> str:
+    if len(nox.strings.trim(app_name)) == 0 or len(nox.strings.trim(version)) == 0:
+        raise VelaError(ERR_INVALID_CONFIG, "app_name and version required for NSIS packaging")
+    if not nox.fs.is_file(exe_path):
+        raise VelaError(ERR_INVALID_CONFIG, "Windows binary not found for NSIS packaging: " + exe_path)
+    makensis_exe: str = find_nsis_tool()
+    if len(makensis_exe) == 0:
+        raise VelaError(ERR_PLATFORM, "NSIS makensis.exe not found on PATH")
+    if not nox.fs.is_dir(out_dir):
+        nox.fs.create_dir(out_dir)
+
+    staged_exe_name: str = app_name + ".exe"
+    staged_exe_path: str = nox.path.join(out_dir, staged_exe_name)
+    do_copy_exe: bool = True
+    if nox.fs.is_file(staged_exe_path) and nox.path.canonicalize(exe_path) == nox.path.canonicalize(staged_exe_path):
+        do_copy_exe = False
+    if do_copy_exe:
+        nox.fs.copy(exe_path, staged_exe_path)
+
+    shim_line: str = ""
+    trimmed_shim: str = nox.strings.trim(shim_path)
+    if len(trimmed_shim) > 0:
+        if not nox.fs.is_file(trimmed_shim):
+            raise VelaError(ERR_INVALID_CONFIG, "Windows shim DLL not found for NSIS packaging: " + trimmed_shim)
+        nox.fs.copy(trimmed_shim, nox.path.join(out_dir, "vela_windows.dll"))
+        shim_line = "  File \"vela_windows.dll\"\n"
+
+    icon_name: str = ""
+    if len(nox.strings.trim(icon_path)) > 0:
+        if not nox.fs.is_file(icon_path):
+            raise VelaError(ERR_INVALID_CONFIG, "icon_path not found: " + icon_path)
+        icon_name = app_name + ".ico"
+        nox.fs.copy(icon_path, nox.path.join(out_dir, icon_name))
+
+    script: str = render_nsis_script(app_name, version, staged_exe_name, icon_name)
+    if len(shim_line) > 0:
+        script = nox.strings.replace(script, "  File \"" + staged_exe_name + "\"\n", "  File \"" + staged_exe_name + "\"\n" + shim_line)
+
+    nsi_path: str = nox.path.join(out_dir, app_name + ".nsi")
+    out_setup: str = nox.path.join(out_dir, app_name + "-" + version + "-setup.exe")
+    nox.fs.write_string_atomic(nsi_path, script)
+    try:
+        cmd: Command = Command(makensis_exe)
+        cmd.arg(nsi_path)
+        out: Output = cmd.run()
+        if not out.success():
+            raise VelaError(ERR_PLATFORM, "makensis.exe failed: " + out.stdout + " " + out.stderr)
+    except ProcessError as pe:
+        raise VelaError(ERR_PLATFORM, "NSIS invocation failed: " + str(pe))
+    if not nox.fs.is_file(out_setup):
+        raise VelaError(ERR_PLATFORM, "makensis.exe completed without producing " + out_setup)
+    return out_setup

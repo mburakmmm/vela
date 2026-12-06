@@ -90,5 +90,12 @@ nox.test.assert_true(done_h.ok, "WebKitGTK received valid Wire 1 echo from Nox")
 nox.test.assert_eq_int(echo_h.calls, 1, "app.echo called once")
 nox.test.assert_eq_str(echo_h.seen_origin, "vela://app", "platform-verified Linux origin")
 
+# Exercise Linux GTK menu bar + native child WebKitWebView embedding under Xvfb
+lin.set_app_menu("file_open\tOpen\to\t1\n---\t\t\t0\nquit\tQuit\tq\t1\n")
+cid: int = lin.attach_child_webview_native(rec.native_handle, 0, 0, 120, 120, "about:blank")
+nox.test.assert_true(cid > 0, "Linux GTK child WebKitWebView attached")
+lin.resize_child_webview_native(cid, 10, 10, 180, 160)
+lin.detach_child_webview_native(cid)
+
 app.shutdown()
 print("xvfb_webview_probe: PASS (origin=" + echo_h.seen_origin + ", nav_gen=" + str(echo_h.seen_nav_gen) + ")")

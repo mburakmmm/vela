@@ -42,6 +42,9 @@ extern def vela_webview_open_devtools(host_handle: int, window_id: int) -> i32 f
 extern def vela_menu_popup(host_handle: int, window_id: int, items_spec: str) -> i32 from "build/libvela_macos.dylib"
 extern def vela_single_instance_try_lock(host_handle: int, lock_id: str) -> i32 from "build/libvela_macos.dylib"
 extern def vela_single_instance_unlock(host_handle: int) -> i32 from "build/libvela_macos.dylib"
+extern def vela_child_webview_attach(host_handle: int, parent_window_id: int, x: i32, y: i32, w: i32, h: i32, url: str) -> int from "build/libvela_macos.dylib"
+extern def vela_child_webview_set_bounds(host_handle: int, child_id: int, x: i32, y: i32, w: i32, h: i32) -> i32 from "build/libvela_macos.dylib"
+extern def vela_child_webview_detach(host_handle: int, child_id: int) -> i32 from "build/libvela_macos.dylib"
 
 extern def vela_platform_wake(host_handle: int) -> i32 from "build/libvela_macos.dylib"
 extern def vela_platform_pump_once(host_handle: int, timeout_ms: i32) -> i32 from "build/libvela_macos.dylib"
@@ -262,3 +265,20 @@ class MacOSPlatformAdapter:
         payload: str = nox.ffi.cstr(vela_event_payload(self.host_handle))
         vela_event_ack(self.host_handle)
         return PlatformEvent(kind, wid, rid, ng, is_main, origin, payload)
+
+    def attach_child_webview_native(self, parent_handle: int, x: int, y: int, width: int, height: int, url: str = "about:blank") -> int:
+        cid: int = vela_child_webview_attach(self.host_handle, parent_handle, i32(x), i32(y), i32(width), i32(height), url)
+        rc: int = int(vela_last_error_code())
+        if cid == 0 or rc != 0:
+            _raise_platform_err("vela_child_webview_attach", rc)
+        return cid
+
+    def resize_child_webview_native(self, child_handle: int, x: int, y: int, width: int, height: int) -> None:
+        rc: int = int(vela_child_webview_set_bounds(self.host_handle, child_handle, i32(x), i32(y), i32(width), i32(height)))
+        if rc != 0:
+            _raise_platform_err("vela_child_webview_set_bounds", rc)
+
+    def detach_child_webview_native(self, child_handle: int) -> None:
+        rc: int = int(vela_child_webview_detach(self.host_handle, child_handle))
+        if rc != 0:
+            _raise_platform_err("vela_child_webview_detach", rc)

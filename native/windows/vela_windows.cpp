@@ -135,13 +135,21 @@ typedef struct {
     HANDLE h_thread;
 } VelaPtySlot;
 
+typedef struct {
+    uint64_t child_id;
+    uint64_t parent_window_id;
+    int32_t active;
+    HWND child_hwnd;
+} VelaChildWebViewSlot;
+
 typedef struct VelaHostState {
-    uint64_t magic, handle_id, next_window_id, next_request_id, next_pty_id;
+    uint64_t magic, handle_id, next_window_id, next_request_id, next_pty_id, next_child_id;
     int32_t closed, has_current, com_inited;
     DWORD main_thread_id;
     CRITICAL_SECTION lock;
     HMODULE wv2_loader;
     VelaWinSlot windows[VELA_MAX_WINDOWS];
+    VelaChildWebViewSlot children[32];
     VelaPtySlot ptys[VELA_MAX_PTYS];
     VelaPendingReq pending[VELA_MAX_PENDING_REQS];
     VelaQueuedEvent queue[VELA_EVENT_QUEUE_CAP], current_event;
@@ -300,6 +308,14 @@ static void destroy_slot_locked(VelaHostState *host, VelaWinSlot *slot) {
     if (slot->controller) { slot->controller->Close(); slot->controller->Release(); slot->controller = NULL; }
     if (slot->env) { slot->env->Release(); slot->env = NULL; }
 #endif
+    for (uint32_t ci = 0; ci < 32; ci++) {
+        if (host->children[ci].active && host->children[ci].parent_window_id == wid) {
+            HWND chw = host->children[ci].child_hwnd;
+            host->children[ci].active = 0;
+            host->children[ci].child_hwnd = NULL;
+            if (chw) DestroyWindow(chw);
+        }
+    }
     HWND hwnd = slot->hwnd;
     slot->hwnd = NULL;
     if (hwnd) {
@@ -691,6 +707,7 @@ VELA_API uint64_t vela_platform_create(uint32_t expected_abi) {
     g_host->next_window_id = 1;
     g_host->next_request_id = 1;
     g_host->next_pty_id = 1;
+    g_host->next_child_id = 1;
     g_host->main_thread_id = GetCurrentThreadId();
     g_host->dbg_veh = AddVectoredExceptionHandler(1, vela_win_dbg_print_veh);
     InitializeCriticalSection(&g_host->lock);
@@ -2101,6 +2118,81 @@ VELA_API int32_t vela_platform_emit_second_instance(uint64_t h, const char *utf8
         return fail_err(VELA_ERR_QUEUE_FULL, "event queue full");
     }
     vela_platform_wake(h);
+    return fail_err(VELA_OK, "");
+}
+
+VELA_API uint64_t vela_child_webview_attach(uint64_t h, uint64_t parent_wid, int32_t x, int32_t y, int32_t w, int32_t ht, const char *url) {
+    (void)url;
+    VelaHostState *host = lookup_host(h);
+    if (!host) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return 0; }
+    if (!is_main_thread(host)) { fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required"); return 0; }
+    if (w <= 0 || ht <= 0) { fail_err(VELA_ERR_INVALID_ARG, "child dimensions <= 0"); return 0; }
+    EnterCriticalSection(&host->lock);
+    VelaWinSlot *parent = find_win_locked(host, parent_wid);
+    HWND phwnd = (parent && parent->hwnd) ? parent->hwnd : NULL;
+    VelaChildWebViewSlot *slot = NULL;
+    if (phwnd) {
+        for (uint32_t i = 0; i < 32; i++) {
+            if (!host->children[i].active) { slot = &host->children[i]; break; }
+        }
+    }
+    if (!phwnd) { LeaveCriticalSection(&host->lock); fail_err(VELA_ERR_INVALID_HANDLE, "invalid parent window"); return 0; }
+    if (!slot) { LeaveCriticalSection(&host->lock); fail_err(VELA_ERR_QUEUE_FULL, "max child webviews reached"); return 0; }
+    uint64_t cid = host->next_child_id++;
+    slot->child_id = cid;
+    slot->parent_window_id = parent_wid;
+    slot->active = 1;
+    slot->child_hwnd = NULL;
+    LeaveCriticalSection(&host->lock);
+
+    HWND chw = CreateWindowExW(0, L"STATIC", L"VelaChildWebView", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, x, y, w, ht, phwnd, NULL, GetModuleHandleW(NULL), NULL);
+    if (!chw) {
+        EnterCriticalSection(&host->lock);
+        slot->active = 0;
+        LeaveCriticalSection(&host->lock);
+        fail_err(VELA_ERR_PLATFORM, "CreateWindowExW child failed");
+        return 0;
+    }
+    EnterCriticalSection(&host->lock);
+    slot->child_hwnd = chw;
+    LeaveCriticalSection(&host->lock);
+    fail_err(VELA_OK, "");
+    return cid;
+}
+
+VELA_API int32_t vela_child_webview_set_bounds(uint64_t h, uint64_t cid, int32_t x, int32_t y, int32_t w, int32_t ht) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    if (w <= 0 || ht <= 0) return fail_err(VELA_ERR_INVALID_ARG, "child dimensions <= 0");
+    EnterCriticalSection(&host->lock);
+    HWND chw = NULL;
+    for (uint32_t i = 0; i < 32; i++) {
+        if (host->children[i].active && host->children[i].child_id == cid) { chw = host->children[i].child_hwnd; break; }
+    }
+    LeaveCriticalSection(&host->lock);
+    if (!chw) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid child webview");
+    MoveWindow(chw, x, y, w, ht, TRUE);
+    return fail_err(VELA_OK, "");
+}
+
+VELA_API int32_t vela_child_webview_detach(uint64_t h, uint64_t cid) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    EnterCriticalSection(&host->lock);
+    HWND chw = NULL;
+    for (uint32_t i = 0; i < 32; i++) {
+        if (host->children[i].active && host->children[i].child_id == cid) {
+            host->children[i].active = 0;
+            chw = host->children[i].child_hwnd;
+            host->children[i].child_hwnd = NULL;
+            break;
+        }
+    }
+    LeaveCriticalSection(&host->lock);
+    if (!chw) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid child webview");
+    DestroyWindow(chw);
     return fail_err(VELA_OK, "");
 }
 

@@ -78,10 +78,18 @@ typedef struct {
 } VelaShortcutSlot;
 
 typedef struct {
-    uint64_t magic, handle_id, next_window_id, next_request_id, next_pty_id;
+    uint64_t child_id;
+    uint64_t parent_window_id;
+    int32_t active;
+    void *wk_webview;
+} VelaChildWebViewSlot;
+
+typedef struct {
+    uint64_t magic, handle_id, next_window_id, next_request_id, next_pty_id, next_child_id;
     int32_t closed, has_current, wake_posted;
     pthread_mutex_t lock;
     VelaWinSlot windows[VELA_MAX_WINDOWS];
+    VelaChildWebViewSlot children[32];
     VelaPtySlot ptys[VELA_MAX_PTYS];
     VelaPendingReq pending[VELA_MAX_PENDING_REQS];
     VelaQueuedEvent queue[VELA_EVENT_QUEUE_CAP];
@@ -338,6 +346,17 @@ static void destroy_slot_locked(VelaHostState *host, VelaWinSlot *s) {
             memset(&host->pending[i], 0, sizeof(host->pending[i]));
         }
     }
+    for (uint32_t ci = 0; ci < 32; ci++) {
+        if (host->children[ci].active && host->children[ci].parent_window_id == wid) {
+            void *cw = host->children[ci].wk_webview;
+            host->children[ci].active = 0;
+            host->children[ci].wk_webview = NULL;
+            if (cw) {
+                WKWebView *cwv = (__bridge_transfer WKWebView *)cw;
+                if ([NSThread isMainThread]) [cwv removeFromSuperview];
+            }
+        }
+    }
     if (s->wk_webview) { WKWebView *w = (__bridge_transfer WKWebView *)s->wk_webview; [w.configuration.userContentController removeScriptMessageHandlerForName:@"vela"]; w.navigationDelegate = nil; s->wk_webview = NULL; }
     if (s->ns_window) { NSWindow *w = (__bridge_transfer NSWindow *)s->ns_window; w.delegate = nil; [w orderOut:nil]; [w close]; s->ns_window = NULL; }
     if (s->delegate_bridge) { VelaBridge *b = (__bridge_transfer VelaBridge *)s->delegate_bridge; b.host = NULL; s->delegate_bridge = NULL; }
@@ -376,7 +395,7 @@ uint64_t vela_platform_create(uint32_t abi) {
     if (g_host && !g_host->closed) { pthread_mutex_unlock(&g_host_lock); fail_err(VELA_ERR_PLATFORM, "host active"); return 0; }
     VelaHostState *h = (VelaHostState *)calloc(1, sizeof(VelaHostState));
     if (!h) { pthread_mutex_unlock(&g_host_lock); fail_err(VELA_ERR_PLATFORM, "oom"); return 0; }
-    h->magic = VELA_HOST_MAGIC; h->handle_id = g_next_host_id++; h->next_window_id = 1; h->next_request_id = 1; h->next_pty_id = 1; h->lock_fd = -1;
+    h->magic = VELA_HOST_MAGIC; h->handle_id = g_next_host_id++; h->next_window_id = 1; h->next_request_id = 1; h->next_pty_id = 1; h->next_child_id = 1; h->lock_fd = -1;
     pthread_mutex_init(&h->lock, NULL);
     free(g_host); g_host = h;
     uint64_t id = h->handle_id;
@@ -1688,5 +1707,91 @@ int32_t vela_platform_emit_second_instance(uint64_t h, const char *utf8_args) {
         return fail_err(VELA_ERR_QUEUE_FULL, "event queue full");
     }
     vela_platform_wake(h);
+    return fail_err(VELA_OK, "");
+}
+
+uint64_t vela_child_webview_attach(uint64_t h, uint64_t parent_wid, int32_t x, int32_t y, int32_t w, int32_t ht, const char *url) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) { fail_err(VELA_ERR_INVALID_HANDLE, "invalid host"); return 0; }
+    if (![NSThread isMainThread]) { fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required"); return 0; }
+    if (w <= 0 || ht <= 0) { fail_err(VELA_ERR_INVALID_ARG, "child dimensions <= 0"); return 0; }
+    @autoreleasepool {
+        pthread_mutex_lock(&host->lock);
+        VelaWinSlot *parent = find_win_locked(host, parent_wid);
+        NSWindow *pwin = (parent && parent->ns_window) ? (__bridge NSWindow *)parent->ns_window : nil;
+        VelaChildWebViewSlot *slot = NULL;
+        if (pwin) {
+            for (uint32_t i = 0; i < 32; i++) {
+                if (!host->children[i].active) { slot = &host->children[i]; break; }
+            }
+        }
+        if (!pwin) { pthread_mutex_unlock(&host->lock); fail_err(VELA_ERR_INVALID_HANDLE, "invalid parent window"); return 0; }
+        if (!slot) { pthread_mutex_unlock(&host->lock); fail_err(VELA_ERR_QUEUE_FULL, "max child webviews reached"); return 0; }
+        uint64_t cid = host->next_child_id++;
+        slot->child_id = cid;
+        slot->parent_window_id = parent_wid;
+        slot->active = 1;
+        slot->wk_webview = NULL;
+        pthread_mutex_unlock(&host->lock);
+
+        WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
+        cfg.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
+        WKWebView *cwv = [[WKWebView alloc] initWithFrame:NSMakeRect((CGFloat)x, (CGFloat)y, (CGFloat)w, (CGFloat)ht) configuration:cfg];
+        if (url && (strncmp(url, "about:blank", 11) == 0 || strncmp(url, "vela://", 7) == 0)) {
+            NSURL *u = [NSURL URLWithString:[NSString stringWithUTF8String:url]];
+            if (u) [cwv loadRequest:[NSURLRequest requestWithURL:u]];
+        }
+        if (pwin.contentView) {
+            [pwin.contentView addSubview:cwv];
+        }
+        pthread_mutex_lock(&host->lock);
+        slot->wk_webview = (void *)CFBridgingRetain(cwv);
+        pthread_mutex_unlock(&host->lock);
+        fail_err(VELA_OK, "");
+        return cid;
+    }
+}
+
+int32_t vela_child_webview_set_bounds(uint64_t h, uint64_t cid, int32_t x, int32_t y, int32_t w, int32_t ht) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (![NSThread isMainThread]) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    if (w <= 0 || ht <= 0) return fail_err(VELA_ERR_INVALID_ARG, "child dimensions <= 0");
+    @autoreleasepool {
+        pthread_mutex_lock(&host->lock);
+        WKWebView *cwv = nil;
+        for (uint32_t i = 0; i < 32; i++) {
+            if (host->children[i].active && host->children[i].child_id == cid) {
+                cwv = host->children[i].wk_webview ? (__bridge WKWebView *)host->children[i].wk_webview : nil;
+                break;
+            }
+        }
+        pthread_mutex_unlock(&host->lock);
+        if (!cwv) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid child webview");
+        [cwv setFrame:NSMakeRect((CGFloat)x, (CGFloat)y, (CGFloat)w, (CGFloat)ht)];
+    }
+    return fail_err(VELA_OK, "");
+}
+
+int32_t vela_child_webview_detach(uint64_t h, uint64_t cid) {
+    VelaHostState *host = lookup_host(h);
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (![NSThread isMainThread]) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    @autoreleasepool {
+        pthread_mutex_lock(&host->lock);
+        void *cw = NULL;
+        for (uint32_t i = 0; i < 32; i++) {
+            if (host->children[i].active && host->children[i].child_id == cid) {
+                host->children[i].active = 0;
+                cw = host->children[i].wk_webview;
+                host->children[i].wk_webview = NULL;
+                break;
+            }
+        }
+        pthread_mutex_unlock(&host->lock);
+        if (!cw) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid child webview");
+        WKWebView *cwv = (__bridge_transfer WKWebView *)cw;
+        [cwv removeFromSuperview];
+    }
     return fail_err(VELA_OK, "");
 }

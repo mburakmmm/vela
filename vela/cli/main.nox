@@ -17,10 +17,10 @@ from vela.codegen.embed import write_or_check_embedded_assets
 from vela.codegen.generator import write_or_check_bindings
 from vela.core.config import AppConfig, parse_app_config_json
 from vela.core.errors import VelaError
-from vela.packager.linux import DEFAULT_LINUX_ICON_PATH, package_linux_deb, render_appimage_apprun, render_deb_control, render_desktop_entry, render_rpm_spec
+from vela.packager.linux import DEFAULT_LINUX_ICON_PATH, package_linux_deb, package_linux_rpm, render_appimage_apprun, render_deb_control, render_desktop_entry, render_rpm_spec
 from vela.packager.macos import DEFAULT_MACOS_ICON_PATH, MacOSBundleSpec, create_macos_dmg, package_macos_app, resolve_macos_icon_path, sign_macos_bundle, verify_macos_dmg, verify_macos_signature
 from vela.packager.sbom import write_sbom_bundle
-from vela.packager.windows import DEFAULT_WINDOWS_ICON_PATH, find_wix_tool, package_windows_msi, render_nsis_script, render_windows_manifest, render_wix_msi_manifest, render_wix_v3_msi_manifest
+from vela.packager.windows import DEFAULT_WINDOWS_ICON_PATH, find_nsis_tool, find_wix_tool, package_windows_msi, package_windows_nsis, render_nsis_script, render_windows_manifest, render_wix_msi_manifest, render_wix_v3_msi_manifest
 from vela.plugin.registry import OfficialPluginEntry, add_plugin_to_project, list_project_plugins, official_plugin_catalog, remove_plugin_from_project, set_plugin_enabled
 from vela.plugin.sdk import PluginAuditReport, VelaPluginSpec, audit_plugin_manifest, parse_plugin_manifest_json, scaffold_plugin_package
 from vela.services.fs import FsScope
@@ -537,6 +537,13 @@ def _cmd_package(argc: int) -> int:
             win_icon_src: str = nox.strings.trim(icon_path)
             if len(win_icon_src) == 0 and nox.fs.is_file(DEFAULT_WINDOWS_ICON_PATH):
                 win_icon_src = DEFAULT_WINDOWS_ICON_PATH
+            win_shim_n: str = nox.strings.trim(shim_path)
+            if len(win_shim_n) == 0 and nox.fs.is_file("build/vela_windows.dll"):
+                win_shim_n = "build/vela_windows.dll"
+            if nox.fs.is_file(bin_path) and len(find_nsis_tool()) > 0:
+                nsis_out: str = package_windows_nsis(name, version, bin_path, win_shim_n, out_dir, win_icon_src)
+                print("vela package: created " + nsis_out)
+                return 0
             win_icon_name: str = ""
             if len(win_icon_src) > 0:
                 if not nox.fs.is_file(win_icon_src):
@@ -545,7 +552,7 @@ def _cmd_package(argc: int) -> int:
                 nox.fs.copy(win_icon_src, nox.path.join(out_dir, win_icon_name))
             nox.fs.write_string_atomic(nox.path.join(out_dir, name + ".manifest"), render_windows_manifest(name, version))
             nox.fs.write_string_atomic(nox.path.join(out_dir, name + ".nsi"), render_nsis_script(name, version, name + ".exe", win_icon_name))
-            print("vela package: generated Windows manifest + NSIS script in " + out_dir + " (Windows installer execution NOT VERIFIED)")
+            print("vela package: generated Windows manifest + NSIS script in " + out_dir + " (makensis.exe or binary unavailable on host)")
             return 0
         if fmt == "windows-msi":
             if not nox.fs.is_dir(out_dir):
@@ -584,8 +591,15 @@ def _cmd_package(argc: int) -> int:
         if fmt == "linux-rpm":
             if not nox.fs.is_dir(out_dir):
                 nox.fs.create_dir(out_dir)
+            if nox.fs.is_file("/usr/bin/rpmbuild") and nox.fs.is_file(bin_path):
+                rpm_shim: str = nox.strings.trim(shim_path)
+                if len(rpm_shim) == 0 and nox.fs.is_file("build/libvela_linux.so"):
+                    rpm_shim = "build/libvela_linux.so"
+                rpm_out: str = package_linux_rpm(name, version, bundle_id, bin_path, out_dir, "x86_64", rpm_shim)
+                print("vela package: created " + rpm_out)
+                return 0
             nox.fs.write_string_atomic(nox.path.join(out_dir, name + ".spec"), render_rpm_spec(name, version, "x86_64"))
-            print("vela package: generated Linux RPM spec in " + out_dir + " (Linux RPM build NOT VERIFIED)")
+            print("vela package: generated Linux RPM spec in " + out_dir + " (rpmbuild or binary unavailable on host)")
             return 0
         if fmt == "linux-appimage":
             if not nox.fs.is_dir(out_dir):

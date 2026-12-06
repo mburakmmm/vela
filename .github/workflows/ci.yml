@@ -259,8 +259,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Linux GTK3 / WebKitGTK 4.1 & Xvfb
-        run: sudo apt-get update && sudo apt-get install -y build-essential curl gdb pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev xvfb
+      - name: Install Linux GTK3 / WebKitGTK 4.1, Xvfb & RPM tools
+        run: sudo apt-get update && sudo apt-get install -y build-essential curl gdb pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev xvfb rpm
 
       - name: Setup Zig for wasm32-freestanding linking
         uses: mlugg/setup-zig@v2
@@ -317,6 +317,12 @@ jobs:
           sudo dpkg -i build/deb_out/velademo_0.20.0_amd64.deb
           test -f /usr/lib/velademo/libvela_linux.so
           /usr/bin/velademo version
+
+      - name: Build real Linux .rpm package and verify contents
+        run: |
+          ./build/vela package --format linux-rpm --name VelaDemo --version 0.20.0 --id dev.vela.demo --bin build/vela --shim build/libvela_linux.so --out-dir build/rpm_out
+          rpm -qip build/rpm_out/velademo-0.20.0-1.x86_64.rpm
+          rpm -qlp build/rpm_out/velademo-0.20.0-1.x86_64.rpm
 
   windows-native-abi:
     name: Windows Leaf Shim (Win32 + WebView2) & C ABI
@@ -378,3 +384,14 @@ jobs:
           $msi = Get-Item "build\msi_out\VelaDemo-0.20.0.msi"
           if ($msi.Length -le 0) { throw "Empty MSI installer" }
           Write-Host "MSI built: $($msi.FullName) ($($msi.Length) bytes)"
+
+      - name: Build real Windows NSIS .exe installer
+        shell: powershell
+        run: |
+          if (-not (Get-Command makensis.exe -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
+            choco install nsis -y --no-progress
+          }
+          .\build\vela.exe package --format windows-nsis --name VelaDemo --version 0.20.0 --bin build\vela.exe --shim build\vela_windows.dll --out-dir build\nsis_out
+          $exe = Get-Item "build\nsis_out\VelaDemo-0.20.0-setup.exe"
+          if (-not $exe -or $exe.Length -le 0) { throw "Missing or empty NSIS installer" }
+          Write-Host "NSIS built: $($exe.FullName) ($($exe.Length) bytes)"

@@ -1,0 +1,26 @@
+# Live macOS contract test verifying native Multi-WebView C ABI hooks:
+# attaches a child WKWebView inside an NSWindow, resizes it, detaches it,
+# and verifies cascade cleanup when destroying a parent window with an attached child.
+
+import nox.test
+from vela.platform.adapter import WIN_FLAG_EPHEMERAL_PROFILE, WIN_FLAG_HIDDEN, WIN_FLAG_RESIZABLE
+from vela.platform.macos.adapter import MacOSPlatformAdapter
+
+mac: MacOSPlatformAdapter = MacOSPlatformAdapter()
+mac.start()
+
+parent_id: int = mac.create_window("MultiWebView Parent", 640, 480, WIN_FLAG_HIDDEN + WIN_FLAG_RESIZABLE + WIN_FLAG_EPHEMERAL_PROFILE)
+nox.test.assert_true(parent_id > 0, "parent NSWindow created")
+
+c1: int = mac.attach_child_webview_native(parent_id, 0, 0, 220, 480, "about:blank")
+nox.test.assert_true(c1 > 0, "first child WKWebView attached")
+mac.resize_child_webview_native(c1, 10, 10, 260, 460)
+mac.detach_child_webview_native(c1)
+
+# Attach second child and let parent destroy cascade cleanup clean it up cleanly
+c2: int = mac.attach_child_webview_native(parent_id, 260, 0, 380, 480, "about:blank")
+nox.test.assert_true(c2 > 0, "second child WKWebView attached")
+
+mac.destroy_window(parent_id)
+mac.shutdown()
+print("macos_live_v020_child_webview_test: PASS")
