@@ -1532,6 +1532,23 @@ int32_t vela_notification_send(uint64_t h, const char *title, const char *body, 
     if (!title || !title[0]) return fail_err(VELA_ERR_INVALID_ARG, "title required");
     @autoreleasepool {
         if (![[NSBundle mainBundle] bundleIdentifier]) {
+            const char *allow_osa = getenv("VELA_ALLOW_OSASCRIPT_NOTIFY");
+            if (allow_osa && strcmp(allow_osa, "1") == 0) {
+                NSTask *task = [[NSTask alloc] init];
+                task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/osascript"];
+                task.arguments = @[
+                    @"-e",
+                    @"on run argv\n  display notification (item 2 of argv) with title (item 1 of argv)\nend run",
+                    @"--",
+                    [NSString stringWithUTF8String:title],
+                    [NSString stringWithUTF8String:(body ? body : "")]
+                ];
+                NSError *err = nil;
+                if (![task launchAndReturnError:&err]) {
+                    return fail_err(VELA_ERR_PLATFORM, "osascript notification launch failed");
+                }
+                return fail_err(VELA_OK, "");
+            }
             return fail_err(VELA_ERR_UNSUPPORTED, "macOS native notifications require a bundled .app bundleIdentifier");
         }
         (void)body;

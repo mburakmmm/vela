@@ -20,3 +20,8 @@ In P0–P4, `native/macos/vela_macos.m` (931 lines) + `native/include/vela_platf
 
 - Objective-C AppKit/WebKit delegation (`NSWindowDelegate`, `WKNavigationDelegate`, `WKURLSchemeHandler`, `WKScriptMessageHandlerWithReply`), Win32/WebView2 COM handlers, GTK3/WebKitGTK callbacks, and C ABI handle tables impose an irreducible native leaf floor (~400–550 executable LOC per OS backend).
 - **Important principle (`AGENTS.md §3`)**: We retain `>= 95%` as the aspirational Nox target while explicitly **rejecting** unsafe `lowlevel` hacks or moving business logic around solely to inflate LOC counts. Keeping 100% of app lifecycle, security policy, IPC, streaming, packaging, and CLI logic in Nox is the non-negotiable invariant; any final 1.0 gap across three combined native backends will remain documented under this ADR pending owner sign-off.
+
+## v0.20.0 Measurement & Nox FFI 2.0 Roadmap Note (2026-12-06)
+
+- After adding full 3-OS parity features (ConPTY/forkpty, Keychain/Credential Manager, Win32/GTK menus, GTK snapshot/key-press/secret-tool, NSApplication openURLs, DWM Mica/Acrylic, WebView2 PDF/preview) across all three native shims, combined 3-OS `measure-source --json` reads `prod_nox_loc: 11077` (`63.98%`), `prod_native_loc: 5681` (all 3 OS shims combined), `all_nox_pct: 71.22%`.
+- As Nox FFI 2.0 introduces native-stack execution and thread-affinity primitives (eliminating the dedicated GTK OS-thread trampoline and Objective-C/COM callback glue where safe), each OS leaf shim can shrink significantly back toward pure OS ABI wrappers, raising single-target and combined Nox source ratios without sacrificing C ABI safety.

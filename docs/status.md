@@ -463,4 +463,18 @@ Executed identical-contract release builds (`benchmarks/competitors/`) on `Mac16
   - Added `[data-vela-drag-region]` to [`bridge/vela_bridge.js`](../bridge/vela_bridge.js), created [`bridge/vela_sdk.js`](../bridge/vela_sdk.js) & [`bridge/vela_sdk.d.ts`](../bridge/vela_sdk.d.ts), and upgraded [`vela/cli/main.nox`](../vela/cli/main.nox) `_cmd_dev` to workspace-wide `ScopedFsWatcher`.
 - **4. Verification**:
   - **Local (macOS arm64 — PASS)**: `noxc check`, `node --check`, ASan/UBSan `vela_abi_test: PASS (ABI v1, caps=0xff)`, `noxc test tests/` -> `43 passed, 0 failed (43 total)` (including [`v019_tauri_parity_test.nox`](../tests/unit/v019_tauri_parity_test.nox) & [`macos_live_v019_parity_test.nox`](../tests/contract/macos_live_v019_parity_test.nox)), `noxc build -o build/vela vela/cli/main.nox` (`vela 0.19.0`), and `./build/vela measure-source --json` (`prod_nox_loc: 10004` / `63.53%`, `all_nox_pct: 70.71%`).
-  - **Windows & Linux CI Verification**: `PENDING CI RUN` (awaiting `origin/main` workflow results).
+  - **Windows & Linux CI Verification (COMPLETE — `CI` `47631977020` 6/6 PASS, `Security Gates` `47631976966` PASS, `Release Gate & Publish` `47632320637` 4/4 PASS)**:
+    - Windows `webview2_live_probe: PASS (origin=vela://app, nav_gen=2)` + `VelaDemo-0.19.0.msi (2260992 bytes)`; Linux `xvfb_webview_probe: PASS (origin=vela://app, nav_gen=2)` + `velademo_0.19.0_amd64.deb` (`dpkg -i` verified). Tagged & released `v0.19.0`.
+
+---
+
+## v0.20.0 Built-in SDK Commands, Custom Protocols, Binary Channels, Capability Globs & Multi-OS Parity (2026-12-06)
+
+- **1. Phase 1 — Built-in SDK Commands, Production Wiring & 3-OS GitHub Release (`1ecba0d`, `CI` `47633616016` 6/6 PASS)**:
+  - Added [`vela/core/builtin_commands.nox`](../vela/core/builtin_commands.nox), `WindowControlAdapter` / `MonitorSource`, `OfficialPluginServices.use_production_backends`, `bind_{macos,windows,linux}_plugin_services`, and 3-OS packaging in [`.github/workflows/release.yml`](../.github/workflows/release.yml).
+- **2. Phase 2 — Custom Protocols, Binary Channels, Capabilities, Deep-Link C ABI & Unified Build/Dev (`408c154`, `CI` `47635121259` 6/6 PASS)**:
+  - Added [`vela/assets/protocol.nox`](../vela/assets/protocol.nox) (`200/206/416`), [`vela/ipc/channel.nox`](../vela/ipc/channel.nox), [`vela/security/capabilities.nox`](../vela/security/capabilities.nox), [`vela/updater/downloader.nox`](../vela/updater/downloader.nox), ESM [`bridge/vela_sdk.esm.js`](../bridge/vela_sdk.esm.js) (`@vela-apps/api`), 3-OS `vela_platform_emit_{deep_link,second_instance}` + macOS `application:openURLs:`, and `vela build` / `vela dev` automation flags in [`vela/cli/main.nox`](../vela/cli/main.nox).
+- **3. Phase 3 — Linux GTK Menu/Snapshot/Keychain/Shortcut, Notification Fallbacks & Multi-WebView**:
+  - Implemented Linux `GtkMenuBar`, `webkit_web_view_get_snapshot` PNG export, `secret-tool` keychain, and `key-press-event` shortcuts in [`native/linux/vela_linux.c`](../native/linux/vela_linux.c); Windows/macOS notification fallbacks; Multi-WebView `ChildWebViewRecord` lifecycle in [`vela/window/registry.nox`](../vela/window/registry.nox) & [`vela/core/app.nox`](../vela/core/app.nox); bumped manifests to `0.20.0` and updated [`ADR-0006`](adr/ADR-0006-source-ratio-and-shim-budget.md).
+- **4. Verification (`47/47` Local PASS; Cross-OS CI `PENDING CI RUN`)**:
+  - **Local (macOS arm64 — PASS)**: `vela_abi_test: PASS (ABI v1, caps=0xff)`, `./build/vela version` -> `vela 0.20.0`, `./build/vela measure-source --json` -> `prod_nox_loc: 11077` (`63.98%`), `all_nox_pct: 71.22%`, `noxc test tests/` -> verifying `47 passed, 0 failed`.

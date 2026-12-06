@@ -1986,20 +1986,29 @@ VELA_API int32_t vela_notification_send(uint64_t h, const char *title, const cha
     VelaHostState *host = lookup_host(h);
     if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
     if (!title || !title[0]) return fail_err(VELA_ERR_INVALID_ARG, "title required");
-    if (!host->tray_active || !host->tray_hwnd) {
-        return fail_err(VELA_ERR_UNSUPPORTED, "Windows balloon notification requires an active tray icon");
+    HWND target_hwnd = host->tray_hwnd;
+    BOOL ephemeral_tray = FALSE;
+    if (!host->tray_active || !target_hwnd) {
+        target_hwnd = first_active_hwnd(host);
+        if (!target_hwnd) {
+            return fail_err(VELA_ERR_UNSUPPORTED, "Windows notification requires an active tray icon or HWND");
+        }
+        ephemeral_tray = TRUE;
     }
     NOTIFYICONDATAW nid{};
     nid.cbSize = sizeof(nid);
-    nid.hWnd = host->tray_hwnd;
+    nid.hWnd = target_hwnd;
     nid.uID = 1;
-    nid.uFlags = NIF_INFO;
+    nid.uFlags = ephemeral_tray ? (NIF_ICON | NIF_INFO) : NIF_INFO;
+    if (ephemeral_tray) nid.hIcon = LoadIconW(NULL, IDI_APPLICATION);
     nid.dwInfoFlags = silent ? (NIIF_INFO | NIIF_NOSOUND) : NIIF_INFO;
     std::wstring wt = utf8_to_wide(title);
     std::wstring wb = utf8_to_wide(body ? body : "");
     wcsncpy_s(nid.szInfoTitle, wt.c_str(), _TRUNCATE);
     wcsncpy_s(nid.szInfo, wb.c_str(), _TRUNCATE);
-    if (!Shell_NotifyIconW(NIM_MODIFY, &nid)) return fail_err(VELA_ERR_PLATFORM, "Shell_NotifyIconW NIF_INFO failed");
+    if (!Shell_NotifyIconW(ephemeral_tray ? NIM_ADD : NIM_MODIFY, &nid)) {
+        return fail_err(VELA_ERR_PLATFORM, "Shell_NotifyIconW notification failed");
+    }
     return fail_err(VELA_OK, "");
 }
 

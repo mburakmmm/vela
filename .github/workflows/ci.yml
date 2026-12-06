@@ -311,10 +311,10 @@ jobs:
       - name: Build real Linux .deb package, install via dpkg, and verify
         run: |
           noxc build -o build/vela vela/cli/main.nox
-          ./build/vela package --format linux-deb --name VelaDemo --version 0.19.0 --id dev.vela.demo --bin build/vela --shim build/libvela_linux.so --out-dir build/deb_out
-          dpkg-deb --info build/deb_out/velademo_0.19.0_amd64.deb
-          dpkg-deb --contents build/deb_out/velademo_0.19.0_amd64.deb
-          sudo dpkg -i build/deb_out/velademo_0.19.0_amd64.deb
+          ./build/vela package --format linux-deb --name VelaDemo --version 0.20.0 --id dev.vela.demo --bin build/vela --shim build/libvela_linux.so --out-dir build/deb_out
+          dpkg-deb --info build/deb_out/velademo_0.20.0_amd64.deb
+          dpkg-deb --contents build/deb_out/velademo_0.20.0_amd64.deb
+          sudo dpkg -i build/deb_out/velademo_0.20.0_amd64.deb
           test -f /usr/lib/velademo/libvela_linux.so
           /usr/bin/velademo version
 
@@ -373,8 +373,8 @@ jobs:
         shell: powershell
         run: |
           noxc build -o build\vela.exe vela/cli/main.nox
-          .\build\vela.exe package --format windows-msi --name VelaDemo --version 0.19.0 --bin build\vela.exe --shim build\vela_windows.dll --out-dir build\msi_out
-          if (-not (Test-Path "build\msi_out\VelaDemo-0.19.0.msi")) { throw "Missing build\msi_out\VelaDemo-0.19.0.msi" }
-          $msi = Get-Item "build\msi_out\VelaDemo-0.19.0.msi"
+          .\build\vela.exe package --format windows-msi --name VelaDemo --version 0.20.0 --bin build\vela.exe --shim build\vela_windows.dll --out-dir build\msi_out
+          if (-not (Test-Path "build\msi_out\VelaDemo-0.20.0.msi")) { throw "Missing build\msi_out\VelaDemo-0.20.0.msi" }
+          $msi = Get-Item "build\msi_out\VelaDemo-0.20.0.msi"
           if ($msi.Length -le 0) { throw "Empty MSI installer" }
           Write-Host "MSI built: $($msi.FullName) ($($msi.Length) bytes)"

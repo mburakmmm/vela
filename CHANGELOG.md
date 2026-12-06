@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.20.0 (2026-12-06 — Built-in SDK Commands, Custom Protocols, Binary Channels, Capability Globs, 3-OS Release & Linux/Multi-WebView Parity)
+
+- **Phase 1 — Built-in SDK Commands, Production Plugin Wiring & 3-OS Release Pipeline**:
+  - Added [`vela/core/builtin_commands.nox`](vela/core/builtin_commands.nox) (`vela.window.{start_drag,set_title,set_bounds,close,open_devtools}` + `pty.{spawn,write,read,resize,close}`) and [`WindowControlAdapter`](vela/platform/adapter.nox) / [`MonitorSource`](vela/platform/adapter.nox).
+  - Added `OfficialPluginServices.use_production_backends` / `use_real_network_backends` in [`vela/plugin/official_handlers.nox`](vela/plugin/official_handlers.nox) plus `bind_{macos,windows,linux}_plugin_services` in `vela/platform/*/services.nox`.
+  - Expanded [`.github/workflows/release.yml`](.github/workflows/release.yml) into parallel macOS, Linux (`.deb` + `.tar.gz`), and Windows (`.msi` + `.zip`) packaging jobs merged into unified GitHub Releases.
+- **Phase 2 — Core Protocols, Binary Channels, Capabilities & Dev/Build DX**:
+  - Added [`vela/assets/protocol.nox`](vela/assets/protocol.nox) (`CustomProtocolRegistry`, `slice_range_response` HTTP 200/206/416) and [`vela/ipc/channel.nox`](vela/ipc/channel.nox) (`ChannelRegistry` JSON + binary streaming frames) integrated into [`vela/core/app.nox`](vela/core/app.nox).
+  - Added [`vela/security/capabilities.nox`](vela/security/capabilities.nox) (`parse_capability_json`, ReDoS-safe `glob_match`, `ScopeRegistry`) and [`vela/updater/downloader.nox`](vela/updater/downloader.nox) (`UpdaterRunner` + `NoxHttpUpdateFetcher` + `UpdateProgressSink`).
+  - Extended [`bridge/vela_bridge.js`](bridge/vela_bridge.js) (`invokeBinary`, `createChannel`), [`bridge/vela_sdk.js`](bridge/vela_sdk.js) (`channelsApi`, `updaterApi`, `onDeepLink`, `onSecondInstance`), and created ESM [`bridge/vela_sdk.esm.js`](bridge/vela_sdk.esm.js) + [`bridge/package.json`](bridge/package.json) (`@vela-apps/api`).
+  - Added `vela_platform_emit_deep_link` & `vela_platform_emit_second_instance` across all 3 C ABI shims (`application:openURLs:` on macOS) and upgraded `vela build` (`--embed-dir`, `--bindings`) & `vela dev` (`--before-dev`, `--auto-embed`) in [`vela/cli/main.nox`](vela/cli/main.nox).
+- **Phase 3 — Linux Parity, Windows/macOS Notification Fallbacks & Multi-WebView Architecture**:
+  - Implemented Linux GTK3 `GtkMenuBar` (`vela_menu_set_app_menu`), `webkit_web_view_get_snapshot` PNG export (`vela_webview_snapshot_png`), `secret-tool` keychain backend (`vela_keychain_{set,has,delete}`), and `key-press-event` shortcuts (`vela_shortcut_{register,unregister}`) in [`native/linux/vela_linux.c`](native/linux/vela_linux.c).
+  - Added active-HWND balloon notification fallback on Windows ([`native/windows/vela_windows.cpp`](native/windows/vela_windows.cpp)) and `VELA_ALLOW_OSASCRIPT_NOTIFY=1` opt-in `osascript` notification fallback on unbundled macOS binaries ([`native/macos/vela_macos.m`](native/macos/vela_macos.m)).
+  - Added Multi-WebView child registry (`ChildWebViewRecord`, `attach_child_webview`, `resize_child_webview`, `detach_child_webview`, cascade cleanup) in [`vela/window/registry.nox`](vela/window/registry.nox) & [`vela/core/app.nox`](vela/core/app.nox), and documented source ratio measurements in [`ADR-0006`](docs/adr/ADR-0006-source-ratio-and-shim-budget.md).
+- **Verification**:
+  - Added `tests/unit/v020_builtin_and_production_wiring_test.nox`, `tests/contract/macos_live_v020_sdk_wiring_test.nox`, `tests/unit/v020_phase2_dx_and_core_test.nox`, and `tests/unit/v020_phase3_multiwebview_and_parity_test.nox` (`47 passed, 0 failed`).
+
 ## 0.19.0 (2026-12-05 — Tauri-Parity Desktop Services, Window Events, SDK & Live Watch)
 
 - **Native Window Events, Drag Region, DevTools & Context Menu / Tray Click**:

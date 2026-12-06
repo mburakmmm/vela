@@ -1,0 +1,110 @@
+# Unit tests for Phase 3 (v0.20.0): Multi-WebView registry/trust-domain isolation,
+# cascade detach on parent close, and v0.20.0 manifest/SDK version consistency.
+
+import nox.fs
+import nox.strings
+import nox.test
+from vela.core.app import App
+from vela.core.config import AppConfig, WindowSpec
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_PERMISSION_DENIED, VelaError
+from vela.platform.adapter import PlatformEvent
+from vela.window.registry import ChildWebViewRecord, WindowRecord
+
+class Phase3FakeAdapter:
+    next_h: int
+
+    def __init__(self) -> None:
+        self.next_h = 1
+
+    def abi_version(self) -> int:
+        return 1
+
+    def probe_capabilities(self) -> int:
+        return 255
+
+    def start(self) -> None:
+        return
+
+    def shutdown(self) -> None:
+        return
+
+    def create_window(self, title: str, width: int, height: int, flags: int) -> int:
+        h: int = self.next_h
+        self.next_h = self.next_h + 1
+        return h
+
+    def destroy_window(self, native_handle: int) -> None:
+        return
+
+    def set_title(self, native_handle: int, title: str) -> None:
+        return
+
+    def set_bounds(self, native_handle: int, x: int, y: int, width: int, height: int) -> None:
+        return
+
+    def load_url(self, native_handle: int, url: str) -> None:
+        return
+
+    def reply_message(self, request_id: int, expected_nav_gen: int, json_reply: str) -> None:
+        return
+
+    def reply_resource(self, request_id: int, status_code: int, mime_type: str, csp: str, body: str) -> None:
+        return
+
+    def emit_event(self, native_handle: int, expected_nav_gen: int, json_payload: str) -> None:
+        return
+
+    def wake(self) -> None:
+        return
+
+    def pump_once(self, timeout_ms: int) -> None:
+        return
+
+    def poll_event(self) -> PlatformEvent | None:
+        return None
+
+win: WindowSpec = WindowSpec("main", "IDE Shell", 1200, 800)
+cfg: AppConfig = AppConfig("dev.vela.p3", "0.20.0", win)
+plat: Phase3FakeAdapter = Phase3FakeAdapter()
+app: App = App(cfg, plat)
+app.start()
+
+rec: WindowRecord = app.create_window(win)
+nox.test.assert_true(rec.native_handle > 0, "parent window created")
+
+# Attach child webviews in one parent window
+c1: ChildWebViewRecord = app.attach_child_webview("main", "sidebar", 0, 0, 280, 800, "/sidebar.html", "prof_ui", "local")
+c2: ChildWebViewRecord = app.attach_child_webview("main", "preview", 280, 0, 920, 800, "/preview.html", "prof_ext", "untrusted")
+nox.test.assert_eq_int(app.windows.child_count(), 2, "2 child webviews attached")
+nox.test.assert_true(c1.webview_id != c2.webview_id and c1.webview_id != rec.webview_id, "distinct webview IDs allocated")
+nox.test.assert_eq_str(c1.url, "vela://app/sidebar.html", "child webview URL resolved under trusted origin")
+
+# Trust-domain isolation check: reusing prof_ui for another trust domain must fail
+mismatch_err: bool = False
+try:
+    app.attach_child_webview("main", "badchild", 0, 0, 100, 100, "/bad.html", "prof_ui", "untrusted")
+except VelaError as ve:
+    mismatch_err = (ve.code == ERR_PERMISSION_DENIED)
+nox.test.assert_true(mismatch_err, "profile cross-trust-domain reuse denied")
+
+# Resize & list children
+app.resize_child_webview("preview", 300, 20, 900, 760)
+p_now: ChildWebViewRecord = app.windows.get_child_webview("preview")
+nox.test.assert_eq_int(p_now.x, 300, "child x updated")
+nox.test.assert_eq_int(p_now.width, 900, "child width updated")
+nox.test.assert_eq_int(len(app.list_child_webviews("main")), 2, "list_child_webviews returns both children")
+
+# Detach one child explicitly, then cascade detach the remaining on close_window
+app.detach_child_webview("sidebar")
+nox.test.assert_eq_int(app.windows.child_count(), 1, "explicit detach removed sidebar")
+app.close_window("main")
+nox.test.assert_eq_int(app.windows.child_count(), 0, "closing parent window detached remaining child webview")
+
+# Version consistency across nox.json and bridge/package.json
+nox_json: str = nox.fs.read_to_string("nox.json")
+pkg_json: str = nox.fs.read_to_string("bridge/package.json")
+nox.test.assert_true(nox.strings.contains(nox_json, "\"version\": \"0.20.0\""), "nox.json bumped to 0.20.0")
+nox.test.assert_true(nox.strings.contains(pkg_json, "\"version\": \"0.20.0\""), "bridge/package.json bumped to 0.20.0")
+
+app.shutdown()
+print("v020_phase3_multiwebview_and_parity_test: PASS")

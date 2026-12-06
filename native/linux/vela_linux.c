@@ -61,9 +61,18 @@ typedef struct {
     int32_t active;
     int32_t last_x, last_y, last_w, last_h;
     GtkWidget *window;
+    GtkWidget *vbox;
+    GtkWidget *menubar;
     WebKitWebView *webview;
     struct VelaHostState *host;
 } VelaWinSlot;
+
+typedef struct {
+    uint32_t shortcut_id;
+    uint32_t modifiers;
+    uint32_t key_code;
+    int32_t active;
+} VelaShortcutSlot;
 
 typedef struct {
     uint64_t pty_id;
@@ -89,6 +98,7 @@ typedef struct VelaHostState {
     uint32_t q_head, q_tail, q_count;
     char *service_str;
     int lock_fd;
+    VelaShortcutSlot shortcuts[32];
 } VelaHostState;
 
 static VelaHostState *g_host = NULL;
@@ -245,6 +255,8 @@ static void destroy_slot_locked(VelaHostState *host, VelaWinSlot *slot) {
     }
     GtkWidget *win = slot->window;
     slot->window = NULL;
+    slot->vbox = NULL;
+    slot->menubar = NULL;
     slot->webview = NULL;
     if (win) gtk_widget_destroy(win);
 }
@@ -309,6 +321,40 @@ static gboolean on_focus_out_event(GtkWidget *widget, GdkEventFocus *ev, gpointe
     VelaWinSlot *slot = (VelaWinSlot *)user_data;
     if (slot && slot->active && slot->host) push_ev(slot->host, VELA_EVENT_WINDOW_BLURRED, slot->window_id, 0, slot->nav_gen, 1, "", "{}");
     return FALSE;
+}
+
+static gboolean on_key_press_event(GtkWidget *widget, GdkEventKey *ev, gpointer user_data) {
+    (void)widget;
+    VelaWinSlot *slot = (VelaWinSlot *)user_data;
+    if (!slot || !slot->active || !slot->host || !ev) return FALSE;
+    VelaHostState *host = slot->host;
+    uint32_t mods = (uint32_t)(ev->state & (GDK_CONTROL_MASK | GDK_MOD1_MASK | GDK_SHIFT_MASK | GDK_SUPER_MASK));
+    uint32_t matched_id = 0;
+    pthread_mutex_lock(&host->lock);
+    for (int i = 0; i < 32; i++) {
+        if (host->shortcuts[i].active && host->shortcuts[i].key_code == (uint32_t)ev->keyval &&
+            (host->shortcuts[i].modifiers == 0 || (mods & host->shortcuts[i].modifiers) == host->shortcuts[i].modifiers)) {
+            matched_id = host->shortcuts[i].shortcut_id;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&host->lock);
+    if (matched_id != 0 && !host->closed) {
+        char buf[48];
+        snprintf(buf, sizeof(buf), "{\"shortcut_id\":%u}", matched_id);
+        push_ev(host, VELA_EVENT_SHORTCUT, slot->window_id, 0, slot->nav_gen, 1, "", buf);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static void on_menu_item_activate(GtkMenuItem *mi, gpointer user_data) {
+    VelaHostState *host = (VelaHostState *)user_data;
+    if (!host || host->closed) return;
+    const char *item_id = (const char *)g_object_get_data(G_OBJECT(mi), "vela_item_id");
+    if (item_id && item_id[0]) {
+        push_ev(host, VELA_EVENT_MENU_CLICK, 0, 0, 0, 1, "", item_id);
+    }
 }
 
 static void on_drag_data_received(GtkWidget *widget, GdkDragContext *ctx, gint x, gint y, GtkSelectionData *data, guint info, guint time_val, gpointer user_data) {
@@ -629,20 +675,26 @@ static void do_window_create(void *arg) {
     g_signal_connect(win, "configure-event", G_CALLBACK(on_configure_event), slot);
     g_signal_connect(win, "focus-in-event", G_CALLBACK(on_focus_in_event), slot);
     g_signal_connect(win, "focus-out-event", G_CALLBACK(on_focus_out_event), slot);
+    g_signal_connect(win, "key-press-event", G_CALLBACK(on_key_press_event), slot);
     g_signal_connect(wv, "decide-policy", G_CALLBACK(on_decide_policy), slot);
     g_signal_connect(wv, "load-changed", G_CALLBACK(on_load_changed), slot);
     g_signal_connect(wv, "web-process-terminated", G_CALLBACK(on_web_process_terminated), slot);
 
-    gtk_container_add(GTK_CONTAINER(win), GTK_WIDGET(wv));
+    GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_box_pack_end(GTK_BOX(vbox), GTK_WIDGET(wv), TRUE, TRUE, 0);
+    gtk_container_add(GTK_CONTAINER(win), vbox);
     if (!(c->u1 & VELA_WIN_HIDDEN)) {
         gtk_widget_show_all(win);
     } else {
+        gtk_widget_show(vbox);
         gtk_widget_show(GTK_WIDGET(wv));
         gtk_widget_realize(win);
     }
 
     pthread_mutex_lock(&host->lock);
     slot->window = win;
+    slot->vbox = vbox;
+    slot->menubar = NULL;
     slot->webview = wv;
     pthread_mutex_unlock(&host->lock);
     fail_err(VELA_OK, "");
@@ -895,15 +947,65 @@ int32_t vela_webview_resource_reply_file(uint64_t h, uint64_t rid, int32_t statu
     return c.rc;
 }
 
+typedef struct {
+    int32_t done;
+    int32_t rc;
+    cairo_surface_t *surface;
+} VelaLinuxSnapCtx;
+
+static void on_snapshot_ready(GObject *src, GAsyncResult *res, gpointer user_data) {
+    VelaLinuxSnapCtx *sc = (VelaLinuxSnapCtx *)user_data;
+    GError *err = NULL;
+    sc->surface = webkit_web_view_get_snapshot_finish(WEBKIT_WEB_VIEW(src), res, &err);
+    if (err) {
+        g_error_free(err);
+        sc->rc = VELA_ERR_PLATFORM;
+    } else {
+        sc->rc = sc->surface ? VELA_OK : VELA_ERR_PLATFORM;
+    }
+    sc->done = 1;
+}
+
+static void do_webview_snapshot_png(void *arg) {
+    VelaLinuxCall *c = (VelaLinuxCall *)arg;
+    pthread_mutex_lock(&c->host->lock);
+    VelaWinSlot *s = find_win_locked(c->host, c->wid);
+    WebKitWebView *wv = (s && s->active) ? s->webview : NULL;
+    pthread_mutex_unlock(&c->host->lock);
+    if (!wv) { c->rc = fail_err(VELA_ERR_INVALID_HANDLE, "invalid window"); return; }
+    VelaLinuxSnapCtx sc = {0, VELA_ERR_PLATFORM, NULL};
+    webkit_web_view_get_snapshot(wv, WEBKIT_SNAPSHOT_REGION_VISIBLE, WEBKIT_SNAPSHOT_OPTIONS_NONE, NULL, on_snapshot_ready, &sc);
+    GMainContext *ctx = g_main_context_default();
+    int it = 0;
+    while (!sc.done && it < 400) {
+        if (g_main_context_pending(ctx)) {
+            g_main_context_iteration(ctx, FALSE);
+        } else {
+            g_usleep(5000);
+            g_main_context_iteration(ctx, FALSE);
+        }
+        it++;
+    }
+    if (!sc.done || !sc.surface || sc.rc != VELA_OK) {
+        if (sc.surface) cairo_surface_destroy(sc.surface);
+        c->rc = fail_err(VELA_ERR_PLATFORM, "snapshot capture failed");
+        return;
+    }
+    cairo_status_t st = cairo_surface_write_to_png(sc.surface, c->s1);
+    cairo_surface_destroy(sc.surface);
+    c->rc = (st == CAIRO_STATUS_SUCCESS) ? fail_err(VELA_OK, "") : fail_err(VELA_ERR_PLATFORM, "cairo PNG write failed");
+}
+
 int32_t vela_webview_snapshot_png(uint64_t h, uint64_t wid, const char *png_path) {
     VelaHostState *host = lookup_host(h);
-    if (!host) return VELA_ERR_INVALID_HANDLE;
-    if (!png_path || !png_path[0]) return VELA_ERR_INVALID_ARG;
-    pthread_mutex_lock(&host->lock);
-    VelaWinSlot *s = find_win_locked(host, wid);
-    pthread_mutex_unlock(&host->lock);
-    if (!s) return VELA_ERR_INVALID_HANDLE;
-    return fail_err(VELA_ERR_UNSUPPORTED, "snapshot_png not implemented on Linux leaf shim");
+    if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
+    if (!host->gtk_ready) return fail_err(VELA_ERR_UNSUPPORTED, "GTK display unavailable");
+    if (!png_path || !png_path[0]) return fail_err(VELA_ERR_INVALID_ARG, "png_path required");
+    VelaLinuxCall c = {0};
+    c.host = host; c.wid = wid; c.s1 = png_path;
+    gtk_run_sync(host, do_webview_snapshot_png, &c);
+    return c.rc;
 }
 
 int32_t vela_platform_wake(uint64_t h) {
@@ -1452,12 +1554,72 @@ const char *vela_screen_cursor_pos_json(uint64_t h) {
     return c.out_s ? c.out_s : "{\"x\":0,\"y\":0}";
 }
 
+static void do_menu_set_app_menu(void *arg) {
+    VelaLinuxCall *c = (VelaLinuxCall *)arg;
+    VelaHostState *host = c->host;
+    pthread_mutex_lock(&host->lock);
+    VelaWinSlot *slot = NULL;
+    for (uint32_t i = 0; i < VELA_MAX_WINDOWS; i++) {
+        if (host->windows[i].active && host->windows[i].vbox) { slot = &host->windows[i]; break; }
+    }
+    pthread_mutex_unlock(&host->lock);
+    if (!slot) {
+        c->rc = fail_err(VELA_OK, "");
+        return;
+    }
+    if (slot->menubar) {
+        gtk_widget_destroy(slot->menubar);
+        slot->menubar = NULL;
+    }
+    GtkWidget *bar = gtk_menu_bar_new();
+    GtkWidget *root_item = gtk_menu_item_new_with_label("Menu");
+    GtkWidget *submenu = gtk_menu_new();
+    gtk_menu_item_set_submenu(GTK_MENU_ITEM(root_item), submenu);
+    gtk_menu_shell_append(GTK_MENU_SHELL(bar), root_item);
+
+    gchar **lines = g_strsplit(c->s1 ? c->s1 : "", "\n", 128);
+    int added = 0;
+    for (int i = 0; lines && lines[i] != NULL; i++) {
+        if (!lines[i][0]) continue;
+        gchar **cols = g_strsplit(lines[i], "\t", 4);
+        const char *item_id = (cols && cols[0]) ? cols[0] : "";
+        const char *label = (cols && cols[0] && cols[1]) ? cols[1] : "";
+        gboolean enabled = (cols && cols[0] && cols[1] && cols[2] && cols[3]) ? (strcmp(cols[3], "1") == 0) : TRUE;
+        if (strcmp(item_id, "---") == 0 || !label[0]) {
+            GtkWidget *sep = gtk_separator_menu_item_new();
+            gtk_menu_shell_append(GTK_MENU_SHELL(submenu), sep);
+        } else {
+            GtkWidget *mi = gtk_menu_item_new_with_label(label);
+            g_object_set_data_full(G_OBJECT(mi), "vela_item_id", g_strdup(item_id), g_free);
+            gtk_widget_set_sensitive(mi, enabled);
+            g_signal_connect(mi, "activate", G_CALLBACK(on_menu_item_activate), host);
+            gtk_menu_shell_append(GTK_MENU_SHELL(submenu), mi);
+            added++;
+        }
+        if (cols) g_strfreev(cols);
+    }
+    if (lines) g_strfreev(lines);
+
+    if (added > 0) {
+        gtk_box_pack_start(GTK_BOX(slot->vbox), bar, FALSE, FALSE, 0);
+        gtk_widget_show_all(bar);
+        slot->menubar = bar;
+    } else {
+        gtk_widget_destroy(bar);
+    }
+    c->rc = fail_err(VELA_OK, "");
+}
+
 int32_t vela_menu_set_app_menu(uint64_t h, const char *items_spec) {
     VelaHostState *host = lookup_host(h);
     if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
     if (!is_main_thread(host)) return fail_err(VELA_ERR_NOT_MAIN_THREAD, "main thread required");
     if (!items_spec) return fail_err(VELA_ERR_INVALID_ARG, "items_spec NULL");
-    return fail_err(VELA_ERR_UNSUPPORTED, "global app menu bar unsupported on Linux GTK3 leaf shim");
+    if (!host->gtk_ready) return fail_err(VELA_OK, "");
+    VelaLinuxCall c = {0};
+    c.host = host; c.s1 = items_spec;
+    gtk_run_sync(host, do_menu_set_app_menu, &c);
+    return c.rc;
 }
 
 int32_t vela_tray_set(uint64_t h, int32_t visible, const char *tooltip) {
@@ -1854,38 +2016,113 @@ int32_t vela_notification_send(uint64_t h, const char *title, const char *body, 
     return fail_err(VELA_OK, "");
 }
 
+static int run_secret_tool(const char *const argv[], const char *stdin_data) {
+    int pfd[2] = {-1, -1};
+    if (stdin_data) {
+        if (pipe(pfd) != 0) return -1;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        if (stdin_data) { close(pfd[0]); close(pfd[1]); }
+        return -1;
+    }
+    if (pid == 0) {
+        if (stdin_data) {
+            dup2(pfd[0], STDIN_FILENO);
+            close(pfd[0]);
+            close(pfd[1]);
+        } else {
+            int dn = open("/dev/null", O_RDONLY);
+            if (dn >= 0) { dup2(dn, STDIN_FILENO); close(dn); }
+        }
+        int dn_out = open("/dev/null", O_WRONLY);
+        if (dn_out >= 0) { dup2(dn_out, STDOUT_FILENO); dup2(dn_out, STDERR_FILENO); close(dn_out); }
+        execvp(argv[0], (char *const *)argv);
+        _exit(127);
+    }
+    if (stdin_data) {
+        close(pfd[0]);
+        size_t slen = strlen(stdin_data);
+        ssize_t wn = write(pfd[1], stdin_data, slen);
+        (void)wn;
+        close(pfd[1]);
+    }
+    int st = 0;
+    if (waitpid(pid, &st, 0) < 0) return -1;
+    return (WIFEXITED(st) && WEXITSTATUS(st) == 0) ? 0 : 1;
+}
+
 int32_t vela_keychain_set(uint64_t h, const char *service, const char *account, const char *secret) {
-    (void)service; (void)account; (void)secret;
     VelaHostState *host = lookup_host(h);
     if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
-    return fail_err(VELA_ERR_UNSUPPORTED, "OS keychain requires libsecret portal on Linux leaf shim");
+    if (!service || !service[0] || !account || !account[0] || !secret) return fail_err(VELA_ERR_INVALID_ARG, "service/account/secret required");
+    gchar *bin = g_find_program_in_path("secret-tool");
+    if (!bin) return fail_err(VELA_ERR_UNSUPPORTED, "secret-tool unavailable on Linux host");
+    const char *argv[9] = {bin, "store", "--label=Vela", "service", service, "account", account, NULL, NULL};
+    int rc = run_secret_tool(argv, secret);
+    g_free(bin);
+    if (rc != 0) return fail_err(VELA_ERR_PLATFORM, "secret-tool store failed");
+    return fail_err(VELA_OK, "");
 }
 
 int32_t vela_keychain_has(uint64_t h, const char *service, const char *account) {
-    (void)service; (void)account;
     VelaHostState *host = lookup_host(h);
     if (!host) return -fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
-    return -fail_err(VELA_ERR_UNSUPPORTED, "OS keychain requires libsecret portal on Linux leaf shim");
+    if (!service || !service[0] || !account || !account[0]) return -fail_err(VELA_ERR_INVALID_ARG, "service/account required");
+    gchar *bin = g_find_program_in_path("secret-tool");
+    if (!bin) return -fail_err(VELA_ERR_UNSUPPORTED, "secret-tool unavailable on Linux host");
+    const char *argv[7] = {bin, "lookup", "service", service, "account", account, NULL};
+    int rc = run_secret_tool(argv, NULL);
+    g_free(bin);
+    if (rc < 0) return -fail_err(VELA_ERR_PLATFORM, "secret-tool lookup failed");
+    fail_err(VELA_OK, "");
+    return (rc == 0) ? 1 : 0;
 }
 
 int32_t vela_keychain_delete(uint64_t h, const char *service, const char *account) {
-    (void)service; (void)account;
     VelaHostState *host = lookup_host(h);
     if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
-    return fail_err(VELA_ERR_UNSUPPORTED, "OS keychain requires libsecret portal on Linux leaf shim");
+    if (!service || !service[0] || !account || !account[0]) return fail_err(VELA_ERR_INVALID_ARG, "service/account required");
+    gchar *bin = g_find_program_in_path("secret-tool");
+    if (!bin) return fail_err(VELA_ERR_UNSUPPORTED, "secret-tool unavailable on Linux host");
+    const char *argv[7] = {bin, "clear", "service", service, "account", account, NULL};
+    int rc = run_secret_tool(argv, NULL);
+    g_free(bin);
+    if (rc < 0) return fail_err(VELA_ERR_PLATFORM, "secret-tool clear failed");
+    return fail_err(VELA_OK, "");
 }
 
 int32_t vela_shortcut_register(uint64_t h, uint32_t shortcut_id, uint32_t modifiers, uint32_t key_code) {
-    (void)shortcut_id; (void)modifiers; (void)key_code;
     VelaHostState *host = lookup_host(h);
     if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
-    return fail_err(VELA_ERR_UNSUPPORTED, "global shortcuts require XDG GlobalShortcuts portal on Linux");
+    if (shortcut_id == 0 || key_code == 0) return fail_err(VELA_ERR_INVALID_ARG, "shortcut_id and key_code required");
+    int slot_idx = -1;
+    pthread_mutex_lock(&host->lock);
+    for (int i = 0; i < 32; i++) {
+        if (host->shortcuts[i].active && host->shortcuts[i].shortcut_id == shortcut_id) { slot_idx = i; break; }
+        if (!host->shortcuts[i].active && slot_idx < 0) slot_idx = i;
+    }
+    if (slot_idx >= 0) {
+        host->shortcuts[slot_idx].shortcut_id = shortcut_id;
+        host->shortcuts[slot_idx].modifiers = modifiers;
+        host->shortcuts[slot_idx].key_code = key_code;
+        host->shortcuts[slot_idx].active = 1;
+    }
+    pthread_mutex_unlock(&host->lock);
+    if (slot_idx < 0) return fail_err(VELA_ERR_QUEUE_FULL, "shortcut slots full");
+    return fail_err(VELA_OK, "");
 }
 
 int32_t vela_shortcut_unregister(uint64_t h, uint32_t shortcut_id) {
-    (void)shortcut_id;
     VelaHostState *host = lookup_host(h);
     if (!host) return fail_err(VELA_ERR_INVALID_HANDLE, "invalid host");
+    pthread_mutex_lock(&host->lock);
+    for (int i = 0; i < 32; i++) {
+        if (host->shortcuts[i].active && host->shortcuts[i].shortcut_id == shortcut_id) {
+            host->shortcuts[i].active = 0;
+        }
+    }
+    pthread_mutex_unlock(&host->lock);
     return fail_err(VELA_OK, "");
 }
 

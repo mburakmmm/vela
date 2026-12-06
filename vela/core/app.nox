@@ -18,7 +18,7 @@ from vela.security.csp import build_default_csp
 from vela.security.policy import PolicyEngine, Provenance
 from vela.tasks.executor import BoundedTaskExecutor, TaskRecord
 from vela.window.profile import ProfileRegistry
-from vela.window.registry import WindowRecord, WindowRegistry
+from vela.window.registry import ChildWebViewRecord, WindowRecord, WindowRegistry
 
 class PendingAsyncReply:
     task_id: int
@@ -171,6 +171,25 @@ class App:
 
     def resize_window(self, window_id: str, width: int, height: int) -> None:
         self.set_window_bounds(window_id, 0, 0, width, height)
+
+    def attach_child_webview(self, parent_window_id: str, child_id: str, x: int, y: int, width: int, height: int, initial_path: str, profile_id: str = "default", trust_domain: str = "local") -> ChildWebViewRecord:
+        if self.lifecycle.state != APP_RUNNING:
+            raise VelaError(ERR_INVALID_STATE, "app must be RUNNING to attach child webviews")
+        self.profiles.assert_compatible(profile_id, trust_domain)
+        url: str = self.config.trusted_origin() + initial_path
+        return self.windows.attach_child_webview(parent_window_id, child_id, x, y, width, height, url, profile_id, trust_domain)
+
+    def resize_child_webview(self, child_id: str, x: int, y: int, width: int, height: int) -> None:
+        self.windows.resize_child_webview(child_id, x, y, width, height)
+
+    def detach_child_webview(self, child_id: str) -> None:
+        if self.windows.has_child_webview(child_id):
+            crec: ChildWebViewRecord = self.windows.get_child_webview(child_id)
+            self.dispatcher.clear_view_limits(crec.webview_id)
+            self.windows.detach_child_webview(child_id)
+
+    def list_child_webviews(self, parent_window_id: str) -> list[ChildWebViewRecord]:
+        return self.windows.list_child_webviews(parent_window_id)
 
     def close_window(self, window_id: str) -> None:
         if not self.windows.has_window(window_id):

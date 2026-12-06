@@ -1,7 +1,33 @@
 # Vela window registry with generation tracking and deterministic cleanup.
 
-from vela.core.errors import ERR_INVALID_STATE, ERR_NOT_FOUND, VelaError
+from vela.core.errors import ERR_INVALID_CONFIG, ERR_INVALID_STATE, ERR_NOT_FOUND, VelaError
 from vela.core.lifecycle import WIN_CLOSED, WindowLifecycle
+
+class ChildWebViewRecord:
+    child_id: str
+    parent_window_id: str
+    webview_id: int
+    nav_generation: int
+    x: int
+    y: int
+    width: int
+    height: int
+    url: str
+    profile_id: str
+    trust_domain: str
+
+    def __init__(self, child_id: str, parent_window_id: str, webview_id: int, x: int, y: int, width: int, height: int, url: str, profile_id: str = "default", trust_domain: str = "local") -> None:
+        self.child_id = child_id
+        self.parent_window_id = parent_window_id
+        self.webview_id = webview_id
+        self.nav_generation = 1
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+        self.url = url
+        self.profile_id = profile_id
+        self.trust_domain = trust_domain
 
 class WindowRecord:
     window_id: str
@@ -33,11 +59,13 @@ class WindowRecord:
 class WindowRegistry:
     by_id: dict[str, WindowRecord]
     id_by_handle: dict[int, str]
+    children_by_id: dict[str, ChildWebViewRecord]
     next_webview_id: int
 
     def __init__(self) -> None:
         self.by_id = {}
         self.id_by_handle = {}
+        self.children_by_id = {}
         self.next_webview_id = 1
 
     def register(self, window_id: str, native_handle: int, title: str, width: int, height: int, profile_id: str = "default", trust_domain: str = "local") -> WindowRecord:
@@ -79,7 +107,63 @@ class WindowRegistry:
         del self.by_id[window_id]
         if nh in self.id_by_handle:
             del self.id_by_handle[nh]
+        drop_children: list[str] = []
+        for cid in self.children_by_id:
+            ch: ChildWebViewRecord = self.children_by_id[cid]
+            if ch.parent_window_id == window_id:
+                drop_children.append(cid)
+        ci: int = 0
+        while ci < len(drop_children):
+            del self.children_by_id[drop_children[ci]]
+            ci = ci + 1
         return nh
+
+    def attach_child_webview(self, parent_window_id: str, child_id: str, x: int, y: int, width: int, height: int, url: str, profile_id: str = "default", trust_domain: str = "local") -> ChildWebViewRecord:
+        if not parent_window_id in self.by_id:
+            raise VelaError(ERR_NOT_FOUND, "unknown parent window: " + parent_window_id)
+        if len(child_id) == 0:
+            raise VelaError(ERR_INVALID_CONFIG, "child_id must not be empty")
+        if child_id in self.children_by_id:
+            raise VelaError(ERR_INVALID_STATE, "duplicate child webview id: " + child_id)
+        if width <= 0 or height <= 0:
+            raise VelaError(ERR_INVALID_CONFIG, "child webview dimensions must be positive")
+        wid: int = self.next_webview_id
+        self.next_webview_id = self.next_webview_id + 1
+        crec: ChildWebViewRecord = ChildWebViewRecord(child_id, parent_window_id, wid, x, y, width, height, url, profile_id, trust_domain)
+        self.children_by_id[child_id] = crec
+        return crec
+
+    def has_child_webview(self, child_id: str) -> bool:
+        return child_id in self.children_by_id
+
+    def get_child_webview(self, child_id: str) -> ChildWebViewRecord:
+        if not child_id in self.children_by_id:
+            raise VelaError(ERR_NOT_FOUND, "unknown child webview: " + child_id)
+        return self.children_by_id[child_id]
+
+    def resize_child_webview(self, child_id: str, x: int, y: int, width: int, height: int) -> None:
+        if width <= 0 or height <= 0:
+            raise VelaError(ERR_INVALID_CONFIG, "child webview dimensions must be positive")
+        crec: ChildWebViewRecord = self.get_child_webview(child_id)
+        crec.x = x
+        crec.y = y
+        crec.width = width
+        crec.height = height
+
+    def detach_child_webview(self, child_id: str) -> None:
+        if child_id in self.children_by_id:
+            del self.children_by_id[child_id]
+
+    def list_child_webviews(self, parent_window_id: str) -> list[ChildWebViewRecord]:
+        out: list[ChildWebViewRecord] = []
+        for cid in self.children_by_id:
+            crec: ChildWebViewRecord = self.children_by_id[cid]
+            if crec.parent_window_id == parent_window_id:
+                out.append(crec)
+        return out
+
+    def child_count(self) -> int:
+        return len(self.children_by_id)
 
     def count(self) -> int:
         return len(self.by_id)
