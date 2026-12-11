@@ -103,8 +103,8 @@ nox.test.assert_eq_int(app.windows.child_count(), 0, "closing parent window deta
 # Version consistency across nox.json and bridge/package.json
 nox_json: str = nox.fs.read_to_string("nox.json")
 pkg_json: str = nox.fs.read_to_string("bridge/package.json")
-nox.test.assert_true(nox.strings.contains(nox_json, "\"version\": \"0.20.0\""), "nox.json bumped to 0.20.0")
-nox.test.assert_true(nox.strings.contains(pkg_json, "\"version\": \"0.20.0\""), "bridge/package.json bumped to 0.20.0")
+nox.test.assert_true(nox.strings.contains(nox_json, "\"version\": \"0.21.0\""), "nox.json matches release version")
+nox.test.assert_true(nox.strings.contains(pkg_json, "\"version\": \"0.21.0\""), "bridge/package.json matches nox.json version")
 
 app.shutdown()
 print("v020_phase3_multiwebview_and_parity_test: PASS")

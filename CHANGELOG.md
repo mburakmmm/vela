@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.21.0 (2026-12-11 — Nox 2.9.0 Integration, Real WASM Web Worker + --reactor & Studio Blockers)
+
+- **VELA-001 (macOS Quickstart & Docs Sync)**:
+  - Added `-framework Security` to the macOS shim `clang` build command in [`README.md`](README.md) and [`README.tr.md`](README.tr.md), updated Nox badge/prerequisites to `2.9.0`, and aligned platform status descriptions (`v0.20.0+`).
+- **VELA-002 (CSP `worker-src`, Real WASM Web Worker & Nox 2.9.0 `--reactor`)**:
+  - Updated [`build_default_csp`](vela/security/csp.nox) to emit `worker-src 'self' <origin>;` while continuing to forbid `blob:`/`data:` workers.
+  - Added `render_wasm_worker_js()` and upgraded `render_wasm_loader_js()` in [`vela/adapters/wasm/bridge.nox`](vela/adapters/wasm/bridge.nox) to spawn real `new Worker(...)` handles with bounded payloads, `AbortSignal`/timeout cancellation, clean `terminate()`, and Nox 2.9.0 `--target wasm32-freestanding --reactor` (`_initialize`, `nox_reactor_alloc`, `nox_reactor_free`, JS `BigInt` coercion).
+  - Verified live in [`tests/contract/macos_live_wasm_worker_and_reactor_test.nox`](tests/contract/macos_live_wasm_worker_and_reactor_test.nox).
+- **Nox 2.9.0 Runtime, Stdlib & CI Integration**:
+  - Upgraded [`StreamingProcessRunner`](vela/services/process_runner.nox) to `Command.launch()` -> `Process` (`try_wait()`, live `proc.kill()`, `read_stdout`/`read_stderr`), [`sbom.nox`](vela/packager/sbom.nox) and [`verifier.nox`](vela/updater/verifier.nox) to streaming NUL-safe `nox.crypto.sha256_file`, and [`nox.json`](nox.json) with Nox 2.8.0+ publish metadata.
+  - Upgraded GitHub Actions workflows ([`ci.yml`](.github/workflows/ci.yml), [`security.yml`](.github/workflows/security.yml), [`release.yml`](.github/workflows/release.yml)) to `NOX_VERSION: v2.9.0` with LLVM `lld` (`wasm-ld`) linking; verified `CI` (`6/6 PASS`) and `Security Gates` (`2/2 PASS`).
+
 ## 0.20.0 (2026-12-06 — Built-in SDK Commands, Custom Protocols, Binary Channels, Capability Globs, 3-OS Release & Linux/Multi-WebView Parity)
 
 - **Phase 1 — Built-in SDK Commands, Production Plugin Wiring & 3-OS Release Pipeline**:
