@@ -66,10 +66,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Zig for wasm32-freestanding linking
-        uses: mlugg/setup-zig@v2
-        with:
-          version: 0.16.0
+      - name: Install LLVM lld (wasm-ld) for Nox 2.9.0 WASM linking
+        run: |
+          brew install lld
+          LLD_BIN="$(brew --prefix lld)/bin"
+          echo "$LLD_BIN" >> "$GITHUB_PATH"
+          echo "NOX_LLVM_BIN=$LLD_BIN" >> "$GITHUB_ENV"
 
       - name: Install Nox
         run: |

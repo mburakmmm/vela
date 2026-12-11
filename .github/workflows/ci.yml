@@ -182,10 +182,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Zig for wasm32-freestanding linking
-        uses: mlugg/setup-zig@v2
-        with:
-          version: 0.16.0
+      - name: Install LLVM lld (wasm-ld) for Nox 2.9.0 WASM linking
+        run: |
+          brew install lld
+          LLD_BIN="$(brew --prefix lld)/bin"
+          echo "$LLD_BIN" >> "$GITHUB_PATH"
+          echo "NOX_LLVM_BIN=$LLD_BIN" >> "$GITHUB_ENV"
 
       - name: Install Nox
         run: |
@@ -259,13 +261,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Linux GTK3 / WebKitGTK 4.1, Xvfb & RPM tools
-        run: sudo apt-get update && sudo apt-get install -y build-essential curl gdb pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev xvfb rpm
-
-      - name: Setup Zig for wasm32-freestanding linking
-        uses: mlugg/setup-zig@v2
-        with:
-          version: 0.16.0
+      - name: Install Linux GTK3 / WebKitGTK 4.1, Xvfb, RPM & lld tools
+        run: sudo apt-get update && sudo apt-get install -y build-essential curl gdb pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev xvfb rpm lld
 
       - name: Install Nox
         run: |
