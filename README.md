@@ -7,7 +7,7 @@
 [![CI](https://github.com/mburakmmm/vela/actions/workflows/ci.yml/badge.svg)](https://github.com/mburakmmm/vela/actions/workflows/ci.yml)
 [![Security](https://github.com/mburakmmm/vela/actions/workflows/security.yml/badge.svg)](https://github.com/mburakmmm/vela/actions/workflows/security.yml)
 [![Release](https://github.com/mburakmmm/vela/actions/workflows/release.yml/badge.svg)](https://github.com/mburakmmm/vela/actions/workflows/release.yml)
-[![Nox](https://img.shields.io/badge/Nox-2.2.183-blue)](https://github.com/mburakmmm/nox-lang)
+[![Nox](https://img.shields.io/badge/Nox-2.9.0-blue)](https://github.com/mburakmmm/nox-lang)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 [English](README.md) · [Türkçe](README.tr.md) · [Roadmap](todo.md) · [Status & Evidence](docs/status.md) · [Threat Model](docs/security/threat-model.md)
@@ -18,7 +18,7 @@
 
 Vela is a security-first, ahead-of-time (AOT) compiled desktop application framework written in [Nox](https://github.com/mburakmmm/nox-lang). It pairs native Nox binaries with OS system WebViews (`WKWebView` on macOS, `WebView2` on Windows, `WebKitGTK` on Linux) — shipping **zero bundled Chromium**, **zero Node.js runtime**, and **no hidden local HTTP server** in production apps.
 
-> **Current Stage:** `v0.9.0` (P5 prerelease published to Nox package index, pre-1.0 hardening in progress) — Live GUI, async IPC, WASM (`34 KiB`), 6-stack showcase (Vanilla, Nox WASM, Nyx, React 19, Vue 3, Svelte 5), and equal-workload competitor benchmarks verified on `macos-arm64`; Linux (`WebKitGTK 4.1`) & Windows (`WebView2`) C ABI + unit tests verified in CI. See [`docs/compatibility.md`](docs/compatibility.md).
+> **Current Stage:** `v0.20.0+` (3-OS live WebView IPC verified, 16 official plugins, real packaging & CI Release Gate) — Live GUI, async IPC, WASM / Web Worker support, 6-stack showcase (Vanilla, Nox WASM, Nyx, React 19, Vue 3, Svelte 5), and equal-workload competitor benchmarks verified on `macos-arm64`; Linux (`WebKitGTK 4.1`) & Windows (`WebView2`) C ABI, live WebView IPC, unit tests, and native packaging verified in CI. See [`docs/compatibility.md`](docs/compatibility.md).
 
 ## Why Vela?
 
@@ -79,13 +79,13 @@ app.run()
 
 ## Quick Start (macOS arm64)
 
-Prerequisites: [`noxc 2.2.183+`](https://github.com/mburakmmm/nox-lang) and Xcode Command Line Tools (`clang`).
+Prerequisites: [`noxc 2.9.0+`](https://github.com/mburakmmm/nox-lang) and Xcode Command Line Tools (`clang`).
 
 ```sh
 # 1. Build the macOS leaf native shim
 mkdir -p build
 clang -shared -fobjc-arc -Wall -Wextra -Werror \
-  -framework Cocoa -framework WebKit \
+  -framework Cocoa -framework WebKit -framework Security \
   -I native/include native/macos/vela_macos.m \
   -o build/libvela_macos.dylib
 
@@ -112,10 +112,10 @@ noxc build -o build/vela vela/cli/main.nox
 
 | Target | WebView Backend | Build / ABI | Tests & Evidence | Status |
 |---|---|---|---|---|
-| `macos-arm64` | `WKWebView` / `AppKit` | `libvela_macos.dylib` | ASan/UBSan C ABI + `36/36` Nox tests + live `WKWebView`/`.dmg`/`codesign` + 6-stack Release Gate | **Verified (P0–P6 macOS, Faz 0–4)** |
+| `macos-arm64` | `WKWebView` / `AppKit` | `libvela_macos.dylib` | ASan/UBSan C ABI + all Nox unit/contract tests + live `WKWebView`/`.dmg`/`codesign` + 6-stack Release Gate | **Verified (macOS Tier 1)** |
 | `macos-x64` | `WKWebView` / `AppKit` | CI `macos-latest` | Core Nox unit tests | Candidate (`NOT VERIFIED` full GUI) |
-| `windows-x64` | `WebView2` / `Win32` | `vela_windows.dll` (MSVC CI) | C ABI test + Core Nox CI passed | ABI CI PASS (live GUI `NOT VERIFIED`) |
-| `linux-x64` | `WebKitGTK 4.1` / `GTK3` | `libvela_linux.so` (GCC CI) | ASan/UBSan (`xvfb-run`) + Core Nox CI passed | ABI CI PASS (live GUI `NOT VERIFIED`) |
+| `windows-x64` | `WebView2` / `Win32` | `vela_windows.dll` (MSVC CI) | C ABI test + Live `WebView2` IPC + `.msi`/NSIS + Core Nox CI passed | **Live WebView2 CI PASS** |
+| `linux-x64` | `WebKitGTK 4.1` / `GTK3` | `libvela_linux.so` (GCC CI) | ASan/UBSan (`xvfb-run`) + Live `WebKitGTK` IPC + `.deb`/`.rpm` + Core Nox CI passed | **Live WebKitGTK CI PASS** |
 | `linux-arm64` | `WebKitGTK 4.1` / `GTK3` | — | — | `NOT VERIFIED` |
 
 ## Roadmap & Documentation

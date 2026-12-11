@@ -116,7 +116,7 @@ class UpdateTrustStore:
         if not nox.fs.is_file(target_path):
             self.rollback_update(target_path)
             return False
-        actual: str = nox.strings.lower(nox.crypto.sha256(nox.fs.read_to_string(target_path)))
+        actual: str = nox.strings.lower(nox.crypto.sha256_file(target_path))
         if nox.crypto.constant_time_eq(actual, expected_low):
             return True
         self.rollback_update(target_path)

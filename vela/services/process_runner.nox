@@ -4,7 +4,8 @@
 import nox.fs
 import nox.process
 import nox.strings
-from nox.process import Command, Output, ProcessError
+import nox.time
+from nox.process import Command, Process, ProcessError
 from vela.core.errors import ERR_INVALID_CONFIG, ERR_NOT_FOUND, ERR_QUEUE_FULL, VelaError
 from vela.security.policy import PolicyEngine, Provenance
 from vela.services.shell import AllowlistedProcessSpec, ShellService
@@ -51,6 +52,7 @@ class StreamingProcessRunner:
     shell_svc: ShellService
     max_concurrent: int
     active_tokens: dict[str, CancellationToken]
+    active_procs: dict[str, Process]
 
     def __init__(self, shell_svc: ShellService, max_concurrent: int = 8) -> None:
         if max_concurrent <= 0 or max_concurrent > 64:
@@ -58,6 +60,7 @@ class StreamingProcessRunner:
         self.shell_svc = shell_svc
         self.max_concurrent = max_concurrent
         self.active_tokens = {}
+        self.active_procs = {}
 
     def active_count(self) -> int:
         return len(self.active_tokens)
@@ -65,6 +68,11 @@ class StreamingProcessRunner:
     def cancel(self, run_id: str, reason: str = "cancelled by user") -> bool:
         if run_id in self.active_tokens:
             self.active_tokens[run_id].cancel(reason)
+            if run_id in self.active_procs:
+                try:
+                    self.active_procs[run_id].kill()
+                except ProcessError:
+                    pass
             return True
         return False
 
@@ -83,20 +91,49 @@ class StreamingProcessRunner:
         tok: CancellationToken = CancellationToken()
         self.active_tokens[run_id] = tok
         chunks: list[ProcessOutputChunk] = []
+        out_all: str = ""
+        err_all: str = ""
         try:
             if tok.is_cancelled():
                 return ProcessRunResult(run_id, program, -1, "", tok.reason, True, chunks)
             cmd: Command = Command(spec.executable_path)
             cmd.arg_list(args)
             cmd.set_timeout(spec.timeout_ms)
-            out: Output = cmd.run()
+            proc: Process = cmd.launch()
+            self.active_procs[run_id] = proc
+            exit_status: int = -1
+            while not tok.is_cancelled():
+                exit_status = proc.try_wait()
+                if exit_status != -1:
+                    break
+                nox.time.sleep_ms(2)
             if tok.is_cancelled():
-                return ProcessRunResult(run_id, program, -1, out.stdout, tok.reason, True, chunks)
-            _append_chunks("stdout", out.stdout, 4096, chunks)
-            _append_chunks("stderr", out.stderr, 4096, chunks)
-            return ProcessRunResult(run_id, program, out.status, out.stdout, out.stderr, False, chunks)
+                try:
+                    proc.kill()
+                except ProcessError:
+                    pass
+                try:
+                    proc.wait()
+                except ProcessError:
+                    pass
+                return ProcessRunResult(run_id, program, -1, out_all, tok.reason, True, chunks)
+            while True:
+                chunk: str = proc.read_stdout(8192)
+                if nox.strings.byte_len(chunk) == 0:
+                    break
+                out_all = out_all + chunk
+                _append_chunks("stdout", chunk, 4096, chunks)
+            while True:
+                echunk: str = proc.read_stderr(8192)
+                if nox.strings.byte_len(echunk) == 0:
+                    break
+                err_all = err_all + echunk
+                _append_chunks("stderr", echunk, 4096, chunks)
+            return ProcessRunResult(run_id, program, exit_status, out_all, err_all, False, chunks)
         except ProcessError as pe:
-            return ProcessRunResult(run_id, program, -1, "", str(pe), tok.is_cancelled(), chunks)
+            return ProcessRunResult(run_id, program, -1, out_all, str(pe), tok.is_cancelled(), chunks)
         finally:
+            if run_id in self.active_procs:
+                del self.active_procs[run_id]
             if run_id in self.active_tokens:
                 del self.active_tokens[run_id]

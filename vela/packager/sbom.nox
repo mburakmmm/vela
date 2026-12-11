@@ -18,19 +18,7 @@ def _ensure_parent_dir(file_path: str) -> None:
     d: str = nox.path.dirname(file_path)
     if len(d) == 0 or d == "." or nox.fs.is_dir(d):
         return
-    parts: list[str] = nox.strings.split(d, "/")
-    cur: str = ""
-    i: int = 0
-    while i < len(parts):
-        seg: str = parts[i]
-        i = i + 1
-        if len(seg) == 0:
-            if len(cur) == 0:
-                cur = "/"
-            continue
-        cur = seg if len(cur) == 0 else (("/" + seg) if cur == "/" else (cur + "/" + seg))
-        if cur != "." and not nox.fs.is_dir(cur):
-            nox.fs.create_dir(cur)
+    nox.fs.create_dir_all(d)
 
 def generate_sha256_manifest(artifact_paths: list[str]) -> str:
     lines: list[str] = []
@@ -39,7 +27,7 @@ def generate_sha256_manifest(artifact_paths: list[str]) -> str:
         p: str = _validate_artifact_path(artifact_paths[i])
         i = i + 1
         if nox.fs.is_file(p):
-            digest: str = nox.strings.lower(nox.crypto.sha256(nox.fs.read_to_string(p)))
+            digest: str = nox.strings.lower(nox.crypto.sha256_file(p))
             lines.append(digest + "  " + p)
     return nox.strings.join(lines, "\n") + ("\n" if len(lines) > 0 else "")
 
@@ -49,11 +37,11 @@ def _plugin_component_json(plugin_id: str, version: str, package_path: str, has_
     hash_json: str = "[]"
     props: list[str] = []
     if nox.fs.is_file(mpath):
-        mdigest: str = nox.strings.lower(nox.crypto.sha256(nox.fs.read_to_string(mpath)))
+        mdigest: str = nox.strings.lower(nox.crypto.sha256_file(mpath))
         hash_json = "[{\"alg\":\"SHA-256\",\"content\":" + nox.json.dump_string(mdigest) + "}]"
         props.append("{\"name\":\"vela:manifest_sha256\",\"value\":" + nox.json.dump_string(mdigest) + "}")
     if nox.fs.is_file(epath):
-        edigest: str = nox.strings.lower(nox.crypto.sha256(nox.fs.read_to_string(epath)))
+        edigest: str = nox.strings.lower(nox.crypto.sha256_file(epath))
         props.append("{\"name\":\"vela:entry_sha256\",\"value\":" + nox.json.dump_string(edigest) + "}")
     if has_enabled:
         en_s: str = "true" if enabled else "false"
@@ -71,7 +59,7 @@ def generate_cyclonedx_sbom_json(project_name: str, version: str, nox_version: s
         p: str = _validate_artifact_path(artifact_paths[i])
         i = i + 1
         if nox.fs.is_file(p):
-            digest: str = nox.strings.lower(nox.crypto.sha256(nox.fs.read_to_string(p)))
+            digest: str = nox.strings.lower(nox.crypto.sha256_file(p))
             comp: str = "    {\"type\":\"file\",\"name\":" + nox.json.dump_string(p) + ",\"version\":" + nox.json.dump_string(version) + ",\"hashes\":[{\"alg\":\"SHA-256\",\"content\":" + nox.json.dump_string(digest) + "}]}"
             components.append(comp)
 

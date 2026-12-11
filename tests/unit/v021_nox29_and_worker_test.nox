@@ -1,0 +1,95 @@
+# Unit tests for Nox 2.9.0 integrations & VELA-002 Web Worker / --reactor helpers.
+
+import nox.crypto
+import nox.ed25519
+import nox.fs
+import nox.path
+import nox.strings
+import nox.test
+import nox.time
+from vela.adapters.wasm.bridge import WasmFeatureProbe, render_wasm_loader_js, render_wasm_worker_js
+from vela.packager.sbom import generate_sha256_manifest
+from vela.security.csp import build_default_csp
+from vela.security.policy import PolicyEngine, Provenance
+from vela.services.process_runner import ProcessRunResult, StreamingProcessRunner
+from vela.services.shell import AllowlistedProcessSpec, ShellService
+from vela.updater.verifier import UpdateTrustStore
+
+tmp_dir: str = "build/test_v021_nox29"
+if nox.fs.is_dir(tmp_dir):
+    nox.fs.remove_dir_all(tmp_dir)
+nox.fs.create_dir_all(tmp_dir)
+
+# 1. NUL-safe file hashing via nox.crypto.sha256_file in SBOM & Updater
+bin_path: str = nox.path.join(tmp_dir, "payload.bin")
+bin_data: str = "VELA\u0000BIN\u0000290"
+nox.fs.write_string_atomic(bin_path, bin_data)
+expected_hex: str = nox.strings.lower(nox.crypto.sha256(bin_data))
+
+manifest_txt: str = generate_sha256_manifest([bin_path])
+nox.test.assert_true(nox.strings.contains(manifest_txt, expected_hex), "generate_sha256_manifest uses NUL-safe sha256_file")
+
+trust: UpdateTrustStore = UpdateTrustStore()
+nox.test.assert_true(trust.verify_post_update_or_rollback(bin_path, expected_hex), "verifier sha256_file verifies binary NUL payload")
+
+# 2. StreamingProcessRunner live launch() + kill() cancellation on /bin/sleep
+async def _run_sleep(r: StreamingProcessRunner, p: Provenance, pol: PolicyEngine) -> ProcessRunResult:
+    return await r.run_allowlisted_async("sleep-1", "sleep", ["5"], p, pol, "vela://app", 1)
+
+class _CancelProbeState:
+    finished: bool
+    did_cancel: bool
+    res_cancelled: bool
+    elapsed_ms: int
+
+    def __init__(self) -> None:
+        self.finished = False
+        self.did_cancel = False
+        self.res_cancelled = False
+        self.elapsed_ms = -1
+
+async def _coord_sleep(r: StreamingProcessRunner, p: Provenance, pol: PolicyEngine, st: _CancelProbeState) -> bool:
+    t0: int = nox.time.now_ms()
+    sub: Task[ProcessRunResult] = spawn _run_sleep(r, p, pol)
+    waited: int = 0
+    while r.active_count() == 0 and not sub.is_done() and waited < 1000:
+        nox.time.sleep_ms(5)
+        waited = waited + 5
+    nox.time.sleep_ms(30)
+    st.did_cancel = r.cancel("sleep-1", "aborted test sleep")
+    res: ProcessRunResult = await sub
+    st.elapsed_ms = nox.time.now_ms() - t0
+    st.res_cancelled = res.cancelled
+    st.finished = True
+    return True
+
+if nox.fs.is_file("/bin/sleep"):
+    sh_svc: ShellService = ShellService()
+    sh_svc.register_program(AllowlistedProcessSpec("sleep", "/bin/sleep", ["5"], 4, 10000))
+    runner: StreamingProcessRunner = StreamingProcessRunner(sh_svc, 4)
+    sh_pol: PolicyEngine = PolicyEngine()
+    sh_pol.add_allow("shell.exec:sleep", "main", "vela://app")
+    sh_pol.freeze()
+    sh_prov: Provenance = Provenance("main", 1, 1, "vela://app", True)
+    st: _CancelProbeState = _CancelProbeState()
+
+    coord: Task[bool] = spawn _coord_sleep(runner, sh_prov, sh_pol, st)
+    while not coord.is_done():
+        nox.time.sleep_ms(5)
+    nox.test.assert_true(st.finished, "sleep coordinator finished without internal panic")
+    nox.test.assert_true(st.did_cancel, "runner.cancel killed active launched process")
+    nox.test.assert_true(st.res_cancelled, "result marked cancelled")
+    nox.test.assert_true(st.elapsed_ms >= 0 and st.elapsed_ms < 2000, "cancelled sleep returned promptly via proc.kill(): " + str(st.elapsed_ms) + "ms")
+    nox.test.assert_eq_int(runner.active_count(), 0, "active process & token cleaned up after task")
+
+# 3. CSP worker-src & Web Worker / --reactor JS contracts
+csp: str = build_default_csp("vela", "app", True, False)
+nox.test.assert_true(nox.strings.contains(csp, "worker-src 'self' vela://app;"), "CSP emits worker-src 'self' vela://app")
+loader: str = render_wasm_loader_js("/mod.wasm", True, "/vela_wasm_worker.js")
+worker: str = render_wasm_worker_js("/mod.wasm")
+nox.test.assert_true(nox.strings.contains(loader, "new Worker("), "loader spawns Worker when use_worker=True")
+nox.test.assert_true(nox.strings.contains(worker, "self.onmessage"), "worker handles structured RPC")
+nox.test.assert_true(nox.strings.contains(worker, "nox_reactor_alloc"), "worker includes --reactor allocator helpers")
+
+nox.fs.remove_dir_all(tmp_dir)
+print("v021_nox29_and_worker_test: PASS")

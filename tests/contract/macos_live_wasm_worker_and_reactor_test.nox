@@ -1,0 +1,132 @@
+# Live macOS arm64 WKWebView contract test for VELA-002 & Nox 2.9.0 WASM --reactor:
+# 1. CSP allows worker-src 'self' vela://app without blob:/data: workers
+# 2. render_wasm_loader_js(..., True) launches a real Web Worker serving render_wasm_worker_js
+# 3. Real Nox 2.9.0 `--target wasm32-freestanding --reactor` stateful @export functions work inside the Worker
+# 4. Bounded transfer quota + clean terminate() work end-to-end
+
+import nox.fs
+import nox.process
+import nox.strings
+import nox.test
+from nox.process import Command, Output
+from vela.adapters.wasm.bridge import render_wasm_loader_js, render_wasm_worker_js
+from vela.assets.provider import AssetResponse
+from vela.core.app import App
+from vela.core.config import AppConfig, WindowSpec
+from vela.ipc.dispatcher import CMD_READ, CommandContext, CommandSpec
+from vela.platform.adapter import EVENT_IPC_MESSAGE, EVENT_NAV_COMMITTED, EVENT_RESOURCE_REQUEST, PlatformEvent, WIN_FLAG_EPHEMERAL_PROFILE, WIN_FLAG_HIDDEN
+from vela.platform.macos.adapter import MacOSPlatformAdapter
+from vela.window.registry import WindowRecord
+
+class WorkerReportHandler:
+    done: bool
+    ok: bool
+    detail: str
+
+    def __init__(self) -> None:
+        self.done = False
+        self.ok = False
+        self.detail = ""
+
+    def handle(self, ctx: CommandContext) -> str:
+        self.done = True
+        self.detail = ctx.args_json
+        if nox.strings.contains(ctx.args_json, "\"ok\":true"):
+            self.ok = True
+        return "{\"ack\":true}"
+
+nox.fs.create_dir_all("build")
+src_path: str = "build/tmp_reactor_counter.nox"
+wasm_path: str = "build/tmp_reactor_counter.wasm"
+reactor_src: str = "count: int = 0\n\n@export\ndef add_counter(delta: int) -> int:\n    global count\n    count = count + delta\n    return count\n"
+nox.fs.write_string_atomic(src_path, reactor_src)
+
+bcmd: Command = Command("noxc")
+bcmd.arg("build")
+bcmd.arg("--target")
+bcmd.arg("wasm32-freestanding")
+bcmd.arg("--reactor")
+bcmd.arg("-o")
+bcmd.arg(wasm_path)
+bcmd.arg(src_path)
+bout: Output = bcmd.run()
+nox.test.assert_eq_int(bout.status, 0, "noxc --target wasm32-freestanding --reactor built cleanly: " + bout.stderr)
+
+html: str = (
+    "<!DOCTYPE html><html><head><meta charset='utf-8'></head><body>"
+    + "<script src='/vela_bridge.js'></script>"
+    + "<script src='/wasm_loader.js'></script>"
+    + "<script src='/app.js'></script>"
+    + "</body></html>"
+)
+
+app_js: str = (
+    "(async () => {\n"
+    + "  try {\n"
+    + "    const p = window.velaWasm.probe();\n"
+    + "    const handle = await window.velaWasm.instantiate();\n"
+    + "    const v1 = Number(await handle.call('add_counter', [10]));\n"
+    + "    const v2 = Number(await handle.call('add_counter', [5]));\n"
+    + "    const v3 = Number(await handle.call('add_counter', [7]));\n"
+    + "    let quotaErr = false;\n"
+    + "    try { await handle.call('add_counter', ['0123456789'], { maxPayloadBytes: 4 }); } catch (qe) { quotaErr = String(qe).indexOf('ERR_QUOTA_EXCEEDED') !== -1; }\n"
+    + "    handle.terminate();\n"
+    + "    let afterTermErr = false;\n"
+    + "    try { await handle.call('add_counter', [1]); } catch (te) { afterTermErr = String(te).indexOf('ERR_INVALID_STATE') !== -1; }\n"
+    + "    const ok = Boolean(p.preferWorker && handle.mode === 'worker' && handle.hasReactorAlloc && v1 === 10 && v2 === 15 && v3 === 22 && quotaErr && afterTermErr);\n"
+    + "    await window.vela.invoke('wasm.worker.report', { ok, mode: handle.mode, hasReactorAlloc: handle.hasReactorAlloc, v1, v2, v3, quotaErr, afterTermErr });\n"
+    + "  } catch (e) {\n"
+    + "    await window.vela.invoke('wasm.worker.report', { ok: false, err: String(e) });\n"
+    + "  }\n"
+    + "})();\n"
+)
+
+win: WindowSpec = WindowSpec("main", "Live WASM Worker Probe", 400, 300, 320, 240, True, True, "/index.html", "ephemeral-worker", "isolated-wasm-worker")
+cfg: AppConfig = AppConfig("dev.vela.wasmworker", "0.20.0", win, False, "vela", "app", True)
+mac: MacOSPlatformAdapter = MacOSPlatformAdapter()
+app: App = App(cfg, mac)
+
+rep: WorkerReportHandler = WorkerReportHandler()
+app.register_command(CommandSpec("wasm.worker.report", CMD_READ), rep)
+app.grant_command("wasm.worker.report", "main")
+app.register_asset("/index.html", html)
+app.register_asset("/vela_bridge.js", nox.fs.read_to_string("bridge/vela_bridge.js"))
+app.register_asset("/wasm_loader.js", render_wasm_loader_js("/reactor_counter.wasm", True, "/vela_wasm_worker.js"))
+app.register_asset("/vela_wasm_worker.js", render_wasm_worker_js("/reactor_counter.wasm"))
+app.register_asset("/app.js", app_js)
+
+app.start()
+rec: WindowRecord = app.create_window(win, WIN_FLAG_HIDDEN + WIN_FLAG_EPHEMERAL_PROFILE)
+
+step: int = 0
+while step < 300 and not rep.done:
+    mac.pump_once(15)
+    while True:
+        ev_opt: PlatformEvent | None = mac.poll_event()
+        if ev_opt is None:
+            break
+        else:
+            ev: PlatformEvent = ev_opt
+            if ev.kind == EVENT_RESOURCE_REQUEST:
+                if ev.payload == "/reactor_counter.wasm":
+                    mac.reply_resource_file(ev.request_id, 200, "application/wasm", app.csp_header, wasm_path)
+                else:
+                    r: AssetResponse = app.handle_resource_request(ev.payload)
+                    mac.reply_resource(ev.request_id, r.status_code, r.mime_type, r.csp, r.body)
+            elif ev.kind == EVENT_IPC_MESSAGE:
+                reply: str = app.handle_ipc_message("main", ev.payload, ev.origin, ev.is_main_frame, ev.nav_generation)
+                mac.reply_message(ev.request_id, rec.nav_generation, reply)
+            elif ev.kind == EVENT_NAV_COMMITTED:
+                app.handle_navigation("main")
+    step = step + 1
+
+app.shutdown()
+if nox.fs.is_file(src_path):
+    nox.fs.remove_file(src_path)
+if nox.fs.is_file(wasm_path):
+    nox.fs.remove_file(wasm_path)
+
+print("live_wasm_worker_probe detail:", rep.done, rep.detail)
+nox.test.assert_true(rep.done, "WKWebView live WASM worker probe finished: " + rep.detail)
+nox.test.assert_true(rep.ok, "WKWebView WASM Web Worker + --reactor stateful test passed: " + rep.detail)
+print("macos_live_wasm_worker_and_reactor_test: PASS (" + rep.detail + ")")

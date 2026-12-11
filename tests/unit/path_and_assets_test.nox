@@ -26,10 +26,13 @@ while i < len(bad_paths):
 csp: str = build_default_csp("vela", "app", False, False)
 nox.test.assert_false(nox.strings.contains(csp, "unsafe-inline"), "CSP forbids unsafe-inline")
 nox.test.assert_false(nox.strings.contains(csp, "unsafe-eval"), "CSP forbids unsafe-eval")
+nox.test.assert_true(nox.strings.contains(csp, "worker-src 'self' vela://app"), "CSP allows same-origin local worker-src")
+nox.test.assert_false(nox.strings.contains(csp, "worker-src 'self' vela://app blob:"), "CSP forbids blob: workers")
 nox.test.assert_true(nox.strings.contains(csp, "object-src 'none'"), "CSP forbids object-src")
 
 csp_wasm: str = build_default_csp("vela", "app", True, False)
 nox.test.assert_true(nox.strings.contains(csp_wasm, "wasm-unsafe-eval"), "WASM CSP adds wasm-unsafe-eval only")
+nox.test.assert_true(nox.strings.contains(csp_wasm, "worker-src 'self' vela://app"), "WASM CSP includes worker-src 'self' origin")
 
 ap: AssetProvider = AssetProvider("/index.html")
 ap.register("/index.html", "<html></html>")

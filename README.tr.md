@@ -7,7 +7,7 @@
 [![CI](https://github.com/mburakmmm/vela/actions/workflows/ci.yml/badge.svg)](https://github.com/mburakmmm/vela/actions/workflows/ci.yml)
 [![Security](https://github.com/mburakmmm/vela/actions/workflows/security.yml/badge.svg)](https://github.com/mburakmmm/vela/actions/workflows/security.yml)
 [![Release](https://github.com/mburakmmm/vela/actions/workflows/release.yml/badge.svg)](https://github.com/mburakmmm/vela/actions/workflows/release.yml)
-[![Nox](https://img.shields.io/badge/Nox-2.2.183-blue)](https://github.com/mburakmmm/nox-lang)
+[![Nox](https://img.shields.io/badge/Nox-2.9.0-blue)](https://github.com/mburakmmm/nox-lang)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 [English](README.md) · [Türkçe](README.tr.md) · [Yol Haritası (`todo.md`)](todo.md) · [Durum ve Kanıtlar](docs/status.md) · [Tehdit Modeli](docs/security/threat-model.md)
@@ -18,7 +18,7 @@
 
 Vela, [Nox](https://github.com/mburakmmm/nox-lang) programlama dili ile yazılan, AOT derlenen ve güvenlik odaklı bir masaüstü uygulama framework'üdür. Üretim uygulamalarında **gömülü Chromium olmadan**, **Node.js runtime'ı zorunlu kılmadan** ve **gizli yerel HTTP sunucusu açmadan** doğrudan işletim sisteminin yerleşik WebView motorlarını (`WKWebView`, `WebView2`, `WebKitGTK`) kullanır.
 
-> **Mevcut Aşama:** `v0.9.0` (Nox paket indeksine ön-sürüm olarak gönderildi; P6 1.0 öncesi çekirdek sertleştirme sürüyor) — `macos-arm64` üzerinde canlı GUI, async IPC, Nox WASM (`34 KiB`), 6 altyapılı vitrin (Vanilla, Nox WASM, Nyx, React 19, Vue 3, Svelte 5) ve Tauri/Wails/Electron rakip kıyası doğrulanmıştır. Linux (`WebKitGTK 4.1`) ve Windows (`WebView2`) C ABI + çekirdek CI testleri geçmektedir; canlı masaüstü pencere testleri [`docs/compatibility.md`](docs/compatibility.md) içinde `NOT VERIFIED` olarak izlenir.
+> **Mevcut Aşama:** `v0.20.0+` (3 işletim sisteminde canlı WebView IPC doğrulandı, 16 resmi plugin, gerçek paketleme ve Release Gate) — `macos-arm64`, Windows (`WebView2`) ve Linux (`WebKitGTK 4.1`) üzerinde canlı WebView IPC testleri, 16 resmi plugin, 6 altyapılı vitrin (Vanilla, Nox WASM, Nyx, React 19, Vue 3, Svelte 5) ve Tauri/Wails/Electron rakip kıyası doğrulanmıştır; ayrıntılar [`docs/compatibility.md`](docs/compatibility.md) içindedir.
 
 ## Öne Çıkan İlkeler
 
@@ -30,11 +30,13 @@ Vela, [Nox](https://github.com/mburakmmm/nox-lang) programlama dili ile yazılan
 
 ## Hızlı Başlangıç (macOS arm64)
 
+Önkoşullar: [`noxc 2.9.0+`](https://github.com/mburakmmm/nox-lang) ve Xcode Command Line Tools (`clang`).
+
 ```sh
 # 1. macOS yaprak shim'ini derle
 mkdir -p build
 clang -shared -fobjc-arc -Wall -Wextra -Werror \
-  -framework Cocoa -framework WebKit \
+  -framework Cocoa -framework WebKit -framework Security \
   -I native/include native/macos/vela_macos.m \
   -o build/libvela_macos.dylib
 

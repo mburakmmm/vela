@@ -5,6 +5,7 @@ def build_default_csp(scheme: str, host: str, allow_wasm: bool, dev_mode: bool) 
     script_src: str = "script-src 'self' " + origin
     if allow_wasm:
         script_src = script_src + " 'wasm-unsafe-eval'"
-    # Allow same-origin fetch() for local assets/WASM while blocking external network connect.
+    # Allow same-origin fetch() and local Web Workers for assets/WASM while blocking external origins and blob:/data: workers.
     connect_src: str = "connect-src 'self' " + origin
-    return "default-src 'none'; " + script_src + "; style-src 'self' " + origin + "; img-src 'self' " + origin + " data:; font-src 'self' " + origin + "; " + connect_src + "; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+    worker_src: str = "worker-src 'self' " + origin
+    return "default-src 'none'; " + script_src + "; " + worker_src + "; style-src 'self' " + origin + "; img-src 'self' " + origin + " data:; font-src 'self' " + origin + "; " + connect_src + "; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"

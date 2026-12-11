@@ -476,5 +476,24 @@ Executed identical-contract release builds (`benchmarks/competitors/`) on `Mac16
   - Added [`vela/assets/protocol.nox`](../vela/assets/protocol.nox) (`200/206/416`), [`vela/ipc/channel.nox`](../vela/ipc/channel.nox), [`vela/security/capabilities.nox`](../vela/security/capabilities.nox), [`vela/updater/downloader.nox`](../vela/updater/downloader.nox), ESM [`bridge/vela_sdk.esm.js`](../bridge/vela_sdk.esm.js) (`@vela-apps/api`), 3-OS `vela_platform_emit_{deep_link,second_instance}` + macOS `application:openURLs:`, and `vela build` / `vela dev` automation flags in [`vela/cli/main.nox`](../vela/cli/main.nox).
 - **3. Phase 3 — Linux GTK Menu/Snapshot/Keychain/Shortcut, Notification Fallbacks & Multi-WebView**:
   - Implemented Linux `GtkMenuBar`, `webkit_web_view_get_snapshot` PNG export, `secret-tool` keychain, and `key-press-event` shortcuts in [`native/linux/vela_linux.c`](../native/linux/vela_linux.c); Windows/macOS notification fallbacks; Multi-WebView `ChildWebViewRecord` lifecycle in [`vela/window/registry.nox`](../vela/window/registry.nox) & [`vela/core/app.nox`](../vela/core/app.nox); bumped manifests to `0.20.0` and updated [`ADR-0006`](adr/ADR-0006-source-ratio-and-shim-budget.md).
-- **4. Verification (`47/47` Local PASS; Cross-OS CI `PENDING CI RUN`)**:
-  - **Local (macOS arm64 — PASS)**: `vela_abi_test: PASS (ABI v1, caps=0xff)`, `./build/vela version` -> `vela 0.20.0`, `./build/vela measure-source --json` -> `prod_nox_loc: 11077` (`63.98%`), `all_nox_pct: 71.22%`, `noxc test tests/` -> verifying `47 passed, 0 failed`.
+- **4. Verification (COMPLETE — `CI` `47638200359` 6/6 PASS, `Security Gates` `47638200527` 2/2 PASS, `Release Gate & Publish` `47638656903` 7/7 PASS)**:
+  - **Local (macOS arm64 — PASS)**: `vela_abi_test: PASS (ABI v1, caps=0xff)`, `./build/vela version` -> `vela 0.20.0`, `./build/vela measure-source --json` -> `prod_nox_loc: 11077` (`63.98%`), `all_nox_pct: 71.22%`, `noxc test tests/` -> `47 passed, 0 failed`.
+
+---
+
+## Nox 2.9.0 Integration & Nox Studio Blockers Closure (`VELA-001` & `VELA-002`) (2026-12-11)
+
+- **1. VELA-001 Closed (`README.md`, `README.tr.md`)**:
+  - Added `-framework Security` to the macOS shim `clang` quickstart command, synced Nox prerequisites/badges to `2.9.0`, and updated stale `v0.9.0` status text to `v0.20.0+`. Verified exact `README.md` build + ASan/UBSan `./build/vela_abi_test` (`PASS (ABI v1, caps=0xff)`) + `noxc run vela/cli/main.nox -- doctor --json` (`"ok":true,"noxc":"noxc 2.9.0"`).
+- **2. VELA-002 Closed — CSP `worker-src`, Real Local-Asset WASM Web Worker & `--reactor` (`vela/security/csp.nox`, `vela/adapters/wasm/bridge.nox`)**:
+  - Added `worker-src 'self' <origin>;` to `build_default_csp()` (forbidding `blob:`/`data:` workers).
+  - Added `render_wasm_worker_js()` and upgraded `render_wasm_loader_js()` to spawn real `new Worker(...)` handles with `maxPayloadBytes` bounds, `AbortSignal`/timeout cancellation, clean `terminate()`, and Nox 2.9.0 `--target wasm32-freestanding --reactor` (`_initialize`, `nox_reactor_alloc`, `nox_reactor_free`, JS `Number -> BigInt` coercion).
+  - Verified live in [`tests/contract/macos_live_wasm_worker_and_reactor_test.nox`](../tests/contract/macos_live_wasm_worker_and_reactor_test.nox) (`PASS ({"ok":true,"mode":"worker","hasReactorAlloc":true,"v1":10,"v2":15,"v3":22,"quotaErr":true,"afterTermErr":true})`).
+- **3. Nox 2.9.0 Runtime & Stdlib Integration**:
+  - Upgraded [`vela/services/process_runner.nox`](../vela/services/process_runner.nox) from blocking `cmd.run()` to `Command.launch()` -> `Process` with cooperative `proc.try_wait()`, live `proc.kill()` cancellation, and `read_stdout`/`read_stderr` draining (`v021_nox29_and_worker_test: PASS`).
+  - Upgraded [`vela/packager/sbom.nox`](../vela/packager/sbom.nox) (`sha256_file` + `create_dir_all`) and [`vela/updater/verifier.nox`](../vela/updater/verifier.nox) (`sha256_file`) for streaming NUL-safe hashing.
+  - Updated [`nox.json`](../nox.json) with Nox 2.8.0+ publish metadata (`"ready":true,"problems":[]` on `noxc publish --dry-run --json`), bumped workflows (`ci.yml`, `security.yml`, `release.yml`) to `NOX_VERSION: v2.9.0`, and updated [`nox-hizlandirma.md`](../nox-hizlandirma.md) & [`docs/compatibility.md`](compatibility.md).
+- **4. Local Verification on `noxc 2.9.0`**:
+  - `noxc test tests/unit/` -> **`32 passed, 0 failed (32 total)`** (`tests/unit/`).
+  - Live WASM / Worker / Fuzz -> **`3 passed, 0 failed (3 total)`** (`macos_live_wasm_and_profile_test`, `macos_live_wasm_worker_and_reactor_test`, `wire_and_path_fuzz_test`).
+  - `noxc publish --dry-run --json` -> `"ready":true`, `"problems":[]`.

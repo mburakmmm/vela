@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 env:
-  NOX_VERSION: v2.2.183
+  NOX_VERSION: v2.9.0
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

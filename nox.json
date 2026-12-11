@@ -1,6 +1,13 @@
 {
   "name": "vela",
   "version": "0.20.0",
+  "description": "Security-first, AOT-compiled native desktop application framework for Nox",
+  "license": "MIT",
+  "repository": "https://github.com/mburakmmm/vela",
+  "tags": ["desktop", "webview", "gui", "ipc", "wasm"],
+  "publish": {
+    "ref": "v{version}"
+  },
   "source": "mixed",
   "entry": "vela/cli/main.nox",
   "bin": {

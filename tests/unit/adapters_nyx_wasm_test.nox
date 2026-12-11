@@ -1,7 +1,7 @@
 import nox.strings
 import nox.test
 from vela.adapters.nyx.transport import NyxTransportAdapter
-from vela.adapters.wasm.bridge import WasmFeatureProbe, render_wasm_loader_js
+from vela.adapters.wasm.bridge import WasmFeatureProbe, render_wasm_loader_js, render_wasm_worker_js
 from vela.core.errors import ERR_INVALID_CONFIG, ERR_PERMISSION_DENIED, ERR_WIRE_INVALID, VelaError
 from vela.ipc.dispatcher import CMD_READ, CommandContext, CommandDispatcher, CommandSpec
 from vela.security.policy import PolicyEngine, Provenance
@@ -63,10 +63,29 @@ except VelaError as e:
     bad_v = e.code == ERR_WIRE_INVALID
 nox.test.assert_true(bad_v, "wrong Nyx wire version rejected")
 
-# 5. WASM feature probe & minimal loader glue
+# 5. WASM feature probe, real Web Worker loader & Nox --reactor glue
 probe: WasmFeatureProbe = WasmFeatureProbe(True, False, False, True)
 nox.test.assert_false(probe.can_offload_worker(), "fallback without Worker")
 loader_js: str = render_wasm_loader_js("/wasm_frontend.wasm", False)
 nox.test.assert_true(nox.strings.contains(loader_js, "WebAssembly.instantiate"), "WASM loader instantiates binary")
+
+worker_loader_js: str = render_wasm_loader_js("/app_reactor.wasm", True, "/custom_worker.js")
+nox.test.assert_true(nox.strings.contains(worker_loader_js, "new Worker("), "worker loader actually instantiates Worker")
+nox.test.assert_true(nox.strings.contains(worker_loader_js, "/custom_worker.js"), "custom worker path embedded")
+nox.test.assert_true(nox.strings.contains(worker_loader_js, "DEFAULT_MAX_PAYLOAD_BYTES"), "bounded transfer quota present")
+nox.test.assert_true(nox.strings.contains(worker_loader_js, "terminate()"), "terminate cleanup present")
+nox.test.assert_true(nox.strings.contains(worker_loader_js, "nox_reactor_alloc"), "reactor allocator hook present")
+
+worker_js: str = render_wasm_worker_js("/app_reactor.wasm")
+nox.test.assert_true(nox.strings.contains(worker_js, "exportsObj._initialize()"), "worker invokes --reactor _initialize")
+nox.test.assert_true(nox.strings.contains(worker_js, "nox_reactor_alloc"), "worker supports nox_reactor_alloc")
+nox.test.assert_true(nox.strings.contains(worker_js, "ERR_QUOTA_EXCEEDED"), "worker enforces payload quota")
+
+bad_worker_path: bool = False
+try:
+    render_wasm_worker_js("/../evil.wasm")
+except VelaError as e:
+    bad_worker_path = e.code == ERR_INVALID_CONFIG
+nox.test.assert_true(bad_worker_path, "traversal wasm path rejected")
 
 print("adapters_nyx_wasm_test: PASS")
